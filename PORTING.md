@@ -81,9 +81,8 @@ Other quirks that stay as Java has them:
 - **Anonymous traffic endpoints stay open.** `/api/v1/traffic/info`, the logs list and
   detail, and the anonymous `/topic/traffic` feed when it is enabled.
 
-**Decision needed.** Should "keep the intentional bugs" mean "match production 3.25.2"?
-That is my recommendation, and it is what this plan assumes. The alternative is to
-re-introduce the fixed bugs. The memory note that lists all eight predates the fixes.
+**Decision (owner, 2026-11-29): follow production 3.25.2.** The bugs Java has already
+fixed stay fixed in the port. Only the stale-JWT 500 is reproduced.
 
 ## 3. Schema and Flyway history
 
