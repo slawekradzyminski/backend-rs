@@ -1,0 +1,267 @@
+# Porting test-secure-backend to Rust
+
+`backend-rs` is a Rust port of `test-secure-backend` (Java 25, Spring Boot 4.1.2, GraalVM
+native). It reproduces what the backend's consumers observe on the wire: the frontend,
+the AI Testers API course, the e2e reference suite, and the warehouse, payment and
+notification services.
+
+| | |
+| --- | --- |
+| Source of truth | tag `v3.25.2` = `origin/master` `58470cf` (production since 2026-11-27) |
+| Reference image | `slawekradzyminski/backend@sha256:bc90224a5839…` (local, label `revision=58470cf`) |
+| Size of the original | 560 main Java files, about 32k lines; 29 Flyway migrations plus a `beforeMigrate` callback |
+
+This file is the index and the plan. The full contract, with a citation for each fact,
+lives in four documents, written from the v3.25.2 source:
+
+| Document | Covers |
+| --- | --- |
+| [docs/contract/rest.md](docs/contract/rest.md) | **Public REST.** The 111 operations with auth, constraints and messages, response field order and nulls, every status code. Also error shapes, the security filter chain, rate limits, `PageDto`, Jackson formatting per profile, springdoc and its quirks. |
+| [docs/contract/protocols.md](docs/contract/protocols.md) | **Everything that is not REST.** GraphQL; gRPC (`awesome.inventory.v1`, 4 RPCs); the STOMP/SockJS traffic feed, traffic capture and masking; the Ollama proxy (SSE, tool calling); `/internal/v1` and the event feed; the Artemis broker; webhooks; the 11 background jobs; correlation, logging and actuator. |
+| [docs/contract/data-config.md](docs/contract/data-config.md) | **Data, config and security.** Flyway config, the checksum algorithm, the 29 migrations, the final schema (40 tables). Properties and env vars per profile, plus how each compose file runs the backend. JWT/JWKS, refresh tokens, BCrypt, MFA/TOTP, password reset, CORS, rate limiting. Seed data, the image, and the smoke scripts. |
+| [docs/contract/consumers.md](docs/contract/consumers.md) | **What the consumers assert.** The course l20 suite, the status of each intentional course bug, the compatibility gate, the e2e suite and how sibling ports ran it on an isolated stack, and gateway routing. |
+
+Labels in those documents say where each fact came from:
+- *source*: read from the code.
+- *[observed] / [live 3.25.1]*: seen on a running 3.25.1 stack while the documents were written.
+- *production*: anonymous GETs on `awesome.byst.re`.
+
+## 1. Consumers and routing (summary)
+
+**Gateway.** nginx sends the following to the backend:
+- everything under `/api/v1/`: REST, `POST /api/v1/graphql`, `GET /api/v1/graphiql` and the Ollama SSE endpoints;
+- the SockJS endpoint `/api/v1/ws-traffic/**`;
+- `/swagger-ui/**` and `/v3/api-docs*`;
+- actuator: all of it on the lightweight stack, only `/actuator/health` on the server stack.
+
+The gateway answers `/internal/` itself with 404, and the more specific prefixes for
+warehouse, payment and notification are routed away from the backend.
+
+**gRPC.** Port 9091, plaintext, published on loopback only.
+
+**Sibling services.** They call `/internal/v1/...` with `X-Service-Token`, read the
+event feed, and verify JWTs. They consume the Artemis topic `awesome.commerce.events`
+and the anycast queue `email`.
+
+**Course gate.** `--lessons l20` runs on the course's `master` branch (`641551c`):
+190 tests, all REST. It reads only a few fields from `/v3/api-docs`. No consumer
+validates responses against the OpenAPI document.
+
+**e2e suite.** 827 tests across REST, GraphQL, the WebSocket feed, SSE and the
+broker-driven flows. Its `bugs/` reports are all resolved and none of its tests is
+`fixme`, so any failure is a regression.
+
+## 2. Intentional behaviour to keep, and a conflict with the brief
+
+The brief lists eight course "intentional bugs". Checked against the v3.25.2 source, only
+one of them is still live behaviour. Details are in
+[consumers.md §0](docs/contract/consumers.md) and [rest.md §5](docs/contract/rest.md).
+
+| Bug | In 3.25.2 | What the port does |
+| --- | --- | --- |
+| A valid-signature JWT for a deleted user (repeated right-to-be-forgotten) | **Still present.** Any request with that token gets 500 `{"message":"Internal server error"}`, GraphQL included. | **Reproduce.** |
+| Traffic-log detail 500 | Fixed in 3.9.0 (V6 moved large-object payloads to text); returns 200 | Follow 3.25.2 |
+| 2FA OpenAPI error schemas | Fixed: `ErrorDto` / `ValidationErrorsDto` declared | Serve the 3.25.2 document |
+| Inventory OpenAPI error responses | Fixed: 400/404/409/503 declared | Serve the 3.25.2 document |
+| GraphQL all-failed fields counted as `PARTIAL_ERROR` | Fixed; now `ERROR` | Follow 3.25.2 |
+| Malformed GraphQL JSON → 401 | Fixed in 3.10.0; now 400 | Follow 3.25.2 |
+| GraphQL setup timeouts | Not a backend bug (test budget) | Nothing to port |
+| Product delete with a cart reference → 500 | Fixed; now 409 `Product is referenced by existing data` | Follow 3.25.2 |
+
+Other quirks that stay as Java has them:
+- **Stale token on a public endpoint.** A request with a stale Bearer token gets 401
+  even on public endpoints such as signin, because authentication runs before the body
+  is read.
+- **Inventory 400 body.** The inventory list and detail document their 400 as
+  `{"message"}`, but the body is `{"error":"lowStockThreshold must be at least 1"}`.
+- **Some 404s use the `/error` body.** A few product-not-found 404s on the wishlist and
+  review endpoints return Spring's `/error` body.
+- **Ollama messages carry two extra booleans.** They come from Java validation methods
+  (`@AssertTrue` getters).
+- **Anonymous traffic endpoints stay open.** `/api/v1/traffic/info`, the logs list and
+  detail, and the anonymous `/topic/traffic` feed when it is enabled.
+
+**Decision needed.** Should "keep the intentional bugs" mean "match production 3.25.2"?
+That is my recommendation, and it is what this plan assumes. The alternative is to
+re-introduce the fixed bugs. The memory note that lists all eight predates the fixes.
+
+## 3. Schema and Flyway history
+
+- `migrations/` will hold `V1__…` to `V29__…` and `beforeMigrate.sql`, byte for byte from
+  v3.25.2. Never edit an applied migration.
+- **Flyway behaviour to reproduce.** Table `public.flyway_schema_history`, Flyway 12 template;
+  `baseline-on-migrate` at version 1; validate-on-migrate; out-of-order off.
+- **Checksum.** CRC32 over the file bytes with the BOM and all CR/LF removed, stored as a
+  signed i32. Values computed for V1–V29 match a live history table
+  ([data-config.md §1.3](docs/contract/data-config.md)).
+- **History rows.** `installed_by` is `current_user`; `installed_on` comes from the column default.
+- **`beforeMigrate.sql`** runs on every start, even with nothing pending, and is never recorded.
+- **sqlx's migrator is not used.** Its `_sqlx_migrations` table and SHA-384 checksums differ
+  from Flyway's. A small Flyway-compatible runner (about 300 lines) applies each migration
+  in its own transaction, writes identical history rows, and refuses to start on:
+  - a checksum mismatch;
+  - a failed row;
+  - a pending version below the applied maximum.
+- **Hand-over test, both ways.** A database migrated by Java must start under Rust, and a
+  database migrated by Rust must start under Java (the warehouse port did the same).
+- **Schema facts that bind the code:**
+  - **IDs.** All are IDENTITY or bigserial; `webhook_deliveries` uses app-generated UUIDs.
+  - **Roles.** `user_entity_roles` stores ordinals: 0 admin, 1 client, 2 warehouse.
+    This order is frozen.
+  - **Optimistic locking.** `@Version` columns (products, which also drive the ETag;
+    cart_items; coupons; the MFA tables; password_reset_token) are checked and incremented
+    exactly as Hibernate does.
+  - **Timestamps.** `LocalDateTime` columns are UTC `timestamp(6)`. On the wire they drop
+    trailing zero fractions and carry no offset.
+  - **V18 indexes.** V18 may skip its case-insensitive unique indexes, so the code must
+    not rely on them.
+
+## 4. Security and tokens (summary)
+
+Full detail is in [data-config.md §3](docs/contract/data-config.md).
+
+**JWT access tokens**
+- RS256 with a base64 PKCS#8 key from `JWT_SIGNING_KEY`; a throwaway key per start when it is blank.
+- The `kid` is the RFC 7638 thumbprint.
+- Claims are `sub`, `ver` (token version), `iat`, `exp` (1 h) and `auth: [{"authority":"ROLE_X"}]`.
+- JWKS is served only at `/internal/v1/jwks.json`, behind the service token.
+
+**Refresh tokens**
+- 43-char base64url values (UUIDs under `server`), stored as SHA-256 hex.
+- Grouped in families with a 7-day lifetime; replaying a used token revokes the whole family.
+- The revocation is committed before the 401 is sent.
+
+**Passwords.** BCrypt strength 12 with the `$2a$` prefix. Rust crates default to `$2b$`,
+so the prefix is set explicitly.
+
+**MFA**
+- TOTP: SHA1, 6 digits, 30 s, ±1 step, with replay protection.
+- 8 recovery codes, each a selector plus a bcrypt verifier.
+- Challenges allow 5 wrong attempts, and each failure is committed before the 401.
+- Secrets are stored as `v2:` AES-GCM with a PBKDF2-SHA256 key (600k iterations). The
+  retired format must still be readable.
+- The otpauth URI keeps its query order and `%20` encoding.
+
+**Rate limits.** Off by default. When on: fixed windows per key, checked after
+validation, 429 with no headers.
+
+**Error bodies.** The security filter writes a hand-made JSON text block, not Jackson
+output. It is used for 401, URL-level 403, and the catch-all 500 and 503. A 403 from
+`@PreAuthorize` is printed by Jackson instead.
+
+## 5. Configuration and profiles (summary)
+
+- **Profiles in use.** `local`, `docker`, `server`, `aitesters`, plus `demo` and `grpc`.
+  Every property, env var and default is tabled in
+  [data-config.md §2](docs/contract/data-config.md).
+- **Property binding.** The port binds Spring's relaxed env-var names
+  (`SPRING_DATASOURCE_URL` with a `jdbc:` URL, `APP_*`, `JWT_*`, and others). It parses
+  Spring duration strings, applies profile defaults in the same order, and ignores
+  unknown variables, as Spring does.
+- **JVM flag.** It accepts and ignores the JVM `-Xmx…` argument that compose passes.
+- **JSON formatting depends on the profile.** local, docker and server use Jackson's pretty
+  printer: two-space indent, `"key" : value`, `[ a, b ]`. aitesters uses compact output.
+  The port needs a serde_json `Formatter` that reproduces `DefaultPrettyPrinter`.
+  `verify-docker.sh` greps for `"token" : "`, and production SSE chunks and email bodies
+  are pretty-printed too.
+- **Startup guards to reproduce.** No exposed reset token under `server` or `aitesters`;
+  the aitesters outbox key; secure MFA and JWT settings; bootstrap-admin conflicts.
+- **Seed data.** SetupData (5 demo users, 8 products, 6 orders, a cart, 4 coupons), plus
+  BootstrapAdmin and BootstrapProducts, with the same idempotency rules.
+
+## 6. Container contract
+
+- **Port and user.** Port 4001 (gRPC on 9091), uid 10001.
+- **Logs.** Writable `/app/logs`.
+- **PID 1.** The binary runs as PID 1, because the smoke test reads `/proc/1/status`.
+- **Healthcheck.** The compose healthchecks run bash `/dev/tcp`, so the distroless image
+  carries bash the way `warehouse-service-rs` does. The alternative is an exec probe,
+  which would mean changing awesome-localstack, and that is out of scope.
+- **Metrics.** `/actuator/prometheus` stays anonymous and keeps the Micrometer metric
+  names that the dashboards use.
+- **Logs format.** ECS JSON logs in production.
+
+## 7. Hard parts and chosen approach
+
+| Area | Risk | Approach |
+| --- | --- | --- |
+| Broker publish | Java uses the Artemis core protocol and no Rust client speaks it. The relay depends on duplicate-detection ids, message group id, correlation id, long-typed `sequence` and `orderId`, transacted batches, and detecting the broker's duplicate rejection (the 3.25.2 fix). | Use `fe2o3-amqp` on 61616 like the siblings, setting `_AMQ_DUPL_ID`, the group id and typed application properties. Spike first: check what core JMS consumers (the Java services) and AMQP consumers (the Rust services) see. Run the stack's `verify-event-broker.sh` with the Rust image. |
+| Event feed | Two different "sequence" values: the feed serves the commit-order `feed_position`, the broker carries the insert `sequence`. Every feed GET takes a write lock to assign positions. | Port `assignPositions` literally, with the same lock and SQL. |
+| Traffic feed | The frontend uses a SockJS client (`trafficPage.tsx`). | Implement the SockJS endpoints the client uses (`/info`, the websocket transport, and xhr-streaming/polling if the client falls back to them), with a minimal STOMP 1.2 frame codec over axum WebSockets. |
+| GraphQL | Parity means graphql-java's error texts and classifications, `errors` before `data`, and the 200/400 status split by Accept header (`application/graphql-response+json`). Depth is capped at 20 and complexity at 1000. | Use `async-graphql` for parsing, validation and execution, plus a response mapper that rewrites messages and `extensions.classification` into graphql-java's form. A side-by-side diff against the Java image covers every error class the e2e suite and the course's graphql branch use. |
+| gRPC | Metadata admin-token auth also covers the health service; 64 KB message limit; reflection off. | `tonic` + `prost` with the same proto, an auth interceptor on every service, and `tonic-health`. |
+| OpenAPI | 111 operations of springdoc output. Server URL rewriting depends on the request. | Capture `/v3/api-docs` from the 3.25.2 image under each profile and serve it as static JSON, keeping the request-dependent `servers` rewrite (warehouse-rs did the same). Serve Swagger UI from pinned static assets. |
+| Ids and crypto | `UUID.nameUUIDFromBytes` (MD5, no namespace) is not `Uuid::new_v3`. The webhook secret encryption reuses the MFA encryptor. | Small dedicated functions, each tested against values produced by Java. |
+| Money | `BigDecimal` scale matters on the wire, for example `40.00` against `40.0`. | `rust_decimal` with serde arbitrary precision, scales kept as stored. |
+
+**Crates.**
+- Web, async and JSON: axum 0.8, tokio, tower, serde, serde_json (`arbitrary_precision`, `preserve_order`).
+- Database and data types: sqlx 0.8 (postgres, chrono, uuid, rust_decimal), rust_decimal, chrono, uuid.
+- Auth and crypto: jsonwebtoken, rsa, bcrypt, the `aes-gcm`, `pbkdf2`, `hmac`, `sha1`, `sha2` and `md-5` crates, base64, rand.
+- HTTP client: reqwest (warehouse calls, webhooks, Ollama).
+- Broker: fe2o3-amqp.
+- GraphQL and gRPC: async-graphql, tonic and prost.
+- Tracing: tracing, tracing-subscriber, opentelemetry-otlp (the same settings as the siblings).
+
+**Tooling.** The same as the sibling ports: edition 2024; `rust-toolchain.toml` 1.100;
+clippy pedantic with `-D warnings`; `unsafe_code = "forbid"`; a cargo-chef Dockerfile on
+`rust:1.100-trixie` with distroless `cc-debian13`; CI that runs fmt, clippy, tests
+(Postgres in Docker), the image build and `native-smoke.sh`.
+
+## 8. Slice plan
+
+Each slice ends with fmt, clippy and tests green and one local commit. Every slice adds
+its endpoints to a side-by-side parity harness. The harness replays the same requests
+against the Java 3.25.2 image and the Rust build, each on its own disposable Postgres, on
+ports 20000–20999, and diffs status, headers that matter and bodies. It is modelled on
+`notification-service-rs/scripts/parity/run.py`.
+
+| # | Slice | Contents | Done when |
+| --- | --- | --- | --- |
+| 0 | Skeleton | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
+| 1 | Database | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
+| 2 | Identity | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
+| 3 | MFA and password reset | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox | MFA parity cases; a secret encrypted by Java decrypts in Rust |
+| 4 | Catalog and inventory | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
+| 5 | Cart and tenders | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
+| 6 | Orders and fulfilment | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
+| 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), `email` queue producer, reconnects | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
+| 8 | Webhooks | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
+| 9 | Traffic | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
+| 10 | Ollama proxy | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
+| 11 | GraphQL | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
+| 12 | gRPC | `awesome.inventory.v1` on 9091, auth, health | Java's gRPC integration expectations; the e2e gRPC specs pass |
+| 13 | OpenAPI and metrics | static `/v3/api-docs` per profile, Swagger UI, `/actuator/prometheus` with the Micrometer names | Document identical to Java's; the dashboards' metric names are present |
+| 14 | Verification | `native-smoke.sh` and `verify-docker.sh` against the Rust image; course gate `--lessons l20` with `COMPAT_BACKEND_IMAGE`; full e2e suite on project `backend-rs-e2e`, ports in the 20000–20999 range; broker verification | 190/190, 827/827 and both scripts pass, recorded in §10 |
+
+Slices 2 to 6 come first because the gate and most of the e2e suite need them. Slices 7
+to 12 are independent of each other after slice 6. Each slice runs at most one heavy
+image build at a time, because Docker has a 16 GB VM.
+
+## 9. Deliberate differences
+
+None yet. Each difference will be recorded here with a test.
+
+## 10. Verification results
+
+Not run yet.
+
+## 11. Notes from the survey
+
+- **Contact with running environments.** While the contract was being written, survey
+  agents sent requests to the user's running `awesome-light` stack (backend 3.25.1 on
+  127.0.0.1:19001). Most were reads (GETs, GraphQL queries, psql SELECTs through
+  `docker exec`). Some changed state:
+  - sign-ins as the seed `client` and `admin`, which created refresh tokens;
+  - a signup and deletion of user `surveyrtbf<timestamp>`, with right-to-be-forgotten
+    called twice;
+  - admin product 509 created, added to `client`'s cart, removed and deleted, which
+    queued warehouse stock commands;
+  - an empty-cart GraphQL checkout (rejected);
+  - Ollama generate, chat and tool calls;
+  - traffic-log rows, including two `porttest-<uuid>` sessions.
+  
+  Four anonymous GETs also went to production (`/traffic/info`, `/traffic/logs` and one
+  log detail). All later verification uses disposable stacks only.
+- **Local checkout is behind.** The local `awesome-localstack` `main` still pins backend
+  3.25.1; `origin/main` pins 3.25.2. Baselines must come from an archive of `origin/main`.
