@@ -17,6 +17,7 @@ FROM chef AS build
 COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
+COPY migrations ./migrations
 COPY src ./src
 RUN cargo build --release --locked
 # The stack's Compose healthchecks (and the Java image's HEALTHCHECK) run

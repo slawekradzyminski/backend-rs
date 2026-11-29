@@ -12,7 +12,8 @@ listed in HEADERS and the body bytes are diffed after the allow-listed normalisa
 
   --schema   also compare flyway_schema_history and pg_dump --schema-only of both databases,
              then swap them (Rust on the Java database, Java on the Rust one) and require both to
-             start cleanly (slice 1).
+             start cleanly with unchanged history, then baseline a legacy database (V1 tables,
+             no history) on each side and compare again (slice 1).
 
 A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "auth"?, "profiles"?}.
 "body" is sent as UTF-8 text; "profiles" limits the case to some profiles. Exit status 0 when
@@ -237,37 +238,40 @@ def load_cases():
     return cases
 
 
-def psql(container, sql):
-    return docker("exec", container, "psql", "-U", "postgres", "-d", "testdb", "-At", "-c", sql)
+def psql(container, sql, database="testdb"):
+    return docker("exec", container, "psql", "-U", "postgres", "-d", database, "-At", "-c", sql)
 
 
-def history(container):
+def history(container, database="testdb"):
     return psql(container, "SELECT installed_rank, version, description, type, script, checksum, "
-                           "installed_by, success FROM flyway_schema_history ORDER BY installed_rank")
+                           "installed_by, success FROM flyway_schema_history ORDER BY installed_rank",
+                database)
 
 
-def schema_dump(container):
-    dump = docker("exec", container, "pg_dump", "-U", "postgres", "-d", "testdb", "--schema-only",
+def schema_dump(container, database="testdb"):
+    dump = docker("exec", container, "pg_dump", "-U", "postgres", "-d", database, "--schema-only",
                   "--no-owner", "--no-privileges")
     return "\n".join(line for line in dump.splitlines()
                      if not line.startswith("\\restrict") and not line.startswith("\\unrestrict"))
 
 
-def compare_schemas():
+def compare_schemas(database="testdb", label=""):
     java_db, rust_db = f"{PREFIX}-java-db", f"{PREFIX}-rust-db"
-    java_history, rust_history = history(java_db), history(rust_db)
+    java_history, rust_history = history(java_db, database), history(rust_db, database)
     same = java_history == rust_history
-    results.append(("flyway_schema_history", same))
-    print(f"{'same' if same else 'DIFF'} flyway_schema_history ({len(java_history.splitlines())} rows)")
+    name = f"{label}flyway_schema_history"
+    results.append((name, same))
+    print(f"{'same' if same else 'DIFF'} {name} ({len(java_history.splitlines())} rows)")
     if not same:
-        failures.append("flyway_schema_history")
+        failures.append(name)
         print(f"  java:\n{java_history}\n  rust:\n{rust_history}")
-    java_dump, rust_dump = schema_dump(java_db), schema_dump(rust_db)
+    java_dump, rust_dump = schema_dump(java_db, database), schema_dump(rust_db, database)
     same = java_dump == rust_dump
-    results.append(("pg_dump --schema-only", same))
-    print(f"{'same' if same else 'DIFF'} pg_dump --schema-only ({len(java_dump.splitlines())} lines)")
+    name = f"{label}pg_dump --schema-only"
+    results.append((name, same))
+    print(f"{'same' if same else 'DIFF'} {name} ({len(java_dump.splitlines())} lines)")
     if not same:
-        failures.append("pg_dump --schema-only")
+        failures.append(name)
         work = tempfile.mkdtemp(prefix="backend-rs-schema-")
         for side, dump in (("java", java_dump), ("rust", rust_dump)):
             with open(os.path.join(work, f"{side}.sql"), "w") as handle:
@@ -301,6 +305,43 @@ def swap(profile):
     if "Successfully validated 29 migrations" not in java_log:
         failures.append("hand-over:java did not validate 29 migrations")
 
+def legacy_baseline(profile):
+    """A database with V1's tables but no history (a pre-Flyway install) is baselined at 1."""
+    stop_rust()
+    docker("rm", "-f", f"{PREFIX}-java")
+    v1 = os.path.join(ROOT, "migrations", "V1__baseline_schema.sql")
+    for db in ("java-db", "rust-db"):
+        psql(f"{PREFIX}-{db}", "CREATE DATABASE legacy", "postgres")
+        with open(v1, "rb") as handle:
+            subprocess.run(["docker", "exec", "-i", f"{PREFIX}-{db}", "psql", "-U", "postgres", "-d",
+                            "legacy", "-q", "-v", "ON_ERROR_STOP=1"], stdin=handle, check=True,
+                           capture_output=True)
+    java_env = profile_env(profile, "jdbc:postgresql://java-db:5432/legacy")
+    args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
+            "-p", f"127.0.0.1:{PORTS['java']}:4001"]
+    for key, value in java_env.items():
+        args += ["-e", f"{key}={value}"]
+    docker(*args, JAVA_IMAGE)
+    if RUST_IMAGE:
+        env = profile_env(profile, "jdbc:postgresql://rust-db:5432/legacy")
+        args = ["run", "-d", "--name", f"{PREFIX}-rust", "--network", NETWORK,
+                "-p", f"127.0.0.1:{PORTS['rust']}:4001"]
+        for key, value in env.items():
+            args += ["-e", f"{key}={value}"]
+        docker(*args, RUST_IMAGE)
+    else:
+        env = dict(os.environ)
+        env.update(profile_env(profile, f"jdbc:postgresql://127.0.0.1:{PORTS['rust-db']}/legacy"))
+        env["SERVER_PORT"] = str(PORTS["rust"])
+        workdir = tempfile.mkdtemp(prefix="backend-rs-parity-")
+        RustProcess.log = open(os.path.join(workdir, "rust.log"), "w")
+        RustProcess.process = subprocess.Popen([RUST_BINARY], cwd=workdir, env=env,
+                                               stdout=RustProcess.log, stderr=subprocess.STDOUT)
+    for side in ("java", "rust"):
+        wait_healthy(side)
+    compare_schemas("legacy", "legacy-baseline:")
+
+
 def main():
     if not RUST_IMAGE and not os.path.exists(RUST_BINARY):
         raise SystemExit(f"build the binary first (cargo build --release) or set RUST_IMAGE: {RUST_BINARY}")
@@ -324,6 +365,7 @@ def main():
             if SCHEMA and index == 0:
                 compare_schemas()
                 swap(profile)
+                legacy_baseline(profile)
             stop_rust()
     finally:
         if RustProcess.log:

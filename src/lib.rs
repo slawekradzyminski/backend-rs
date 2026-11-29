@@ -7,6 +7,7 @@ pub mod correlation;
 pub mod db;
 pub mod error;
 pub mod firewall;
+pub mod flyway;
 pub mod json;
 pub mod logging;
 pub mod routes;

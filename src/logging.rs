@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Map, Value, json};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
+use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::config::LoggingConfig;
 use crate::correlation;
@@ -221,7 +221,8 @@ pub fn init(config: &LoggingConfig) {
         config.root_level.to_ascii_lowercase(),
         config.app_level.to_ascii_lowercase()
     );
-    let filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&levels));
+    // One global filter: an `EnvFilter` per layer made some events disappear from both outputs.
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&levels));
     let console = if config.structured_console.as_deref() == Some("ecs") {
         Format::Ecs
     } else {
@@ -229,9 +230,7 @@ pub fn init(config: &LoggingConfig) {
             date: date_format(&config.console_pattern),
         }
     };
-    let console_layer = tracing_subscriber::fmt::layer()
-        .event_format(console)
-        .with_filter(filter());
+    let console_layer = tracing_subscriber::fmt::layer().event_format(console);
     let file_layer = OpenOptions::new()
         .create(true)
         .append(true)
@@ -244,9 +243,9 @@ pub fn init(config: &LoggingConfig) {
                 })
                 .with_ansi(false)
                 .with_writer(FileWriter(Arc::new(Mutex::new(file))))
-                .with_filter(filter())
         });
     let _ = tracing_subscriber::registry()
+        .with(filter)
         .with(console_layer)
         .with(file_layer)
         .try_init();

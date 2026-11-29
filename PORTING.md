@@ -86,8 +86,8 @@ fixed stay fixed in the port. Only the stale-JWT 500 is reproduced.
 
 ## 3. Schema and Flyway history
 
-- `migrations/` will hold `V1__…` to `V29__…` and `beforeMigrate.sql`, byte for byte from
-  v3.25.2. Never edit an applied migration.
+- `migrations/` holds `V1__…` to `V29__…` and `beforeMigrate.sql`, byte for byte from
+  v3.25.2 (`src/flyway.rs` embeds them). Never edit an applied migration.
 - **Flyway behaviour to reproduce.** Table `public.flyway_schema_history`, Flyway 12 template;
   `baseline-on-migrate` at version 1; validate-on-migrate; out-of-order off.
 - **Checksum.** CRC32 over the file bytes with the BOM and all CR/LF removed, stored as a
@@ -218,7 +218,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | # | Slice | Contents | Done when |
 | --- | --- | --- | --- |
 | 0 | Skeleton (**done**) | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
-| 1 | Database | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
+| 1 | Database (**done**) | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
 | 2 | Identity | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
 | 3 | MFA and password reset | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox | MFA parity cases; a secret encrypted by Java decrypts in Rust |
 | 4 | Catalog and inventory | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
@@ -245,6 +245,8 @@ Each difference is recorded here with a test.
 | --- | --- | --- | --- |
 | Log lines | logger is the abbreviated Java class (`c.a.t.security.JwtTokenProvider`), thread `http-nio-4001-exec-1` | logger is the Rust module path (`backend_rs::routes`), thread `tokio-rt-worker` | Nothing parses them; the pattern, `[traceId,requestId]` and the ECS field names are kept (`logging::tests`). |
 | Connection opening | Hikari waits 5 s for a pooled connection, the driver 30 s to open one | sqlx counts opening a connection against the same 5 s | sqlx has no separate login timeout; only a very slow database link behaves differently (`db::pool`). |
+| Flyway lock | `pg_try_advisory_xact_lock` polled per transaction | one session-level `pg_advisory_lock` around the whole run | Same key (77433833903597, observed in `pg_locks` during a Java start), so a Java and a Rust start still exclude each other (`concurrent_starts_migrate_once`). |
+| Flyway messages | Flyway's log lines and exception texts | the same first lines (`Successfully validated 29 migrations`, `Migration checksum mismatch for migration version N`, `Detected failed migration to version N`, ...) without Flyway's trailing help links | Only people read them (`tests/migrations.rs`). |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
 (slice 13) and the admin-only actuator endpoints (`/actuator`, `env`, `beans`, ...); the
@@ -293,6 +295,32 @@ What the Java image showed (all now in tests):
   pool timeout; `/liveness` and `/readiness` stay UP; `/actuator/health/db` is an empty 404.
 - ECS lines: `@timestamp` (nanoseconds), `log`, `process`, `service: {"node": {}}`, `message`,
   then `traceId`, `spanId`, `requestId`, then `ecs`. The file log stays in the base pattern.
+
+### Slice 1 (2026-11-29)
+
+- `migrations/`: V1..V29 and `beforeMigrate.sql` byte-identical to v3.25.2 (`cmp`); checksums
+  equal the table in data-config.md 1.3 (`flyway::tests`).
+- `cargo test`: 52 unit, 7 HTTP and 7 migration tests (fresh database: 29 rows, 41 tables, a
+  second start is a no-op; legacy V1 schema baselined; non-empty schema without
+  baseline-on-migrate refused; checksum mismatch, failed row and missing lower version
+  refused; a V30 from a newer backend accepted; a failing migration rolled back without a
+  history row; two concurrent starts migrate once).
+- `scripts/parity/run.py --schema`, binary and image (`RUST_IMAGE=backend-rs:local`, profiles
+  local and aitesters): **126/126 identical**: the 118 HTTP cases plus
+  - `flyway_schema_history` row for row (rank, version, description, type, script, checksum,
+    installed_by, success; 29 rows) after a fresh start of each;
+  - `pg_dump --schema-only` identical (2206 lines, history table included);
+  - hand-over: Java started on the Rust-migrated database and Rust on the Java-migrated one,
+    both healthy, Java logged `Successfully validated 29 migrations`, neither history changed;
+  - legacy baseline: a database holding V1's tables without history, started by each side,
+    gives the same `<< Flyway Baseline >>` row at rank 1 plus V2..V29 and the same schema.
+- Flyway order on the Java image: validate, create history (with baseline if the schema has
+  objects), `beforeMigrate` callback, then the migrations; the Java image starts with only a
+  PostgreSQL (profile `local`, no broker, warehouse or Ollama needed).
+- Not run yet: the Java repo's `scripts/native-smoke.sh` (it signs in from its first phase, so
+  it needs slice 2; it also names its containers `native-smoke-*`, outside this repo's prefix).
+- Fixed on the way: a per-layer `EnvFilter` on both log outputs dropped random lines; one global
+  filter now (seen as missing Flyway lines in the parity logs).
 
 ## 11. Notes from the survey
 

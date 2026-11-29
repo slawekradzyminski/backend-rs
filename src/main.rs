@@ -1,10 +1,11 @@
-//! `backend-rs`: reads the Spring-style configuration, runs the start-up checks, and serves the
-//! API on `server.port` (4001 in every profile) until SIGTERM or Ctrl-C.
+//! `backend-rs`: reads the Spring-style configuration, runs the start-up checks, migrates the
+//! schema like Flyway, and serves the API on `server.port` (4001 in every profile) until
+//! SIGTERM or Ctrl-C.
 
 use std::process::ExitCode;
 
 use backend_rs::config::Config;
-use backend_rs::{AppState, db, logging, routes, telemetry};
+use backend_rs::{AppState, db, flyway, logging, routes, telemetry};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -36,6 +37,12 @@ async fn main() -> ExitCode {
             .join(", ")
     );
     if let Err(error) = config.check_startup() {
+        tracing::error!("Application run failed: {error}");
+        return ExitCode::FAILURE;
+    }
+    if config.flyway.enabled
+        && let Err(error) = flyway::migrate(&config.datasource, &config.flyway).await
+    {
         tracing::error!("Application run failed: {error}");
         return ExitCode::FAILURE;
     }
