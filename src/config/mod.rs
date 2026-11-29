@@ -1,0 +1,1187 @@
+//! The backend's configuration: every property of `docs/contract/data-config.md` section 2.3,
+//! bound from the same environment variables, profiles and defaults as the Java backend
+//! (`application*.yml`, `@Value` defaults and `@ConfigurationProperties` field initialisers).
+//!
+//! Later slices only read fields from [`Config`]; the start-up checks that need nothing but
+//! configuration run in [`Config::check_startup`].
+
+pub mod profiles;
+pub mod properties;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+pub use properties::{ConfigError, Properties, parse_bool, parse_duration, parse_size};
+
+use properties::{Result, Unit};
+
+/// `spring.datasource.*` with the JDBC URL taken apart.
+#[derive(Debug, Clone)]
+pub struct DatasourceConfig {
+    pub url: String,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    /// `currentSchema` from the URL, if any (Flyway and Hibernate then default to it).
+    pub current_schema: Option<String>,
+    pub username: String,
+    pub password: String,
+    /// Hikari `connection-timeout`: the longest a request waits for a pooled connection.
+    pub connection_timeout: Duration,
+    /// `loginTimeout` of the driver: the longest opening one connection may take.
+    pub login_timeout: Duration,
+    /// Hikari `maximum-pool-size` (default 10).
+    pub maximum_pool_size: u32,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one switch per Flyway setting
+pub struct FlywayConfig {
+    pub enabled: bool,
+    pub baseline_on_migrate: bool,
+    pub baseline_version: String,
+    pub baseline_description: String,
+    pub validate_on_migrate: bool,
+    pub validate_migration_naming: bool,
+    pub out_of_order: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub port: u16,
+    pub max_http_request_header_size: u64,
+    /// `none` or `framework` (honour `X-Forwarded-*`).
+    pub forward_headers_strategy: String,
+    pub error_include_message: String,
+    pub error_include_binding_errors: String,
+    pub error_include_stacktrace: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GrpcConfig {
+    pub enabled: bool,
+    pub address: String,
+    pub port: u16,
+    pub max_inbound_message_size: u64,
+    pub reflection_enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GraphqlConfig {
+    pub path: String,
+    pub graphiql_enabled: bool,
+    pub graphiql_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoggingConfig {
+    pub file_name: String,
+    pub console_pattern: String,
+    pub file_pattern: String,
+    /// `logging.structured.format.console` (`ecs` in production).
+    pub structured_console: Option<String>,
+    pub root_level: String,
+    pub app_level: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct JwtConfig {
+    pub signing_key: String,
+    pub expire_length: Duration,
+    pub require_secure_key: bool,
+    pub refresh_expire_length: Duration,
+    pub refresh_legacy_uuid_format: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimitPolicy {
+    pub capacity: i64,
+    pub window: Duration,
+}
+
+impl RateLimitPolicy {
+    /// `Policy.isActive`: a positive capacity and a positive window.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.capacity > 0 && !self.window.is_zero()
+    }
+}
+
+/// The rate-limit policy names, in `RateLimitProperties.Policies` order.
+pub const RATE_LIMIT_POLICIES: [&str; 18] = [
+    "signup-ip",
+    "signin-ip",
+    "signin-username",
+    "signin-ip-username",
+    "mfa-ip",
+    "mfa-challenge",
+    "mfa-user",
+    "password-forgot-ip",
+    "password-forgot-identifier",
+    "password-reset-ip",
+    "refresh-ip",
+    "email-user",
+    "qr-user",
+    "gift-card-user",
+    "ollama-user",
+    "ollama-ip",
+    "webhook-test-user",
+    "webhook-redeliver-user",
+];
+
+#[derive(Debug, Clone)]
+pub struct RateLimitConfig {
+    pub enabled: bool,
+    pub trust_forwarded_headers: bool,
+    pub cache_maximum_size: u64,
+    pub cache_expire_after_access: Duration,
+    pub policies: HashMap<&'static str, RateLimitPolicy>,
+}
+
+impl RateLimitConfig {
+    /// The policy of `name` (one of [`RATE_LIMIT_POLICIES`]).
+    #[must_use]
+    pub fn policy(&self, name: &str) -> RateLimitPolicy {
+        self.policies[name]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailTransport {
+    Jms,
+    LocalOutbox,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmailConfig {
+    pub transport: EmailTransport,
+    pub retry_enabled: bool,
+    pub retry_interval: Duration,
+    pub retry_initial_delay: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct MfaConfig {
+    pub issuer: String,
+    pub encryption_password: String,
+    pub encryption_salt: String,
+    pub require_secure_encryption: bool,
+    pub challenge_ttl: Duration,
+    pub setup_ttl: Duration,
+    pub period: Duration,
+    pub adjacent_time_steps: i32,
+    pub secret_bits: i32,
+    pub recovery_code_count: i32,
+    pub challenge_token_bytes: i32,
+    pub max_challenge_attempts: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct BootstrapAdminConfig {
+    pub enabled: bool,
+    pub username: String,
+    pub password: String,
+    pub email: String,
+    pub first_name: String,
+    pub last_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BootstrapProductsConfig {
+    pub enabled: bool,
+    /// A Spring resource location (`classpath:...` or `file:...`).
+    pub catalog: String,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one switch per traffic setting
+pub struct TrafficConfig {
+    pub event_queue_capacity: i32,
+    pub persistence_queue_capacity: i32,
+    pub persistence_batch_size: i32,
+    pub persistence_flush_interval: Duration,
+    pub max_body_length: i32,
+    pub max_page_size: i32,
+    pub retention: Duration,
+    pub cleanup_interval: Duration,
+    pub obfuscate_emails: bool,
+    pub legacy_public_access: bool,
+    pub excluded_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OllamaConfig {
+    pub base_url: String,
+    pub max_tool_call_iterations: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReservationConfig {
+    pub enabled: bool,
+    pub ttl: Duration,
+    pub expiry_job_enabled: bool,
+    pub expiry_job_interval: Duration,
+    pub expiry_job_initial_delay: Duration,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one switch per webhook setting
+pub struct WebhookConfig {
+    pub enabled: bool,
+    pub allow_http: bool,
+    pub allowed_ports: Vec<u16>,
+    pub timeout: Duration,
+    pub max_attempts: i32,
+    pub initial_backoff: Duration,
+    pub auto_disable_after: i32,
+    pub max_subscriptions_per_user: i32,
+    pub max_inboxes_per_user: i32,
+    pub inbox_request_limit: i32,
+    pub async_dispatch: bool,
+    pub retry_enabled: bool,
+    pub retry_interval: Duration,
+    pub retry_initial_delay: Duration,
+    pub retry_batch_size: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationDelivery {
+    Email,
+    Feed,
+}
+
+#[derive(Debug, Clone)]
+pub struct WarehouseConfig {
+    pub service_token: String,
+    pub url: String,
+    pub connect_timeout: Duration,
+    pub read_timeout: Duration,
+    pub backend_service_token: String,
+    pub stock_commands_enabled: bool,
+    pub stock_commands_retry_interval: Duration,
+    pub stock_commands_initial_delay: Duration,
+    pub abandoned_reservations_async: bool,
+}
+
+/// `X-Service-Token` secrets of the `/internal/v1` callers; blank disables that caller.
+#[derive(Debug, Clone)]
+pub struct ServiceTokens {
+    pub warehouse: String,
+    pub payment: String,
+    pub notification: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventTransport {
+    Feed,
+    Broker,
+}
+
+#[derive(Debug, Clone)]
+pub struct EventsConfig {
+    pub retention: Duration,
+    pub retention_job_enabled: bool,
+    pub retention_job_interval: Duration,
+    pub retention_job_initial_delay: Duration,
+    pub transport: EventTransport,
+    pub broker_address: String,
+    pub relay_interval: Duration,
+    pub relay_initial_delay: Duration,
+    pub max_age: Duration,
+    pub duplicate_detection: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtemisConfig {
+    pub broker_url: String,
+    pub user: String,
+    pub password: String,
+    /// `activemq.destination`, the email queue (required: Java fails to start without it).
+    pub email_destination: String,
+}
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one switch per password-reset setting
+pub struct PasswordResetConfig {
+    pub frontend_base_url: String,
+    pub token_ttl: Duration,
+    pub token_byte_length: i32,
+    pub expose_token_in_response: bool,
+    pub local_outbox_enabled: bool,
+    pub require_outbox_access_key: bool,
+    pub outbox_access_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ManagementConfig {
+    pub exposure: Vec<String>,
+    pub tracing_sampling_probability: f64,
+    pub otlp_endpoint: String,
+    pub health_jms_enabled: bool,
+}
+
+impl ManagementConfig {
+    /// Whether an actuator endpoint is published over HTTP (`exposure.include`).
+    #[must_use]
+    pub fn exposes(&self, endpoint: &str) -> bool {
+        self.exposure
+            .iter()
+            .any(|item| item == "*" || item == endpoint)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TracingConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub probability: f64,
+}
+
+/// The whole configuration of one start.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub profiles: Vec<String>,
+    pub server: ServerConfig,
+    pub datasource: DatasourceConfig,
+    pub flyway: FlywayConfig,
+    pub grpc: GrpcConfig,
+    pub graphql: GraphqlConfig,
+    /// `spring.jackson.serialization.indent-output`.
+    pub indent_output: bool,
+    pub multipart_max_file_size: u64,
+    pub multipart_max_request_size: u64,
+    pub logging: LoggingConfig,
+    pub jwt: JwtConfig,
+    pub rate_limit: RateLimitConfig,
+    pub tracing: TracingConfig,
+    pub email: EmailConfig,
+    pub mfa: MfaConfig,
+    pub seed_demo_data: bool,
+    pub bootstrap_admin: BootstrapAdminConfig,
+    pub bootstrap_products: BootstrapProductsConfig,
+    pub cors_allowed_origin_patterns: Vec<String>,
+    pub traffic: TrafficConfig,
+    pub ollama: OllamaConfig,
+    pub reservation: ReservationConfig,
+    pub webhooks: WebhookConfig,
+    pub notification_delivery: NotificationDelivery,
+    pub warehouse: WarehouseConfig,
+    pub service_tokens: ServiceTokens,
+    pub payment_webhook_secret: String,
+    pub events: EventsConfig,
+    pub artemis: ArtemisConfig,
+    pub swagger_oauth2_redirect_url: String,
+    pub password_reset: PasswordResetConfig,
+    pub management: ManagementConfig,
+}
+
+/// `PasswordResetTokenExposureGuard.SHARED_PROFILES`.
+const SHARED_PROFILES: [&str; 2] = ["aitesters", "server"];
+const DEVELOPMENT_MFA_PASSWORD: &str = "local-development-mfa-key-change-me";
+const DEVELOPMENT_MFA_SALT: &str = "8f9c82cf1d4a63b107a82fc60e0c27ab";
+
+const DEFAULT_EXCLUDED_TRAFFIC_PATHS: [&str; 7] = [
+    "/api/v1/traffic/logs",
+    "/api/v1/traffic/logs/",
+    "/api/v1/users/2fa",
+    "/api/v1/users/signin/2fa",
+    "/v3/api-docs",
+    "/v3/api-docs.yaml",
+    "/v3/api-docs/",
+];
+
+fn port(props: &Properties, name: &str, default: u16) -> Result<u16> {
+    props.int(name, default)
+}
+
+fn ranged(props: &Properties, name: &str, default: i32, min: i32, max: i32) -> Result<i32> {
+    let value = props.int(name, default)?;
+    if value < min || value > max {
+        return Err(ConfigError(format!(
+            "Binding to target app.traffic failed: property '{name}' with value '{value}' must be between {min} and {max}"
+        )));
+    }
+    Ok(value)
+}
+
+impl Config {
+    /// Reads the configuration from the process environment.
+    pub fn from_env() -> std::result::Result<Self, ConfigError> {
+        Self::from_vars(std::env::vars().collect())
+    }
+
+    /// Reads the configuration from a snapshot of environment variables. Unknown variables are
+    /// ignored, as Spring ignores them.
+    pub fn from_vars(vars: HashMap<String, String>) -> std::result::Result<Self, ConfigError> {
+        let props = Properties::new(vars);
+        Self::from_properties(&props)
+    }
+
+    fn from_properties(p: &Properties) -> Result<Self> {
+        let url = p.optional("spring.datasource.url")?.ok_or_else(|| {
+            ConfigError(
+                "Failed to configure a DataSource: 'url' attribute is not specified and no embedded datasource could be configured."
+                    .into(),
+            )
+        })?;
+        let jdbc = parse_jdbc_url(&url)?;
+        let datasource = DatasourceConfig {
+            host: jdbc.host,
+            port: jdbc.port,
+            database: jdbc.database,
+            current_schema: jdbc.current_schema,
+            url,
+            username: p.string("spring.datasource.username", "")?,
+            password: p.string("spring.datasource.password", "")?,
+            connection_timeout: p
+                .duration("spring.datasource.hikari.connection-timeout", "30000")?,
+            login_timeout: p.duration_in(
+                "spring.datasource.hikari.data-source-properties.loginTimeout",
+                "0",
+                Unit::Seconds,
+            )?,
+            maximum_pool_size: p.int("spring.datasource.hikari.maximum-pool-size", 10)?,
+        };
+        let email_destination = p.optional("activemq.destination")?.ok_or_else(|| {
+            ConfigError(
+                "Could not resolve placeholder 'activemq.destination' in value \"${activemq.destination}\"".into(),
+            )
+        })?;
+
+        let mut policies = HashMap::new();
+        for name in RATE_LIMIT_POLICIES {
+            let (capacity, window) = default_policy(name);
+            policies.insert(
+                name,
+                RateLimitPolicy {
+                    capacity: p.int(
+                        &format!("security.rate-limit.policies.{name}.capacity"),
+                        capacity,
+                    )?,
+                    window: p.duration(
+                        &format!("security.rate-limit.policies.{name}.window"),
+                        window,
+                    )?,
+                },
+            );
+        }
+
+        let transport_text = p.string("app.email.transport", "jms")?;
+        let email_transport = match transport_text.trim() {
+            "jms" => EmailTransport::Jms,
+            "local-outbox" => EmailTransport::LocalOutbox,
+            other => {
+                return Err(ConfigError(format!(
+                    "app.email.transport must be 'jms' or 'local-outbox' but was '{other}'"
+                )));
+            }
+        };
+        let delivery_text = p.string("notifications.delivery", "email")?;
+        let notification_delivery = match delivery_text.trim().to_ascii_lowercase().as_str() {
+            "email" => NotificationDelivery::Email,
+            "feed" => NotificationDelivery::Feed,
+            _ => {
+                return Err(ConfigError(format!(
+                    "Failed to bind properties under 'notifications.delivery' to com.awesome.testing.service.notification.NotificationProperties$Delivery: invalid value '{delivery_text}'"
+                )));
+            }
+        };
+        let events_text = p.string("events.transport", "feed")?;
+        let events_transport = match events_text.trim().to_ascii_lowercase().as_str() {
+            "feed" => EventTransport::Feed,
+            "broker" => EventTransport::Broker,
+            _ => {
+                return Err(ConfigError(format!(
+                    "events.transport must be 'feed' or 'broker' but was '{events_text}'"
+                )));
+            }
+        };
+        let allowed_ports = p
+            .list("webhooks.allowed-ports", "")?
+            .iter()
+            .map(|item| {
+                item.parse::<u16>().map_err(|_| {
+                    ConfigError(format!(
+                        "Failed to bind properties under 'webhooks.allowed-ports' to java.util.List<java.lang.Integer>: invalid value '{item}'"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let excluded_default = DEFAULT_EXCLUDED_TRAFFIC_PATHS.join(",");
+        let tracing_enabled = p.boolean("app.tracing.enabled", false)?;
+        let otlp_endpoint = p.string(
+            "management.opentelemetry.tracing.export.otlp.endpoint",
+            "http://jaeger:4318/v1/traces",
+        )?;
+        let probability = p.float("management.tracing.sampling.probability", 0.1)?;
+
+        Ok(Config {
+            profiles: p.profiles().to_vec(),
+            server: ServerConfig {
+                port: port(p, "server.port", 8080)?,
+                max_http_request_header_size: p
+                    .size("server.max-http-request-header-size", "8KB")?,
+                forward_headers_strategy: p
+                    .string("server.forward-headers-strategy", "none")?
+                    .trim()
+                    .to_ascii_lowercase(),
+                error_include_message: p.string("server.error.include-message", "never")?,
+                error_include_binding_errors: p
+                    .string("server.error.include-binding-errors", "never")?,
+                error_include_stacktrace: p.string("server.error.include-stacktrace", "never")?,
+            },
+            datasource,
+            flyway: FlywayConfig {
+                enabled: p.boolean("spring.flyway.enabled", true)?,
+                baseline_on_migrate: p.boolean("spring.flyway.baseline-on-migrate", false)?,
+                baseline_version: p.string("spring.flyway.baseline-version", "1")?,
+                baseline_description: p.string(
+                    "spring.flyway.baseline-description",
+                    "<< Flyway Baseline >>",
+                )?,
+                validate_on_migrate: p.boolean("spring.flyway.validate-on-migrate", true)?,
+                validate_migration_naming: p
+                    .boolean("spring.flyway.validate-migration-naming", false)?,
+                out_of_order: p.boolean("spring.flyway.out-of-order", false)?,
+            },
+            grpc: GrpcConfig {
+                enabled: p.boolean("spring.grpc.server.enabled", true)?,
+                address: p.string("spring.grpc.server.address", "127.0.0.1")?,
+                port: port(p, "spring.grpc.server.port", 9091)?,
+                max_inbound_message_size: p
+                    .size("spring.grpc.server.inbound.message.max-size", "4MB")?,
+                reflection_enabled: p.boolean("spring.grpc.server.reflection.enabled", false)?,
+            },
+            graphql: GraphqlConfig {
+                path: p.string("spring.graphql.http.path", "/graphql")?,
+                graphiql_enabled: p.boolean("spring.graphql.graphiql.enabled", false)?,
+                graphiql_path: p.string("spring.graphql.graphiql.path", "/graphiql")?,
+            },
+            indent_output: p.boolean("spring.jackson.serialization.indent-output", false)?,
+            multipart_max_file_size: p.size("spring.servlet.multipart.max-file-size", "1MB")?,
+            multipart_max_request_size: p
+                .size("spring.servlet.multipart.max-request-size", "10MB")?,
+            logging: LoggingConfig {
+                file_name: p.string("logging.file.name", "logs/application.log")?,
+                console_pattern: p.string("logging.pattern.console", "")?,
+                file_pattern: p.string("logging.pattern.file", "")?,
+                structured_console: p
+                    .optional("logging.structured.format.console")?
+                    .map(|format| format.trim().to_ascii_lowercase())
+                    .filter(|format| !format.is_empty()),
+                root_level: p.string("logging.level.root", "INFO")?,
+                app_level: p.string("logging.level.com.awesome.testing", "DEBUG")?,
+            },
+            jwt: JwtConfig {
+                signing_key: p.string("security.jwt.token.signing-key", "")?,
+                expire_length: Duration::from_millis(
+                    p.int("security.jwt.token.expire-length", 3_600_000u64)?,
+                ),
+                require_secure_key: p.boolean("security.jwt.token.require-secure-key", false)?,
+                refresh_expire_length: Duration::from_millis(
+                    p.int("security.jwt.refresh-token.expire-length", 604_800_000u64)?,
+                ),
+                refresh_legacy_uuid_format: p
+                    .boolean("security.jwt.refresh-token.legacy-uuid-format", false)?,
+            },
+            rate_limit: RateLimitConfig {
+                enabled: p.boolean("security.rate-limit.enabled", false)?,
+                trust_forwarded_headers: p
+                    .boolean("security.rate-limit.trust-forwarded-headers", false)?,
+                cache_maximum_size: p.int("security.rate-limit.cache.maximum-size", 10_000u64)?,
+                cache_expire_after_access: p
+                    .duration("security.rate-limit.cache.expire-after-access", "1h")?,
+                policies,
+            },
+            tracing: TracingConfig {
+                enabled: tracing_enabled,
+                endpoint: otlp_endpoint.clone(),
+                probability,
+            },
+            email: EmailConfig {
+                transport: email_transport,
+                retry_enabled: p.boolean("app.email.retry.enabled", true)?,
+                retry_interval: p.duration("app.email.retry.interval", "PT1M")?,
+                retry_initial_delay: p.duration("app.email.retry.initial-delay", "PT1M")?,
+            },
+            mfa: MfaConfig {
+                issuer: p.string("app.mfa.issuer", "Awesome Testing")?,
+                encryption_password: p.string("app.mfa.encryption-password", "")?,
+                encryption_salt: p.string("app.mfa.encryption-salt", "")?,
+                require_secure_encryption: p.boolean("app.mfa.require-secure-encryption", false)?,
+                challenge_ttl: p.duration("app.mfa.challenge-ttl", "5m")?,
+                setup_ttl: p.duration("app.mfa.setup-ttl", "15m")?,
+                period: p.duration("app.mfa.period", "30s")?,
+                adjacent_time_steps: p.int("app.mfa.adjacent-time-steps", 1)?,
+                secret_bits: p.int("app.mfa.secret-bits", 160)?,
+                recovery_code_count: p.int("app.mfa.recovery-code-count", 8)?,
+                challenge_token_bytes: p.int("app.mfa.challenge-token-bytes", 32)?,
+                max_challenge_attempts: p.int("app.mfa.max-challenge-attempts", 5)?,
+            },
+            seed_demo_data: p.boolean("app.seed-demo-data.enabled", false)?,
+            bootstrap_admin: BootstrapAdminConfig {
+                enabled: p.boolean("app.bootstrap-admin.enabled", false)?,
+                username: p.string("app.bootstrap-admin.username", "")?,
+                password: p.string("app.bootstrap-admin.password", "")?,
+                email: p.string("app.bootstrap-admin.email", "")?,
+                first_name: p.string("app.bootstrap-admin.first-name", "Admin")?,
+                last_name: p.string("app.bootstrap-admin.last-name", "User")?,
+            },
+            bootstrap_products: BootstrapProductsConfig {
+                enabled: p.boolean("app.bootstrap-products.enabled", false)?,
+                catalog: p.string(
+                    "app.bootstrap-products.catalog",
+                    "classpath:bootstrap/products.json",
+                )?,
+            },
+            cors_allowed_origin_patterns: p.list(
+                "app.cors.allowed-origin-patterns",
+                "http://localhost:8081,http://127.0.0.1:8081,http://host.docker.internal:8081",
+            )?,
+            traffic: TrafficConfig {
+                event_queue_capacity: ranged(
+                    p,
+                    "app.traffic.event-queue-capacity",
+                    1000,
+                    1,
+                    100_000,
+                )?,
+                persistence_queue_capacity: ranged(
+                    p,
+                    "app.traffic.persistence-queue-capacity",
+                    1000,
+                    1,
+                    10_000,
+                )?,
+                persistence_batch_size: ranged(
+                    p,
+                    "app.traffic.persistence-batch-size",
+                    100,
+                    1,
+                    1000,
+                )?,
+                persistence_flush_interval: p
+                    .duration("app.traffic.persistence-flush-interval", "100")?,
+                max_body_length: p.int("app.traffic.max-body-length", 4000)?,
+                max_page_size: p.int("app.traffic.max-page-size", 100)?,
+                retention: p.duration("app.traffic.retention", "P1D")?,
+                cleanup_interval: p.duration("app.traffic.cleanup-interval", "PT24H")?,
+                obfuscate_emails: p.boolean("app.traffic.obfuscate-emails", false)?,
+                legacy_public_access: p.boolean("app.traffic.legacy-public-access", false)?,
+                excluded_paths: p.list("app.traffic.excluded-paths", &excluded_default)?,
+            },
+            ollama: OllamaConfig {
+                base_url: p.string("ollama.base-url", "")?,
+                max_tool_call_iterations: p.int("ollama.max-tool-call-iterations", 8)?,
+            },
+            reservation: ReservationConfig {
+                enabled: p.boolean("orders.reservation.enabled", true)?,
+                ttl: p.duration("orders.reservation.ttl", "PT30M")?,
+                expiry_job_enabled: p.boolean("orders.reservation.expiry-job.enabled", true)?,
+                expiry_job_interval: p
+                    .duration("orders.reservation.expiry-job.interval", "PT15S")?,
+                expiry_job_initial_delay: p
+                    .duration("orders.reservation.expiry-job.initial-delay", "PT15S")?,
+            },
+            webhooks: WebhookConfig {
+                enabled: p.boolean("webhooks.enabled", true)?,
+                allow_http: p.boolean("webhooks.allow-http", true)?,
+                allowed_ports,
+                timeout: p.duration("webhooks.timeout", "PT5S")?,
+                max_attempts: p.int("webhooks.max-attempts", 8)?,
+                initial_backoff: p.duration("webhooks.initial-backoff", "PT1M")?,
+                auto_disable_after: p.int("webhooks.auto-disable-after", 20)?,
+                max_subscriptions_per_user: p.int("webhooks.max-subscriptions-per-user", 5)?,
+                max_inboxes_per_user: p.int("webhooks.max-inboxes-per-user", 3)?,
+                inbox_request_limit: p.int("webhooks.inbox-request-limit", 50)?,
+                async_dispatch: p.boolean("webhooks.async-dispatch", true)?,
+                retry_enabled: p.boolean("webhooks.retry.enabled", true)?,
+                retry_interval: p.duration("webhooks.retry.interval", "PT30S")?,
+                retry_initial_delay: p.duration("webhooks.retry.initial-delay", "PT30S")?,
+                retry_batch_size: p.int("webhooks.retry.batch-size", 20)?,
+            },
+            notification_delivery,
+            warehouse: WarehouseConfig {
+                service_token: p.string("warehouse.service-token", "")?,
+                url: p.string("warehouse.url", "http://warehouse-service:4003")?,
+                connect_timeout: p.duration("warehouse.connect-timeout", "PT2S")?,
+                read_timeout: p.duration("warehouse.read-timeout", "PT5S")?,
+                backend_service_token: p.string("warehouse.backend-service-token", "")?,
+                stock_commands_enabled: p.boolean("warehouse.stock-commands.enabled", true)?,
+                stock_commands_retry_interval: p
+                    .duration("warehouse.stock-commands.retry-interval", "PT5S")?,
+                stock_commands_initial_delay: p
+                    .duration("warehouse.stock-commands.initial-delay", "PT5S")?,
+                abandoned_reservations_async: p
+                    .boolean("warehouse.abandoned-reservations.async", true)?,
+            },
+            service_tokens: ServiceTokens {
+                // `${internal.service-tokens.warehouse:${warehouse.service-token:}}`
+                warehouse: match p.optional("internal.service-tokens.warehouse")? {
+                    Some(token) => token,
+                    None => p.string("warehouse.service-token", "")?,
+                },
+                payment: p.string("internal.service-tokens.payment", "")?,
+                notification: p.string("internal.service-tokens.notification", "")?,
+            },
+            payment_webhook_secret: p.string("payment.webhook-secret", "")?,
+            events: EventsConfig {
+                retention: p.duration("events.retention", "P30D")?,
+                retention_job_enabled: p.boolean("events.retention-job.enabled", true)?,
+                retention_job_interval: p.duration("events.retention-job.interval", "PT1H")?,
+                retention_job_initial_delay: p
+                    .duration("events.retention-job.initial-delay", "PT5M")?,
+                transport: events_transport,
+                broker_address: p.string("events.broker.address", "awesome.commerce.events")?,
+                relay_interval: p.duration("events.broker.relay-interval", "PT1S")?,
+                relay_initial_delay: p.duration("events.broker.relay-initial-delay", "PT5S")?,
+                max_age: p.duration("events.broker.max-age", "PT24H")?,
+                duplicate_detection: p.boolean("events.broker.duplicate-detection", true)?,
+            },
+            artemis: ArtemisConfig {
+                broker_url: p.string("spring.artemis.broker-url", "tcp://localhost:61616")?,
+                user: p.string("spring.artemis.user", "admin")?,
+                password: p.string("spring.artemis.password", "admin")?,
+                email_destination,
+            },
+            swagger_oauth2_redirect_url: p.string(
+                "springdoc.swagger-ui.oauth2-redirect-url",
+                "http://localhost:8081/swagger-ui/oauth2-redirect.html",
+            )?,
+            password_reset: PasswordResetConfig {
+                frontend_base_url: p.string(
+                    "password-reset.frontend-base-url",
+                    "http://localhost:8081/reset",
+                )?,
+                token_ttl: p.duration("password-reset.token-ttl", "30m")?,
+                token_byte_length: p.int("password-reset.token-byte-length", 32)?,
+                expose_token_in_response: p
+                    .boolean("password-reset.expose-token-in-response", false)?,
+                local_outbox_enabled: p.boolean("password-reset.local-outbox-enabled", true)?,
+                require_outbox_access_key: p
+                    .boolean("password-reset.require-outbox-access-key", false)?,
+                outbox_access_key: p.string("password-reset.outbox-access-key", "")?,
+            },
+            management: ManagementConfig {
+                exposure: p.list("management.endpoints.web.exposure.include", "health")?,
+                tracing_sampling_probability: probability,
+                otlp_endpoint,
+                health_jms_enabled: p.boolean("management.health.jms.enabled", true)?,
+            },
+        })
+    }
+
+    /// Whether `profile` is active.
+    #[must_use]
+    pub fn has_profile(&self, profile: &str) -> bool {
+        self.profiles.iter().any(|active| active == profile)
+    }
+
+    /// Whether the `X-Forwarded-*` headers are honoured (`server.forward-headers-strategy`).
+    #[must_use]
+    pub fn trusts_forwarded_headers(&self) -> bool {
+        self.server.forward_headers_strategy == "framework"
+            || self.server.forward_headers_strategy == "native"
+    }
+
+    /// The start-up checks of the Java beans that need nothing but configuration, in the order
+    /// the beans are created; the first failure stops the start with Java's message.
+    pub fn check_startup(&self) -> std::result::Result<(), ConfigError> {
+        // JwtTokenProvider.init
+        if self.jwt.signing_key.trim().is_empty() && self.jwt.require_secure_key {
+            return Err(ConfigError("JWT signing key must be configured".into()));
+        }
+        // MfaSecurityConfig.mfaTextEncryptor
+        let mfa = &self.mfa;
+        if mfa.encryption_password.trim().is_empty() {
+            return Err(ConfigError(
+                "APP_MFA_ENCRYPTION_PASSWORD must be configured".into(),
+            ));
+        }
+        if mfa.encryption_salt.trim().is_empty() {
+            return Err(ConfigError(
+                "APP_MFA_ENCRYPTION_SALT must be configured".into(),
+            ));
+        }
+        if mfa.require_secure_encryption {
+            if mfa.encryption_password == DEVELOPMENT_MFA_PASSWORD
+                || mfa
+                    .encryption_salt
+                    .eq_ignore_ascii_case(DEVELOPMENT_MFA_SALT)
+            {
+                return Err(ConfigError(
+                    "Production MFA encryption must not use the development key".into(),
+                ));
+            }
+            if mfa.encryption_password.encode_utf16().count() < 32 {
+                return Err(ConfigError(
+                    "Production MFA encryption password must contain at least 32 characters".into(),
+                ));
+            }
+            let salt = &mfa.encryption_salt;
+            if salt.len() < 32 || !salt.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(ConfigError(
+                    "Production MFA encryption salt must contain at least 16 random bytes in hexadecimal"
+                        .into(),
+                ));
+            }
+        }
+        // PasswordResetTokenExposureGuard.verify
+        if self.password_reset.expose_token_in_response {
+            let shared: Vec<&str> = SHARED_PROFILES
+                .into_iter()
+                .filter(|profile| self.has_profile(profile))
+                .collect();
+            if !shared.is_empty() {
+                return Err(ConfigError(format!(
+                    "password-reset.expose-token-in-response must be false with the {} profile: it returns reset tokens to any caller",
+                    shared.join(", ")
+                )));
+            }
+        }
+        // LocalEmailOutboxController.validateConfiguration
+        if self.password_reset.require_outbox_access_key
+            && self.password_reset.outbox_access_key.trim().is_empty()
+        {
+            return Err(ConfigError(
+                "password-reset.outbox-access-key must be configured when protected outbox access is enabled"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The capacity and window of a policy in `RateLimitProperties.Policies` when nothing sets them.
+fn default_policy(name: &str) -> (i64, &'static str) {
+    match name {
+        "signup-ip" => (10, "1h"),
+        "signin-ip" | "mfa-ip" | "ollama-user" | "ollama-ip" => (20, "5m"),
+        "signin-username" | "password-forgot-ip" | "password-reset-ip" | "webhook-test-user" => {
+            (10, "15m")
+        }
+        "signin-ip-username" | "mfa-challenge" => (5, "5m"),
+        "mfa-user" | "webhook-redeliver-user" => (20, "15m"),
+        "password-forgot-identifier" => (3, "30m"),
+        "refresh-ip" | "qr-user" => (60, "15m"),
+        "email-user" | "gift-card-user" => (30, "15m"),
+        _ => (0, "0"),
+    }
+}
+
+/// The parts of a `jdbc:postgresql://` URL the port needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JdbcUrl {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub current_schema: Option<String>,
+}
+
+/// `jdbc:postgresql://host[:port][,host2...]/database[?param=value&...]`; the first host is
+/// used, a missing port is 5432 and a missing database is the user's default (`postgres`
+/// here, as the driver would ask the server).
+pub fn parse_jdbc_url(url: &str) -> Result<JdbcUrl> {
+    let unsupported = || {
+        ConfigError(format!(
+            "Driver org.postgresql.Driver claims to not accept jdbcUrl, {url}"
+        ))
+    };
+    let rest = url
+        .trim()
+        .strip_prefix("jdbc:postgresql:")
+        .ok_or_else(unsupported)?;
+    let rest = rest.strip_prefix("//").ok_or_else(unsupported)?;
+    let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (authority, database) = location.split_once('/').unwrap_or((location, ""));
+    let first = authority.split(',').next().unwrap_or("");
+    let (host, port) = split_host_port(first, 5432).ok_or_else(unsupported)?;
+    let host = if host.is_empty() {
+        "localhost".to_owned()
+    } else {
+        host
+    };
+    let mut current_schema = None;
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key == "currentSchema"
+            && !value.is_empty()
+        {
+            current_schema = Some(value.to_owned());
+        }
+    }
+    Ok(JdbcUrl {
+        host,
+        port,
+        database: if database.is_empty() {
+            "postgres".to_owned()
+        } else {
+            database.to_owned()
+        },
+        current_schema,
+    })
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, rest) = stripped.split_once(']')?;
+        let port = match rest.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None => default_port,
+        };
+        return Some((host.to_owned(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
+        None => Some((authority.to_owned(), default_port)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn config(pairs: &[(&str, &str)]) -> Config {
+        Config::from_vars(vars(pairs)).unwrap()
+    }
+
+    #[test]
+    fn jdbc_urls_are_taken_apart() {
+        let url =
+            parse_jdbc_url("jdbc:postgresql://pg:6543/shop?currentSchema=warehouse&ssl=false")
+                .unwrap();
+        assert_eq!(url.host, "pg");
+        assert_eq!(url.port, 6543);
+        assert_eq!(url.database, "shop");
+        assert_eq!(url.current_schema.as_deref(), Some("warehouse"));
+        let url = parse_jdbc_url("jdbc:postgresql://a,b:1/db").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("a", 5432));
+        let url = parse_jdbc_url("jdbc:postgresql://[::1]:5433/db").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("::1", 5433));
+        assert!(parse_jdbc_url("postgres://x/y").is_err());
+    }
+
+    #[test]
+    fn the_local_profile_matches_application_local_yml() {
+        let config = config(&[("SPRING_PROFILES_ACTIVE", "local")]);
+        assert_eq!(config.server.port, 4001);
+        assert_eq!(config.datasource.host, "localhost");
+        assert_eq!(config.datasource.database, "testdb");
+        assert_eq!(config.datasource.username, "postgres");
+        assert_eq!(config.datasource.connection_timeout, Duration::from_secs(5));
+        assert_eq!(config.datasource.login_timeout, Duration::from_secs(30));
+        assert_eq!(config.datasource.maximum_pool_size, 10);
+        assert!(config.flyway.baseline_on_migrate);
+        assert!(config.indent_output);
+        assert!(config.password_reset.expose_token_in_response);
+        assert_eq!(config.email.transport, EmailTransport::LocalOutbox);
+        assert!(config.seed_demo_data);
+        assert_eq!(config.service_tokens.warehouse, "local-warehouse-token");
+        assert_eq!(config.service_tokens.payment, "local-payment-token");
+        assert_eq!(
+            config.warehouse.backend_service_token,
+            "local-backend-token"
+        );
+        assert_eq!(
+            config.payment_webhook_secret,
+            "local-payment-webhook-secret"
+        );
+        assert!(config.management.exposes("prometheus"));
+        assert_eq!(config.multipart_max_file_size, 2 << 20);
+        assert_eq!(config.server.max_http_request_header_size, 64 << 10);
+        assert!(
+            config
+                .logging
+                .console_pattern
+                .starts_with("%d{HH:mm:ss.SSS}")
+        );
+        assert!(config.check_startup().is_ok());
+    }
+
+    #[test]
+    fn production_profiles_compose_like_spring() {
+        let config = config(&[
+            ("SPRING_PROFILES_ACTIVE", "docker,server"),
+            ("SPRING_PROFILES_INCLUDE", "graphql,grpc"),
+            (
+                "SPRING_DATASOURCE_URL",
+                "jdbc:postgresql://postgres:5432/testdb",
+            ),
+            (
+                "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE",
+                "health,info,prometheus",
+            ),
+            ("LOGGING_STRUCTURED_FORMAT_CONSOLE", "ecs"),
+            ("GRPC_HOST", "0.0.0.0"),
+            ("GRPC_REFLECTION_ENABLED", "false"),
+            ("APP_TRAFFIC_OBFUSCATE_AUTHORIZATION", "true"),
+            ("SECURITY_RATE_LIMIT_ENABLED", "true"),
+            ("SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY", "4000"),
+            ("NOTIFICATIONS_DELIVERY", "feed"),
+            ("EVENTS_TRANSPORT", "broker"),
+        ]);
+        assert_eq!(config.profiles, ["graphql", "grpc", "docker", "server"]);
+        assert!(config.indent_output);
+        assert!(config.traffic.legacy_public_access);
+        assert!(config.traffic.obfuscate_emails);
+        assert!(config.jwt.refresh_legacy_uuid_format);
+        assert!(!config.password_reset.local_outbox_enabled);
+        assert_eq!(config.email.transport, EmailTransport::Jms);
+        assert_eq!(config.service_tokens.warehouse, "");
+        assert!(!config.management.exposes("env"));
+        assert!(config.management.exposes("info"));
+        assert_eq!(config.logging.structured_console.as_deref(), Some("ecs"));
+        assert_eq!(config.grpc.address, "0.0.0.0");
+        assert_eq!(config.artemis.broker_url, "tcp://activemq:61616");
+        assert!(config.rate_limit.enabled);
+        assert_eq!(config.rate_limit.policy("signin-ip").capacity, 4000);
+        assert_eq!(
+            config.rate_limit.policy("signin-ip").window,
+            Duration::from_mins(5)
+        );
+        assert_eq!(config.notification_delivery, NotificationDelivery::Feed);
+        assert_eq!(config.events.transport, EventTransport::Broker);
+    }
+
+    #[test]
+    fn aitesters_is_compact_and_needs_the_outbox_key() {
+        let config = config(&[("SPRING_PROFILES_ACTIVE", "aitesters")]);
+        assert!(!config.indent_output);
+        assert_eq!(config.datasource.username, "aitesters");
+        assert_eq!(config.datasource.password, "");
+        assert_eq!(config.management.exposure, ["health", "info", "prometheus"]);
+        assert_eq!(
+            config.check_startup().unwrap_err().0,
+            "password-reset.outbox-access-key must be configured when protected outbox access is enabled"
+        );
+        let config = Config::from_vars(vars(&[
+            ("SPRING_PROFILES_ACTIVE", "aitesters"),
+            ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "k"),
+        ]))
+        .unwrap();
+        assert!(config.check_startup().is_ok());
+    }
+
+    #[test]
+    fn the_reset_token_guard_names_the_shared_profiles() {
+        let config = config(&[("SPRING_PROFILES_ACTIVE", "local,server")]);
+        assert_eq!(
+            config.check_startup().unwrap_err().0,
+            "password-reset.expose-token-in-response must be false with the server profile: it returns reset tokens to any caller"
+        );
+        let config = config_with_reset_false();
+        assert!(config.check_startup().is_ok());
+    }
+
+    fn config_with_reset_false() -> Config {
+        config(&[
+            ("SPRING_PROFILES_ACTIVE", "local,server"),
+            ("PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE", "false"),
+        ])
+    }
+
+    #[test]
+    fn secure_key_settings_are_enforced() {
+        let base = [("SPRING_PROFILES_ACTIVE", "local")];
+        let with = |extra: &[(&str, &str)]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            config(&all).check_startup().err().map(|e| e.0)
+        };
+        assert_eq!(
+            with(&[("JWT_REQUIRE_SECURE_KEY", "true")]).as_deref(),
+            Some("JWT signing key must be configured")
+        );
+        assert_eq!(
+            with(&[
+                ("JWT_REQUIRE_SECURE_KEY", "true"),
+                ("JWT_SIGNING_KEY", "  ")
+            ])
+            .as_deref(),
+            Some("JWT signing key must be configured")
+        );
+        assert_eq!(
+            with(&[("APP_MFA_ENCRYPTION_PASSWORD", "")]).as_deref(),
+            Some("APP_MFA_ENCRYPTION_PASSWORD must be configured")
+        );
+        assert_eq!(
+            with(&[("APP_MFA_REQUIRE_SECURE_ENCRYPTION", "true")]).as_deref(),
+            Some("Production MFA encryption must not use the development key")
+        );
+        assert_eq!(
+            with(&[
+                ("APP_MFA_REQUIRE_SECURE_ENCRYPTION", "true"),
+                ("APP_MFA_ENCRYPTION_PASSWORD", "short"),
+                (
+                    "APP_MFA_ENCRYPTION_SALT",
+                    "00112233445566778899aabbccddeeff"
+                ),
+            ])
+            .as_deref(),
+            Some("Production MFA encryption password must contain at least 32 characters")
+        );
+        assert_eq!(
+            with(&[
+                ("APP_MFA_REQUIRE_SECURE_ENCRYPTION", "true"),
+                ("APP_MFA_ENCRYPTION_PASSWORD", &"p".repeat(32)),
+                (
+                    "APP_MFA_ENCRYPTION_SALT",
+                    "not-hex-not-hex-not-hex-not-hex-"
+                ),
+            ])
+            .as_deref(),
+            Some(
+                "Production MFA encryption salt must contain at least 16 random bytes in hexadecimal"
+            )
+        );
+        assert_eq!(
+            with(&[
+                ("APP_MFA_REQUIRE_SECURE_ENCRYPTION", "true"),
+                ("APP_MFA_ENCRYPTION_PASSWORD", &"p".repeat(32)),
+                (
+                    "APP_MFA_ENCRYPTION_SALT",
+                    "00112233445566778899AABBCCDDEEFF"
+                ),
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn without_a_profile_there_is_no_datasource() {
+        let error = Config::from_vars(vars(&[])).unwrap_err();
+        assert!(error.0.starts_with("Failed to configure a DataSource"));
+        let error = Config::from_vars(vars(&[("SPRING_DATASOURCE_URL", "jdbc:postgresql://x/y")]))
+            .unwrap_err();
+        assert!(error.0.contains("activemq.destination"));
+        let config = config(&[
+            ("SPRING_DATASOURCE_URL", "jdbc:postgresql://x/y"),
+            ("ACTIVEMQ_DESTINATION", "email"),
+        ]);
+        assert_eq!(config.server.port, 8080);
+        assert!(!config.indent_output);
+    }
+
+    #[test]
+    fn invalid_values_fail_like_spring_binding() {
+        let error = Config::from_vars(vars(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("ORDERS_RESERVATION_TTL", "soon"),
+        ]))
+        .unwrap_err();
+        assert!(error.0.contains("orders.reservation.ttl"), "{}", error.0);
+        let error = Config::from_vars(vars(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("APP_TRAFFIC_PERSISTENCE_BATCH_SIZE", "0"),
+        ]))
+        .unwrap_err();
+        assert!(error.0.contains("must be between 1 and 1000"));
+    }
+}

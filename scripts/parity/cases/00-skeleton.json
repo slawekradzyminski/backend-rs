@@ -1,0 +1,328 @@
+[
+ {
+  "name": "health",
+  "method": "GET",
+  "path": "/actuator/health"
+ },
+ {
+  "name": "health-trailing-slash",
+  "method": "GET",
+  "path": "/actuator/health/"
+ },
+ {
+  "name": "health-head",
+  "method": "HEAD",
+  "path": "/actuator/health"
+ },
+ {
+  "name": "health-liveness",
+  "method": "GET",
+  "path": "/actuator/health/liveness"
+ },
+ {
+  "name": "health-readiness",
+  "method": "GET",
+  "path": "/actuator/health/readiness"
+ },
+ {
+  "name": "health-db-component",
+  "method": "GET",
+  "path": "/actuator/health/db"
+ },
+ {
+  "name": "health-unknown-group",
+  "method": "GET",
+  "path": "/actuator/health/nope"
+ },
+ {
+  "name": "health-post",
+  "method": "POST",
+  "path": "/actuator/health",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{}"
+ },
+ {
+  "name": "health-patch",
+  "method": "PATCH",
+  "path": "/actuator/health"
+ },
+ {
+  "name": "health-options",
+  "method": "OPTIONS",
+  "path": "/actuator/health"
+ },
+ {
+  "name": "health-uppercase",
+  "method": "GET",
+  "path": "/ACTUATOR/health"
+ },
+ {
+  "name": "health-echoes-request-id",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "X-Request-Id": "parity.req_1-A"
+  }
+ },
+ {
+  "name": "health-replaces-invalid-request-id",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "X-Request-Id": "not valid!"
+  }
+ },
+ {
+  "name": "health-replaces-long-request-id",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "X-Request-Id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ {
+  "name": "health-with-traceparent",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+  }
+ },
+ {
+  "name": "health-invalid-bearer",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "Authorization": "Bearer not.a.token"
+  }
+ },
+ {
+  "name": "health-empty-bearer",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "Authorization": "Bearer "
+  }
+ },
+ {
+  "name": "health-basic-auth-ignored",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "Authorization": "Basic YTpi"
+  }
+ },
+ {
+  "name": "health-lowercase-bearer-ignored",
+  "method": "GET",
+  "path": "/actuator/health",
+  "headers": {
+   "Authorization": "bearer abc"
+  }
+ },
+ {
+  "name": "info",
+  "method": "GET",
+  "path": "/actuator/info"
+ },
+ {
+  "name": "actuator-index-anonymous",
+  "method": "GET",
+  "path": "/actuator"
+ },
+ {
+  "name": "actuator-env-anonymous",
+  "method": "GET",
+  "path": "/actuator/env"
+ },
+ {
+  "name": "unknown-path-anonymous",
+  "method": "GET",
+  "path": "/nope"
+ },
+ {
+  "name": "root-anonymous",
+  "method": "GET",
+  "path": "/"
+ },
+ {
+  "name": "unknown-api-path-anonymous",
+  "method": "GET",
+  "path": "/api/v1/nope"
+ },
+ {
+  "name": "unknown-path-invalid-bearer",
+  "method": "GET",
+  "path": "/nope",
+  "headers": {
+   "Authorization": "Bearer abc"
+  }
+ },
+ {
+  "name": "delete-unknown-anonymous",
+  "method": "DELETE",
+  "path": "/api/v1/users/me"
+ },
+ {
+  "name": "unknown-public-swagger",
+  "method": "GET",
+  "path": "/swagger-ui/nope.txt"
+ },
+ {
+  "name": "unknown-public-webjars",
+  "method": "GET",
+  "path": "/webjars/x"
+ },
+ {
+  "name": "unknown-public-api-docs-sub",
+  "method": "GET",
+  "path": "/v3/api-docs/nope/deeper"
+ },
+ {
+  "name": "double-slash",
+  "method": "GET",
+  "path": "//api/v1/users/me"
+ },
+ {
+  "name": "dot-dot",
+  "method": "GET",
+  "path": "/api/v1/../actuator/health"
+ },
+ {
+  "name": "encoded-dot-dot",
+  "method": "GET",
+  "path": "/api/v1/%2e%2e/actuator/health"
+ },
+ {
+  "name": "dot-segment",
+  "method": "GET",
+  "path": "/actuator/./health"
+ },
+ {
+  "name": "trailing-dot",
+  "method": "GET",
+  "path": "/actuator/health/."
+ },
+ {
+  "name": "trailing-dot-dot",
+  "method": "GET",
+  "path": "/actuator/health/.."
+ },
+ {
+  "name": "semicolon",
+  "method": "GET",
+  "path": "/actuator/health;jsessionid=1"
+ },
+ {
+  "name": "encoded-semicolon",
+  "method": "GET",
+  "path": "/api/v1/%3B"
+ },
+ {
+  "name": "encoded-percent",
+  "method": "GET",
+  "path": "/api/v1/a%25b"
+ },
+ {
+  "name": "encoded-lf",
+  "method": "GET",
+  "path": "/api/v1/%0a"
+ },
+ {
+  "name": "encoded-line-separator",
+  "method": "GET",
+  "path": "/api/v1/%E2%80%A8"
+ },
+ {
+  "name": "encoded-slash",
+  "method": "GET",
+  "path": "/api/v1/a%2Fb"
+ },
+ {
+  "name": "encoded-backslash",
+  "method": "GET",
+  "path": "/api/v1/a%5Cb"
+ },
+ {
+  "name": "encoded-nul",
+  "method": "GET",
+  "path": "/api/v1/%00"
+ },
+ {
+  "name": "bare-percent",
+  "method": "GET",
+  "path": "/api/v1/products/%"
+ },
+ {
+  "name": "short-escape",
+  "method": "GET",
+  "path": "/api/v1/a%2"
+ },
+ {
+  "name": "brace-in-path",
+  "method": "GET",
+  "path": "/api/v1/a{b"
+ },
+ {
+  "name": "pipe-in-query",
+  "method": "GET",
+  "path": "/actuator/health?x=|"
+ },
+ {
+  "name": "encoded-brace-ok",
+  "method": "GET",
+  "path": "/api/v1/a%7Bb"
+ },
+ {
+  "name": "encoded-utf8-ok",
+  "method": "GET",
+  "path": "/api/v1/%C3%A9"
+ },
+ {
+  "name": "invalid-query-escape-public",
+  "method": "GET",
+  "path": "/actuator/health?x=%zz"
+ },
+ {
+  "name": "invalid-query-name-public",
+  "method": "GET",
+  "path": "/actuator/health?%zz=1"
+ },
+ {
+  "name": "truncated-query-escape-public",
+  "method": "GET",
+  "path": "/actuator/health?x=%C3"
+ },
+ {
+  "name": "invalid-query-escape-anonymous",
+  "method": "GET",
+  "path": "/api/v1/nope?x=%zz"
+ },
+ {
+  "name": "invalid-query-escape-unnormalised",
+  "method": "GET",
+  "path": "//nope?x=%zz"
+ },
+ {
+  "name": "valid-query-public",
+  "method": "GET",
+  "path": "/actuator/health?x=a%2Bb+c&y"
+ },
+ {
+  "name": "nul-in-query-ok",
+  "method": "GET",
+  "path": "/actuator/health?a=%00"
+ },
+ {
+  "name": "unknown-method",
+  "method": "FOO",
+  "path": "/actuator/health"
+ },
+ {
+  "name": "trace",
+  "method": "TRACE",
+  "path": "/actuator/health"
+ }
+]

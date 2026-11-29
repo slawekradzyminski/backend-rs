@@ -2,5 +2,46 @@
 name = "backend-rs"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
+description = "Rust port of test-secure-backend (learning project)"
+publish = false
 
 [dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+serde = { version = "1", features = ["derive"] }
+# arbitrary_precision keeps decimals exact on the way in and out ("10.00" stays 10.00);
+# preserve_order keeps field order as declared, like Jackson.
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+md-5 = "0.10"
+log = "0.4"
+rand = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["trace"] }
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# The library exists for the integration tests of this one binary; its error cases are the
+# HTTP contract, documented in docs/contract rather than on every function.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Configuration binding and the Flyway runner mirror long Java/Flyway routines one to one.
+too_many_lines = "allow"
+
+[profile.release]
+strip = true
+lto = "thin"

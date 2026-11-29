@@ -1,0 +1,217 @@
+//! Error responses in every shape the Java backend produces (`docs/contract/rest.md` 1.3/1.4):
+//!
+//! 1. `ErrorDto` `{"message": ...}` printed by Jackson (pretty or compact per profile);
+//! 2. the validation map `{"field": "message", ...}`;
+//! 3. the argument error `{"error": ...}`;
+//! 4. the security filter's hand-written text block (`ErrorResponseDefinition`), always
+//!    `{\n    "message": "<msg>"\n}\n`, not escaped, `application/json;charset=UTF-8`;
+//! 5. Spring Boot's `/error` body `{"timestamp","status","error","path"}`.
+//!
+//! Tomcat's own HTML error page is here too, for requests rejected before Spring sees them.
+
+use axum::body::Body;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::json;
+
+/// Content type of the bodies the security filters write by hand.
+pub const FILTER_JSON: &str = "application/json;charset=UTF-8";
+pub const APPLICATION_JSON: &str = "application/json";
+
+pub const UNAUTHORIZED: &str = "Unauthorized";
+pub const ACCESS_DENIED: &str = "Access denied";
+pub const INVALID_TOKEN: &str = "Invalid or expired token";
+pub const INTERNAL_ERROR: &str = "Internal server error";
+pub const DATABASE_UNAVAILABLE: &str = "Database unavailable";
+pub const RESOURCE_NOT_FOUND: &str = "Resource not found";
+
+/// How Jackson prints a response body (`spring.jackson.serialization.indent-output`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonStyle {
+    pub pretty: bool,
+}
+
+impl JsonStyle {
+    /// A Jackson-printed `application/json` response.
+    pub fn response<T: Serialize + ?Sized>(self, status: StatusCode, body: &T) -> Response {
+        with_type(
+            status,
+            APPLICATION_JSON,
+            json::to_bytes(body, self.pretty).into(),
+        )
+    }
+
+    /// `ErrorDto`: `{"message": ...}`.
+    #[must_use]
+    pub fn message(self, status: StatusCode, message: &str) -> Response {
+        #[derive(Serialize)]
+        struct ErrorDto<'a> {
+            message: &'a str,
+        }
+        self.response(status, &ErrorDto { message })
+    }
+
+    /// The validation map, in the given (already priority-sorted) key order.
+    #[must_use]
+    pub fn validation(self, errors: &[(String, String)]) -> Response {
+        let mut map = Map::new();
+        for (field, message) in errors {
+            map.entry(field.clone())
+                .or_insert_with(|| Value::String(message.clone()));
+        }
+        self.response(StatusCode::BAD_REQUEST, &Value::Object(map))
+    }
+
+    /// The argument error: `{"error": ...}` with 400.
+    #[must_use]
+    pub fn argument(self, message: &str) -> Response {
+        #[derive(Serialize)]
+        struct ArgumentError<'a> {
+            error: &'a str,
+        }
+        self.response(StatusCode::BAD_REQUEST, &ArgumentError { error: message })
+    }
+
+    /// Spring Boot's `/error` body. Boot 4 ignores the `server.error.include-*` properties the
+    /// profiles still set, so `message` never appears (observed under `local`, which sets
+    /// `include-message: always`).
+    #[must_use]
+    pub fn boot_error(self, status: StatusCode, path: &str) -> Response {
+        #[derive(Serialize)]
+        struct BootError<'a> {
+            timestamp: String,
+            status: u16,
+            error: &'a str,
+            path: &'a str,
+        }
+        let body = BootError {
+            timestamp: json::format_date(chrono::Utc::now()),
+            status: status.as_u16(),
+            error: status.canonical_reason().unwrap_or(""),
+            path,
+        };
+        self.response(status, &body)
+    }
+}
+
+fn with_type(status: StatusCode, content_type: &'static str, body: Body) -> Response {
+    let mut response = (status, body).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+/// The text block of `ErrorResponseDefinition.sendErrorResponse`. The message is inserted as is
+/// (no JSON escaping), exactly like Java's `String.formatted`.
+#[must_use]
+pub fn filter_body(message: &str) -> String {
+    format!("{{\n    \"message\": \"{message}\"\n}}\n")
+}
+
+/// A response written by a security filter.
+#[must_use]
+pub fn filter_error(status: StatusCode, message: &str) -> Response {
+    with_type(status, FILTER_JSON, filter_body(message).into())
+}
+
+/// Tomcat's error page (`ErrorReportValve` without details), for requests Tomcat rejects
+/// before any filter runs.
+#[must_use]
+pub fn tomcat_error(status: StatusCode) -> Response {
+    let title = format!(
+        "HTTP Status {} \u{2013} {}",
+        status.as_u16(),
+        status.canonical_reason().unwrap_or("")
+    );
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><head><title>{title}</title><style type=\"text/css\">body {{font-family:Tahoma,Arial,sans-serif;}} h1, h2, h3, b {{color:white;background-color:#525D76;}} h1 {{font-size:22px;}} h2 {{font-size:16px;}} h3 {{font-size:14px;}} p {{font-size:12px;}} a {{color:black;}} .line {{height:1px;background-color:#525D76;border:none;}}</style></head><body><h1>{title}</h1></body></html>"
+    );
+    let mut response = with_type(status, "text/html;charset=utf-8", body.into());
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LANGUAGE, HeaderValue::from_static("en"));
+    response
+}
+
+/// An empty response without a content type (some 404s).
+#[must_use]
+pub fn empty(status: StatusCode) -> Response {
+    status.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    async fn bytes(response: Response) -> Vec<u8> {
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn the_filter_body_is_the_java_text_block() {
+        let response = filter_error(StatusCode::UNAUTHORIZED, UNAUTHORIZED);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], FILTER_JSON);
+        let body = bytes(response).await;
+        assert_eq!(body, b"{\n    \"message\": \"Unauthorized\"\n}\n");
+        assert_eq!(body.len(), 34);
+        assert_eq!(filter_body(INTERNAL_ERROR).len(), 43);
+        assert_eq!(filter_body("Invalid service token").len(), 43);
+        // Not escaped, as String.formatted does not escape.
+        assert_eq!(filter_body("a\"b"), "{\n    \"message\": \"a\"b\"\n}\n");
+    }
+
+    #[tokio::test]
+    async fn jackson_bodies_follow_the_profile() {
+        let pretty = JsonStyle { pretty: true };
+        let body = bytes(pretty.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND)).await;
+        assert_eq!(body, b"{\n  \"message\" : \"Resource not found\"\n}");
+        assert_eq!(body.len(), 38);
+        let compact = JsonStyle { pretty: false };
+        let body = bytes(compact.argument("Malformed JSON request body")).await;
+        assert_eq!(body, br#"{"error":"Malformed JSON request body"}"#);
+        let body = bytes(compact.validation(&[
+            ("productId".into(), "must not be null".into()),
+            ("quantity".into(), "must not be null".into()),
+            ("productId".into(), "ignored".into()),
+        ]))
+        .await;
+        assert_eq!(
+            body,
+            br#"{"productId":"must not be null","quantity":"must not be null"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn the_boot_error_body_has_four_fields() {
+        let response = JsonStyle { pretty: true }.boot_error(StatusCode::BAD_REQUEST, "//x");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], APPLICATION_JSON);
+        let body = String::from_utf8(bytes(response).await).unwrap();
+        let (head, tail) = body.split_at(17);
+        assert_eq!(head, "{\n  \"timestamp\" :");
+        assert!(tail.ends_with(
+            "Z\",\n  \"status\" : 400,\n  \"error\" : \"Bad Request\",\n  \"path\" : \"//x\"\n}"
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_tomcat_page_is_byte_exact() {
+        let response = tomcat_error(StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()[header::CONTENT_LANGUAGE], "en");
+        assert_eq!(bytes(response).await.len(), 435);
+        assert_eq!(
+            bytes(tomcat_error(StatusCode::NOT_IMPLEMENTED)).await.len(),
+            443
+        );
+    }
+}

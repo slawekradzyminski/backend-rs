@@ -1,0 +1,264 @@
+//! The HTTP front: the Java backend's filter chain as one middleware ([`pipeline`]), the route
+//! table behind Spring MVC's 404, 405 and `OPTIONS` answers, and the router.
+//!
+//! Order of the Java chain, each step observed on the v3.25.2 image:
+//!
+//! 1. Tomcat rejects malformed request targets (HTML 400) and `CONNECT` (501).
+//! 2. `CorrelationFilter` keeps or generates `X-Request-Id` and returns it on every response
+//!    from here on.
+//! 3. Tomcat refuses `TRACE` (405 `/error` body, no security headers).
+//! 4. `StrictHttpFirewall` rejects odd methods and unnormalised or suspiciously encoded paths
+//!    (400 `/error` body, no security headers).
+//! 5. Spring Security adds its headers to everything below; `JwtTokenFilter` authenticates a
+//!    `Bearer` token (401 text block when invalid, even on public endpoints); the URL rules
+//!    answer 401 or 403 before any body is read.
+//! 6. Tomcat's lazy parameter parsing fails on an invalid query escape: the filter's catch-all
+//!    500 text block.
+//! 7. Spring MVC: a handler; `OPTIONS` answered from the mappings; a known path with another
+//!    method 405 with `Allow`; anything else 404 `Resource not found`.
+//!
+//! Tomcat closes the connection after 400, 408, 411, 413, 414, 500, 501 and 503
+//! (`Connection: close`).
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+
+use crate::AppState;
+use crate::correlation::{self, REQUEST_ID_HEADER, TRACEPARENT_HEADER};
+use crate::error::{self, INTERNAL_ERROR, RESOURCE_NOT_FOUND};
+use crate::firewall;
+use crate::security::{self, Principal};
+
+/// One Spring MVC mapping: a path pattern (Spring syntax: `{var}`, trailing `/**`) and its
+/// methods, in registration order.
+#[derive(Debug, Clone)]
+struct Mapping {
+    pattern: String,
+    methods: Vec<Method>,
+}
+
+/// Every mapping the router serves, for Spring MVC's answers to a path that matches mappings
+/// but not the method (405 with the union of their methods in `Allow`, or the `OPTIONS` reply).
+#[derive(Debug, Clone, Default)]
+pub struct RouteTable {
+    mappings: Vec<Mapping>,
+}
+
+impl RouteTable {
+    /// Records the mapping of an axum path (`{*rest}` is Spring's `/**`).
+    pub fn add(&mut self, axum_path: &str, methods: &[Method]) {
+        let pattern = match axum_path.find("/{*") {
+            Some(index) => format!("{}/**", &axum_path[..index]),
+            None => axum_path.to_owned(),
+        };
+        self.mappings.push(Mapping {
+            pattern,
+            methods: methods.to_vec(),
+        });
+    }
+
+    /// The methods of every mapping whose pattern matches `path`, without duplicates, in
+    /// registration order; `None` when no pattern matches.
+    #[must_use]
+    pub fn allowed(&self, path: &str) -> Option<Vec<Method>> {
+        let mut methods: Vec<Method> = Vec::new();
+        let mut matched = false;
+        for mapping in &self.mappings {
+            if security::path_matches(&mapping.pattern, path) {
+                matched = true;
+                for method in &mapping.methods {
+                    if !methods.contains(method) {
+                        methods.push(method.clone());
+                    }
+                }
+            }
+        }
+        matched.then_some(methods)
+    }
+}
+
+fn join(methods: &[Method], separator: &str) -> String {
+    methods
+        .iter()
+        .map(Method::as_str)
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+/// Spring MVC's answer when no handler took the request (axum's fallback and its
+/// method-not-allowed fallback both end here).
+fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
+    let style = state.json_style();
+    let Some(methods) = state.routes.allowed(path) else {
+        return style.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
+    };
+    if method == Method::OPTIONS {
+        // `HttpOptionsHandler`: the declared methods, HEAD with GET, and OPTIONS.
+        let mut allow = methods.clone();
+        if allow.contains(&Method::GET) && !allow.contains(&Method::HEAD) {
+            let at = allow.iter().position(|m| m == Method::GET).unwrap_or(0) + 1;
+            allow.insert(at, Method::HEAD);
+        }
+        if !allow.contains(&Method::OPTIONS) {
+            allow.push(Method::OPTIONS);
+        }
+        let mut response = error::empty(StatusCode::OK);
+        let headers = response.headers_mut();
+        if let Ok(value) = HeaderValue::from_str(&join(&allow, ",")) {
+            headers.insert(header::ALLOW, value);
+        }
+        headers.insert("accept-patch", HeaderValue::from_static(""));
+        return response;
+    }
+    let effective = if method == Method::HEAD {
+        &Method::GET
+    } else {
+        method
+    };
+    if methods.contains(effective) {
+        // Another mapping should have taken it: two patterns match and the router picked the
+        // other one. Every such pair must be registered on both paths.
+        tracing::error!("No handler for {method} {path} although a mapping declares it");
+        return style.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
+    }
+    let mut response = style.message(
+        StatusCode::METHOD_NOT_ALLOWED,
+        &format!("Method {method} is not supported for this endpoint"),
+    );
+    if let Ok(value) = HeaderValue::from_str(&join(&methods, ",")) {
+        response.headers_mut().insert(header::ALLOW, value);
+    }
+    response
+}
+
+async fn fallback(State(state): State<AppState>, request: Request) -> Response {
+    unmatched(&state, request.method(), request.uri().path())
+}
+
+fn closes_connection(status: StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        400 | 408 | 411 | 413 | 414 | 500 | 501 | 503
+    )
+}
+
+/// The Java filter chain in front of every handler (see the module documentation).
+pub async fn pipeline(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let mut response = match firewall::tomcat(request.method(), request.uri()) {
+        Some(rejected) => rejected,
+        None => correlated(state, request, next).await,
+    };
+    if closes_connection(response.status()) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+async fn correlated(state: AppState, request: Request, next: Next) -> Response {
+    let (request_id, traceparent) = {
+        let header_text = |name: &str| {
+            request
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        (
+            header_text(REQUEST_ID_HEADER),
+            header_text(TRACEPARENT_HEADER),
+        )
+    };
+    let name = format!("http {}", request.method().as_str().to_ascii_lowercase());
+    let scope = correlation::for_request(request_id.as_deref(), traceparent.as_deref(), name);
+    let id = scope.ids.request_id.clone();
+    let mut response = correlation::run(scope.clone(), secured(state, request, next)).await;
+    correlation::end_span(
+        &scope,
+        response
+            .status()
+            .is_server_error()
+            .then_some(response.status().as_str()),
+    );
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    response
+}
+
+async fn secured(state: AppState, mut request: Request, next: Next) -> Response {
+    let style = state.json_style();
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    if let Some(rejected) = firewall::trace(&method, style, &path) {
+        return rejected;
+    }
+    if let Some(rejected) = firewall::strict(&method, &path, style) {
+        return rejected;
+    }
+    let mut response = match security::authenticate(request.headers()) {
+        Err(failure) => failure.response(),
+        Ok(principal) => {
+            if let Some(denied) = security::authorize(&state.config, &method, &path, &principal) {
+                denied
+            } else if request
+                .uri()
+                .query()
+                .is_some_and(|query| !firewall::query_decodes(query))
+            {
+                tracing::error!("Unexpected error while processing {method} {path}");
+                error::filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR)
+            } else {
+                request.extensions_mut().insert::<Principal>(principal);
+                next.run(request).await
+            }
+        }
+    };
+    security::add_headers(&mut response, &path);
+    response
+}
+
+/// The whole application: actuator and (in later slices) the API, behind [`pipeline`].
+pub fn router(state: &AppState) -> Router {
+    let mut table = RouteTable::default();
+    let routes = crate::actuator::router(state, &mut table);
+    let state = state.with_routes(table);
+    let inner = routes
+        .fallback(fallback)
+        .method_not_allowed_fallback(fallback)
+        .with_state(state.clone());
+    // The pipeline wraps the whole router rather than each route: a route's method router adds
+    // its own `Allow` header to whatever its fallback answers, including firewall rejections.
+    Router::new()
+        .fallback_service(inner)
+        .layer(middleware::from_fn_with_state(state, pipeline))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_route_table_unions_methods_in_registration_order() {
+        // Spring registers one mapping per handler method; the Java image answers
+        // `PATCH /api/v1/users/signin` with `Allow: GET,POST,PUT,DELETE`.
+        let mut table = RouteTable::default();
+        table.add("/api/v1/users/{username}", &[Method::GET]);
+        table.add("/api/v1/users/signin", &[Method::POST]);
+        table.add("/api/v1/users/{username}", &[Method::PUT]);
+        table.add("/api/v1/users/{username}", &[Method::DELETE]);
+        table.add("/actuator/health/{*path}", &[Method::GET]);
+        let allowed = table.allowed("/api/v1/users/signin").unwrap();
+        assert_eq!(join(&allowed, ","), "GET,POST,PUT,DELETE");
+        assert_eq!(
+            join(&table.allowed("/api/v1/users/me").unwrap(), ","),
+            "GET,PUT,DELETE"
+        );
+        assert!(table.allowed("/api/v1/users/a/b").is_none());
+        assert!(table.allowed("/actuator/health/x/y").is_some());
+    }
+}

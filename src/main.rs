@@ -1,3 +1,90 @@
-fn main() {
-    println!("Hello, world!");
+//! `backend-rs`: reads the Spring-style configuration, runs the start-up checks, and serves the
+//! API on `server.port` (4001 in every profile) until SIGTERM or Ctrl-C.
+
+use std::process::ExitCode;
+
+use backend_rs::config::Config;
+use backend_rs::{AppState, db, logging, routes, telemetry};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    // The image's CMD and the Compose files pass JVM options (`-Xmx384m`); they mean nothing
+    // here, so every argument is ignored.
+    let _ignored: Vec<String> = std::env::args().skip(1).collect();
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Application run failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    logging::init(&config.logging);
+    let tracer = telemetry::init(&config.tracing);
+    tracing::info!(
+        "The following {} profile{} active: {}",
+        config.profiles.len(),
+        if config.profiles.len() == 1 {
+            " is"
+        } else {
+            "s are"
+        },
+        config
+            .profiles
+            .iter()
+            .map(|profile| format!("\"{profile}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if let Err(error) = config.check_startup() {
+        tracing::error!("Application run failed: {error}");
+        return ExitCode::FAILURE;
+    }
+    let pool = db::pool(&config.datasource);
+    let port = config.server.port;
+    let state = AppState::new(config, pool);
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!("Cannot listen on port {port}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    tracing::info!("backend-rs started on port {port} (http)");
+    let served = axum::serve(listener, routes::router(&state))
+        .with_graceful_shutdown(shutdown())
+        .await;
+    state.pool.close().await;
+    if let Some(tracer) = tracer {
+        let _ = tracer.shutdown();
+    }
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("Server failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Resolves on SIGTERM (`docker stop`) or Ctrl-C; in-flight requests then finish, as Spring
+/// Boot's graceful shutdown lets them.
+async fn shutdown() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!("Commencing graceful shutdown. Waiting for active requests to complete");
 }

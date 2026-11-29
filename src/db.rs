@@ -1,0 +1,52 @@
+//! The PostgreSQL connection pool, configured like the Java backend's `HikariCP` pool.
+
+use std::time::Duration;
+
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
+
+use crate::config::DatasourceConfig;
+
+/// Connection options for the configured datasource (`currentSchema` from the JDBC URL becomes
+/// the `search_path`, as the JDBC driver sets it).
+#[must_use]
+pub fn connect_options(config: &DatasourceConfig) -> PgConnectOptions {
+    let options = PgConnectOptions::new()
+        .host(&config.host)
+        .port(config.port)
+        .database(&config.database)
+        .username(&config.username)
+        .password(&config.password)
+        .application_name("backend-rs")
+        .log_slow_statements(log::LevelFilter::Warn, Duration::from_secs(5));
+    match &config.current_schema {
+        Some(schema) => options.options([("search_path", schema.as_str())]),
+        None => options,
+    }
+}
+
+/// The pool, opened lazily: `HikariCP`'s defaults (`maximumPoolSize` 10, `minimumIdle` equal to
+/// it, `idleTimeout` 10 min, `maxLifetime` 30 min) with the backend's `connection-timeout` of
+/// 5 s, after which a request answers 503 `Database unavailable`. sqlx has no separate login
+/// timeout: opening a connection counts against the same 5 s.
+#[must_use]
+pub fn pool(config: &DatasourceConfig) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(config.maximum_pool_size.max(1))
+        .min_connections(0)
+        .idle_timeout(Duration::from_mins(10))
+        .max_lifetime(Duration::from_mins(30))
+        .acquire_timeout(config.connection_timeout)
+        .connect_lazy_with(connect_options(config))
+}
+
+/// Whether the database answers within the pool's connection timeout
+/// (`DataSourceHealthIndicator`).
+pub async fn is_up(pool: &PgPool) -> bool {
+    let check = async {
+        let mut connection = pool.acquire().await?;
+        sqlx::query("SELECT 1").execute(&mut *connection).await
+    };
+    let limit = pool.options().get_acquire_timeout() + Duration::from_secs(5);
+    matches!(tokio::time::timeout(limit, check).await, Ok(Ok(_)))
+}

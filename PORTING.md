@@ -217,7 +217,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 
 | # | Slice | Contents | Done when |
 | --- | --- | --- | --- |
-| 0 | Skeleton | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
+| 0 | Skeleton (**done**) | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
 | 1 | Database | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
 | 2 | Identity | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
 | 3 | MFA and password reset | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox | MFA parity cases; a secret encrypted by Java decrypts in Rust |
@@ -239,11 +239,60 @@ image build at a time, because Docker has a 16 GB VM.
 
 ## 9. Deliberate differences
 
-None yet. Each difference will be recorded here with a test.
+Each difference is recorded here with a test.
+
+| Area | Java | Rust | Why / test |
+| --- | --- | --- | --- |
+| Log lines | logger is the abbreviated Java class (`c.a.t.security.JwtTokenProvider`), thread `http-nio-4001-exec-1` | logger is the Rust module path (`backend_rs::routes`), thread `tokio-rt-worker` | Nothing parses them; the pattern, `[traceId,requestId]` and the ECS field names are kept (`logging::tests`). |
+| Connection opening | Hikari waits 5 s for a pooled connection, the driver 30 s to open one | sqlx counts opening a connection against the same 5 s | sqlx has no separate login timeout; only a very slow database link behaves differently (`db::pool`). |
+
+Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
+(slice 13) and the admin-only actuator endpoints (`/actuator`, `env`, `beans`, ...); the
+`/internal/**` service-token filter (slice 2, Java answers `/internal/nope` with 401
+`Invalid service token`); CORS preflight and `Invalid CORS request` (slice 2; the `Vary`
+headers are already sent); JWT verification (slice 2: until then every `Bearer` token is
+invalid); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`.
 
 ## 10. Verification results
 
-Not run yet.
+### Slice 0 (2026-11-29)
+
+- `cargo test`: 46 unit tests and 7 in-process HTTP tests (health against a disposable
+  `postgres:16.14`, DOWN with 503 against an unreachable one).
+- Parity harness `scripts/parity/run.py`, 59 cases × profiles `local` and `aitesters`:
+  **118/118 identical** against `bc90224a5839` (status, the security/CORS/`Allow`/`Connection`
+  headers, `X-Request-Id` echoed or generated, body bytes with the `/error` timestamp masked),
+  with the binary and with the image (`RUST_IMAGE=backend-rs:local`, local: 59/59).
+- Image: health via the Compose `bash /dev/tcp` probe 200, Docker `HEALTHCHECK` healthy, PID 1
+  is `/app/backend` (RSS 5 MB idle), uid 10001, `/app/logs/application.log` written, `-Xmx256m`
+  ignored, `docker stop` exits 0 after the graceful-shutdown message.
+
+What the Java image showed (all now in tests):
+
+- **Jackson 3 pretty printing is byte-identical to Jackson 2's `DefaultPrettyPrinter`**:
+  `"key" : value`, two spaces per *object* level (arrays do not indent), arrays inline
+  (`[ "ROLE_ADMIN" ]`, `[ {` … `} ]`), empty `{ }` and `[ ]`, `\n`, no trailing newline.
+  Escapes: only `"`, `\\` and controls (`\b \t \n \f \r`, others `\u00XX` upper-case hex);
+  `/`, DEL, U+2028 and non-ASCII stay raw. The actuator is always compact.
+- **`server.error.include-message: always` has no effect** (Boot 4): the `/error` body is
+  always `{"timestamp","status","error","path"}`, the timestamp with milliseconds.
+- **Profiles**: `SPRING_PROFILES_INCLUDE` comes before `SPRING_PROFILES_ACTIVE`
+  (`"demo", "grpc", "local"` for include `demo,grpc` + active `local`); a later profile wins.
+- **Request rejection layers**: Tomcat (HTML 400, no `X-Request-Id`: bytes outside
+  `0x21..0x7E`, `"<>[\]^`{|}`, bad `%`, `%2F`, `%5C`, `%00`; `CONNECT` 501); `TRACE` 405
+  `Allow: OPTIONS`; `StrictHttpFirewall` 400 `/error` body without security headers (`//`, dot
+  segments, `;`, `%2e`, `%25`, `%3b`, `%0a`, `%0d`, `%e2%80%a8/9`, methods other than the seven
+  standard ones); after authorization an invalid query escape is the filter's 500 text block.
+  Tomcat adds `Connection: close` to 400, 408, 411, 413, 414, 500, 501 and 503.
+- **405 `Allow` is the union over every mapping whose pattern matches, in handler-method
+  registration order**: `PATCH /api/v1/users/signin` gives `Allow: GET,POST,PUT,DELETE`
+  because `/{username}` (GET, PUT, DELETE) matches too. `OPTIONS` answers 200 with
+  `Allow: GET,HEAD,OPTIONS` and an empty `Accept-Patch`. A public path that is not mapped is
+  404 `Resource not found` (Jackson); a non-public one is 401 first.
+- Health: DB down → 503 `{"groups":["liveness","readiness"],"status":"DOWN"}` after the 5 s
+  pool timeout; `/liveness` and `/readiness` stay UP; `/actuator/health/db` is an empty 404.
+- ECS lines: `@timestamp` (nanoseconds), `log`, `process`, `service: {"node": {}}`, `message`,
+  then `traceId`, `spanId`, `requestId`, then `ecs`. The file log stays in the base pattern.
 
 ## 11. Notes from the survey
 
