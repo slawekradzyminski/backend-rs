@@ -10,12 +10,10 @@ pub mod password;
 pub mod store;
 pub mod tokens;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, delete, get, post};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
@@ -26,7 +24,7 @@ use crate::AppState;
 use crate::body;
 use crate::error::{ApiError, ApiResult};
 use crate::ratelimit::Client;
-use crate::routes::RouteTable;
+use crate::routing::{Access, Routes};
 use crate::security::{Principal, Role, User};
 
 use dto::{
@@ -61,73 +59,69 @@ fn user_not_found() -> ApiError {
     ApiError::custom(StatusCode::NOT_FOUND, USER_NOT_FOUND)
 }
 
-/// The literal paths below `/api/v1/users` that the `{username}` mappings also match.
-const LITERALS: [&str; 7] = [
-    "signin",
-    "signup",
-    "refresh",
-    "logout",
-    "me",
-    "chat-system-prompt",
-    "tool-system-prompt",
-];
-
-/// The routes, and their mappings in an order that reproduces the `Allow` headers of the
-/// Java image (Spring's registry order: `PATCH /signin` gives `GET,POST,PUT,DELETE` but
-/// `PATCH /signup` `GET,PUT,DELETE,POST` and `PATCH /tool-system-prompt` `PUT,GET,DELETE`).
-pub fn router(table: &mut RouteTable) -> Router<AppState> {
+/// The routes in Spring's registration order, which reproduces the `Allow` headers of the Java
+/// image (`PATCH /signin` gives `GET,POST,PUT,DELETE` but `PATCH /signup` `GET,PUT,DELETE,POST`
+/// and `PATCH /tool-system-prompt` `PUT,GET,DELETE`).
+pub fn routes(routes: &mut Routes) {
+    use Access::{Admin, AdminOrSelf, Authenticated, Public};
     let user = format!("{BASE}/{{username}}");
-    for (path, method) in [
-        (format!("{BASE}/tool-system-prompt"), Method::PUT),
-        (user.clone(), Method::GET),
-        (format!("{BASE}/signin"), Method::POST),
-        (format!("{BASE}/refresh"), Method::POST),
-        (user.clone(), Method::PUT),
-        (user.clone(), Method::DELETE),
-        (format!("{BASE}/signup"), Method::POST),
-        (format!("{BASE}/logout"), Method::POST),
-        (format!("{BASE}/me"), Method::GET),
-        (format!("{BASE}/chat-system-prompt"), Method::GET),
-        (format!("{BASE}/chat-system-prompt"), Method::PUT),
-        (format!("{BASE}/tool-system-prompt"), Method::GET),
-        (BASE.to_owned(), Method::GET),
-        (format!("{BASE}/me/email-events"), Method::GET),
-        (format!("{user}/right-to-be-forgotten"), Method::DELETE),
-        (
-            "/api/v1/admin/users/identity-issues".to_owned(),
-            Method::GET,
-        ),
-    ] {
-        table.add(&path, &[method]);
-    }
-    let mut router = Router::new()
-        .route(BASE, get(list_users))
-        .route(&user, get(get_user).put(edit_user).delete(delete_user))
+    routes
         .route(
-            &format!("{user}/right-to-be-forgotten"),
-            delete(forget_user),
+            Method::PUT,
+            &format!("{BASE}/tool-system-prompt"),
+            Authenticated,
+            put_tool_prompt,
         )
-        .route(&format!("{BASE}/me/email-events"), get(email_events))
-        .route("/api/v1/admin/users/identity-issues", get(identity_issues));
-    for literal in LITERALS {
-        let own: MethodRouter<AppState> = match literal {
-            "signin" => post(sign_in),
-            "signup" => post(sign_up),
-            "refresh" => post(refresh),
-            "logout" => post(logout),
-            "me" => get(me),
-            "chat-system-prompt" => get(get_chat_prompt).put(put_chat_prompt),
-            _ => get(get_tool_prompt).put(put_tool_prompt),
-        };
-        // The `{username}` handlers for the methods the literal mapping does not declare.
-        let own = match literal {
-            "me" => own.put(edit_user).delete(delete_user),
-            "chat-system-prompt" | "tool-system-prompt" => own.delete(delete_user),
-            _ => own.get(get_user).put(edit_user).delete(delete_user),
-        };
-        router = router.route(&format!("{BASE}/{literal}"), own);
-    }
-    router
+        .route(Method::GET, &user, Authenticated, get_user)
+        .route(Method::POST, &format!("{BASE}/signin"), Public, sign_in)
+        .route(Method::POST, &format!("{BASE}/refresh"), Public, refresh)
+        .route(Method::PUT, &user, AdminOrSelf, edit_user)
+        .route(Method::DELETE, &user, Admin, delete_user)
+        .route(Method::POST, &format!("{BASE}/signup"), Public, sign_up)
+        .route(
+            Method::POST,
+            &format!("{BASE}/logout"),
+            Authenticated,
+            logout,
+        )
+        .route(Method::GET, &format!("{BASE}/me"), Authenticated, me)
+        .route(
+            Method::GET,
+            &format!("{BASE}/chat-system-prompt"),
+            Authenticated,
+            get_chat_prompt,
+        )
+        .route(
+            Method::PUT,
+            &format!("{BASE}/chat-system-prompt"),
+            Authenticated,
+            put_chat_prompt,
+        )
+        .route(
+            Method::GET,
+            &format!("{BASE}/tool-system-prompt"),
+            Authenticated,
+            get_tool_prompt,
+        )
+        .route(Method::GET, BASE, Authenticated, list_users)
+        .route(
+            Method::GET,
+            &format!("{BASE}/me/email-events"),
+            Authenticated,
+            email_events,
+        )
+        .route(
+            Method::DELETE,
+            &format!("{user}/right-to-be-forgotten"),
+            Authenticated,
+            forget_user,
+        )
+        .route(
+            Method::GET,
+            "/api/v1/admin/users/identity-issues",
+            Admin,
+            identity_issues,
+        );
 }
 
 /// The caller of an endpoint that requires authentication (the URL rules let no anonymous

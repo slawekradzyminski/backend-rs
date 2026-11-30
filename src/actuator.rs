@@ -18,16 +18,15 @@
 //! `threaddump`, `sbom`, `flyway`, `logfile`) describe the Java runtime itself and are not
 //! ported: they answer 404 (`PORTING.md` section 9).
 
-use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use serde::Serialize;
 
 use crate::AppState;
+use crate::config::Config;
 use crate::db;
-use crate::routes::RouteTable;
+use crate::routing::{Access, Routes};
 
 pub const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
 
@@ -54,25 +53,34 @@ struct Status {
 #[derive(Serialize)]
 struct Empty {}
 
-/// The actuator routes that the configuration exposes.
-pub fn router(state: &AppState, table: &mut RouteTable) -> Router<AppState> {
-    let management = &state.config.management;
-    let mut router = Router::new();
+/// The actuator routes that the configuration exposes. The public ones keep their URL rule
+/// when they are not exposed (an anonymous caller then gets the 404, not a 401).
+pub fn routes(config: &Config, routes: &mut Routes) {
+    let management = &config.management;
     if management.exposes("health") {
         for path in ["/actuator/health", "/actuator/health/"] {
-            router = router.route(path, get(health));
-            table.add(path, &[Method::GET]);
+            routes.route(Method::GET, path, Access::Public, health);
         }
-        router = router.route("/actuator/health/{*path}", get(health_path));
-        table.add("/actuator/health/{*path}", &[Method::GET]);
+        routes.route(
+            Method::GET,
+            "/actuator/health/{*path}",
+            Access::Public,
+            health_path,
+        );
+    } else {
+        routes.rule(&[], "/actuator/health", Access::Public);
+        routes.rule(&[], "/actuator/health/{*path}", Access::Public);
     }
     if management.exposes("info") {
-        router = router.route("/actuator/info", get(info));
-        table.add("/actuator/info", &[Method::GET]);
+        routes.route(Method::GET, "/actuator/info", Access::Public, info);
+    } else {
+        routes.rule(&[], "/actuator/info", Access::Public);
     }
-    router = router.route("/actuator", get(discovery));
-    table.add("/actuator", &[Method::GET]);
-    router
+    // Slice 13.
+    routes.rule(&[], "/actuator/prometheus", Access::Public);
+    routes.route(Method::GET, "/actuator", Access::Admin, discovery);
+    // Every other actuator path, mapped or not.
+    routes.rule(&[], "/actuator/{*rest}", Access::Admin);
 }
 
 /// The links of `GET /actuator`: (endpoint id, link name, path), in Spring Boot's order.

@@ -12,6 +12,7 @@ use crate::error::{
     self, ACCESS_DENIED, DATABASE_UNAVAILABLE, INTERNAL_ERROR, INVALID_TOKEN, UNAUTHORIZED,
 };
 use crate::jwt::JwtKeys;
+use crate::routing::{RouteTable, Rule};
 
 /// `com.awesome.testing.dto.user.Role`. The discriminants are the ordinals stored in
 /// `user_entity_roles.roles` and must never change.
@@ -164,36 +165,6 @@ impl AuthFailure {
     }
 }
 
-/// `WebSecurityConfig.ALLOWED_ENDPOINTS` (any method).
-const ALLOWED_ENDPOINTS: [&str; 17] = [
-    "/api/v1/users/signin",
-    "/api/v1/users/signin/2fa",
-    "/api/v1/users/signup",
-    "/api/v1/users/refresh",
-    "/api/v1/users/password/forgot",
-    "/api/v1/users/password/reset",
-    "/v3/api-docs",
-    "/v3/api-docs.yaml",
-    "/v3/api-docs/**",
-    "/swagger-ui/**",
-    "/swagger-resources/**",
-    "/webjars/**",
-    "/actuator/health",
-    "/actuator/health/**",
-    "/actuator/info",
-    "/actuator/prometheus",
-    "/api/v1/ws-traffic/**",
-];
-
-/// What a URL rule requires.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rule {
-    PermitAll,
-    Admin,
-    Authenticated,
-    AdminOrSelf,
-}
-
 /// Spring's `PathPattern` matching for the patterns the rules use: literal segments, `{var}`
 /// (one non-empty segment) and a trailing `/**` (zero or more segments).
 #[must_use]
@@ -242,76 +213,18 @@ fn is_internal_path(path: &str) -> bool {
     crate::internal::is_internal_path(path)
 }
 
-fn is_api_docs(path: &str) -> bool {
-    path == "/v3/api-docs" || path == "/v3/api-docs.yaml" || path.starts_with("/v3/api-docs/")
-}
-
-/// The first rule of `WebSecurityConfig.filterChain` that matches, with the `{username}` of
-/// the `adminOrSelf` rule.
-fn rule_for<'a>(config: &Config, method: &Method, path: &'a str) -> (Rule, Option<&'a str>) {
-    if is_api_docs(path) {
-        return (Rule::PermitAll, None);
-    }
-    if method == Method::GET && path == "/api/v1/graphiql" {
-        return (Rule::PermitAll, None);
-    }
-    if ALLOWED_ENDPOINTS
-        .iter()
-        .any(|pattern| path_matches(pattern, path))
-    {
-        return (Rule::PermitAll, None);
-    }
-    if is_internal_path(path) {
-        return (Rule::PermitAll, None);
-    }
-    if config.traffic.legacy_public_access && path_matches("/api/v1/traffic/**", path) {
-        return (Rule::PermitAll, None);
-    }
-    if path_matches("/actuator/**", path) || path_matches("/api/v1/admin/**", path) {
-        return (Rule::Admin, None);
-    }
-    let admin_rules: [(Method, &str); 6] = [
-        (Method::POST, "/api/v1/products"),
-        (Method::PUT, "/api/v1/products/{id}"),
-        (Method::DELETE, "/api/v1/products/{id}"),
-        (Method::PUT, "/api/v1/orders/{id}/status"),
-        (Method::GET, "/api/v1/orders/admin"),
-        (Method::DELETE, "/api/v1/users/{username}"),
-    ];
-    if admin_rules
-        .iter()
-        .any(|(rule_method, pattern)| rule_method == method && path_matches(pattern, path))
-    {
-        return (Rule::Admin, None);
-    }
-    if method == Method::PUT
-        && (path == "/api/v1/users/chat-system-prompt"
-            || path == "/api/v1/users/tool-system-prompt")
-    {
-        return (Rule::Authenticated, None);
-    }
-    if method == Method::PUT
-        && let Some(variables) = path_variables("/api/v1/users/{username}", path)
-    {
-        return (
-            Rule::AdminOrSelf,
-            variables.first().map(|(_, value)| *value),
-        );
-    }
-    (Rule::Authenticated, None)
-}
-
-/// The URL authorization of `WebSecurityConfig`: `None` lets the request through; otherwise the
+/// The URL authorization of `WebSecurityConfig`, with the rules the route declarations carry
+/// ([`crate::routing`]): `None` lets the request through; otherwise the
 /// entry point's 401 (anonymous caller) or the access-denied handler's 403, both as the filter
 /// text block.
 #[must_use]
 pub fn authorize(
-    config: &Config,
+    table: &RouteTable,
     method: &Method,
     path: &str,
     principal: &Principal,
 ) -> Option<Response> {
-    let (rule, username) = rule_for(config, method, path);
+    let (rule, username) = table.access(method, path);
     let allowed = match (rule, principal.user()) {
         (Rule::PermitAll, _) | (Rule::Authenticated, Some(_)) => true,
         (_, None) => false,
@@ -684,7 +597,8 @@ mod tests {
     }
 
     fn status(config: &Config, method: &Method, path: &str, principal: &Principal) -> u16 {
-        authorize(config, method, path, principal).map_or(200, |r| r.status().as_u16())
+        let (_, table) = crate::routes::routes(config).build();
+        authorize(&table, method, path, principal).map_or(200, |r| r.status().as_u16())
     }
 
     #[test]
@@ -795,7 +709,8 @@ mod tests {
             status(&config, &Method::GET, "/api/v1/products", &client),
             200
         );
-        let response = authorize(&config, &Method::GET, "/actuator/env", &client).unwrap();
+        let (_, table) = crate::routes::routes(&config).build();
+        let response = authorize(&table, &Method::GET, "/actuator/env", &client).unwrap();
         assert_eq!(response.headers()[header::CONTENT_TYPE], error::FILTER_JSON);
     }
 

@@ -36,55 +36,8 @@ use crate::error::{self, INTERNAL_ERROR, Pending, RESOURCE_NOT_FOUND};
 use crate::firewall;
 use crate::internal;
 use crate::ratelimit::Client;
+use crate::routing::{Access, Routes};
 use crate::security::{self, Principal};
-
-/// One Spring MVC mapping: a path pattern (Spring syntax: `{var}`, trailing `/**`) and its
-/// methods, in registration order.
-#[derive(Debug, Clone)]
-struct Mapping {
-    pattern: String,
-    methods: Vec<Method>,
-}
-
-/// Every mapping the router serves, for Spring MVC's answers to a path that matches mappings
-/// but not the method (405 with the union of their methods in `Allow`, or the `OPTIONS` reply).
-#[derive(Debug, Clone, Default)]
-pub struct RouteTable {
-    mappings: Vec<Mapping>,
-}
-
-impl RouteTable {
-    /// Records the mapping of an axum path (`{*rest}` is Spring's `/**`).
-    pub fn add(&mut self, axum_path: &str, methods: &[Method]) {
-        let pattern = match axum_path.find("/{*") {
-            Some(index) => format!("{}/**", &axum_path[..index]),
-            None => axum_path.to_owned(),
-        };
-        self.mappings.push(Mapping {
-            pattern,
-            methods: methods.to_vec(),
-        });
-    }
-
-    /// The methods of every mapping whose pattern matches `path`, without duplicates, in
-    /// registration order; `None` when no pattern matches.
-    #[must_use]
-    pub fn allowed(&self, path: &str) -> Option<Vec<Method>> {
-        let mut methods: Vec<Method> = Vec::new();
-        let mut matched = false;
-        for mapping in &self.mappings {
-            if security::path_matches(&mapping.pattern, path) {
-                matched = true;
-                for method in &mapping.methods {
-                    if !methods.contains(method) {
-                        methods.push(method.clone());
-                    }
-                }
-            }
-        }
-        matched.then_some(methods)
-    }
-}
 
 fn join(methods: &[Method], separator: &str) -> String {
     methods
@@ -241,7 +194,7 @@ async fn authenticated(
         Err(failure) => return failure.response(),
         Ok(principal) => principal,
     };
-    if let Some(denied) = security::authorize(&state.config, method, path, &principal) {
+    if let Some(denied) = security::authorize(&state.routes, method, path, &principal) {
         return denied;
     }
     if request
@@ -270,14 +223,55 @@ async fn authenticated(
     }
 }
 
-/// The whole application: actuator, users and auth, the internal JWKS and (in later slices)
-/// the rest of the API, behind [`pipeline`]. Handler errors ([`crate::error::ApiError`]) are
+/// Every declaration of the application ([`crate::routing`]): the handlers and URL rules of
+/// each module, then the URL rules of paths whose handlers belong to later slices.
+#[must_use]
+pub fn routes(config: &crate::config::Config) -> Routes {
+    let mut routes = Routes::new();
+    crate::actuator::routes(config, &mut routes);
+    crate::users::routes(&mut routes);
+    internal::routes(&mut routes);
+    chain_rules(config, &mut routes);
+    routes
+}
+
+/// The rest of `WebSecurityConfig`: rules for paths without a ported handler yet (each moves to
+/// its module with the slice that ports it) and the prefix rules that guard unmapped paths.
+fn chain_rules(config: &crate::config::Config, routes: &mut Routes) {
+    use Access::{Admin, Public, PublicMethod};
+    for path in [
+        "/api/v1/users/signin/2fa",
+        "/api/v1/users/password/forgot",
+        "/api/v1/users/password/reset",
+        "/v3/api-docs",
+        "/v3/api-docs.yaml",
+        "/v3/api-docs/{*rest}",
+        "/swagger-ui/{*rest}",
+        "/swagger-resources/{*rest}",
+        "/webjars/{*rest}",
+        "/api/v1/ws-traffic/{*rest}",
+    ] {
+        routes.rule(&[], path, Public);
+    }
+    routes.rule(&[Method::GET], "/api/v1/graphiql", PublicMethod);
+    if config.traffic.legacy_public_access {
+        routes.rule(&[], "/api/v1/traffic/{*rest}", Public);
+    }
+    routes.rule(&[], "/api/v1/admin/{*rest}", Admin);
+    routes.rule(&[Method::POST], "/api/v1/products", Admin);
+    routes.rule(
+        &[Method::PUT, Method::DELETE],
+        "/api/v1/products/{id}",
+        Admin,
+    );
+    routes.rule(&[Method::PUT], "/api/v1/orders/{id}/status", Admin);
+    routes.rule(&[Method::GET], "/api/v1/orders/admin", Admin);
+}
+
+/// The whole application behind [`pipeline`]. Handler errors ([`crate::error::ApiError`]) are
 /// rendered in the profile's JSON style by the pipeline.
 pub fn router(state: &AppState) -> Router {
-    let mut table = RouteTable::default();
-    let routes = crate::actuator::router(state, &mut table)
-        .merge(crate::users::router(&mut table))
-        .merge(internal::router(&mut table));
+    let (routes, table) = routes(&state.config).build();
     let state = state.with_routes(table);
     let inner = routes
         .fallback(fallback)
@@ -337,22 +331,34 @@ mod tests {
     }
 
     #[test]
-    fn the_route_table_unions_methods_in_registration_order() {
-        // Spring registers one mapping per handler method; the Java image answers
-        // `PATCH /api/v1/users/signin` with `Allow: GET,POST,PUT,DELETE`.
-        let mut table = RouteTable::default();
-        table.add("/api/v1/users/{username}", &[Method::GET]);
-        table.add("/api/v1/users/signin", &[Method::POST]);
-        table.add("/api/v1/users/{username}", &[Method::PUT]);
-        table.add("/api/v1/users/{username}", &[Method::DELETE]);
-        table.add("/actuator/health/{*path}", &[Method::GET]);
-        let allowed = table.allowed("/api/v1/users/signin").unwrap();
-        assert_eq!(join(&allowed, ","), "GET,POST,PUT,DELETE");
-        assert_eq!(
-            join(&table.allowed("/api/v1/users/me").unwrap(), ","),
-            "GET,PUT,DELETE"
-        );
-        assert!(table.allowed("/api/v1/users/a/b").is_none());
-        assert!(table.allowed("/actuator/health/x/y").is_some());
+    fn every_route_has_exactly_one_rule_and_it_applies() {
+        use crate::config::Config;
+        for profile in ["local", "aitesters", "local,server"] {
+            let config = Config::from_vars(
+                [("SPRING_PROFILES_ACTIVE".to_owned(), profile.to_owned())].into(),
+            )
+            .unwrap();
+            let (_, table) = routes(&config).build();
+            let mut seen: Vec<(Option<&Method>, &str)> = Vec::new();
+            for (method, pattern, access) in table.mounted() {
+                assert!(
+                    !seen.contains(&(method, pattern)),
+                    "{method:?} {pattern} is declared twice"
+                );
+                seen.push((method, pattern));
+                let sample = pattern
+                    .replace("/**", "/sample")
+                    .split('/')
+                    .map(|s| if s.starts_with('{') { "sample" } else { s })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let method = method.cloned().unwrap_or(Method::GET);
+                assert_eq!(
+                    table.access(&method, &sample).0,
+                    access.rule(),
+                    "{method} {pattern}: another rule shadows the declared {access:?}"
+                );
+            }
+        }
     }
 }

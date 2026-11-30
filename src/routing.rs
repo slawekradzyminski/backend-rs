@@ -1,0 +1,374 @@
+//! One declaration per endpoint: its method, its path, the access rule of `WebSecurityConfig`
+//! that guards it, and its handler ([`Routes::route`]). The table built from those declarations
+//! answers both Spring MVC's questions (which mappings match a path: 404, 405 with `Allow`,
+//! `OPTIONS`) and Spring Security's (which URL rule applies: [`RouteTable::access`]), so a route
+//! and its rule cannot drift apart.
+//!
+//! Spring evaluates the URL rules in `WebSecurityConfig`'s order, first match wins. The table
+//! reproduces that order from the declarations:
+//!
+//! 1. [`Access::Public`] rules, any method (`ALLOWED_ENDPOINTS`, the API docs, `/internal/**`
+//!    which `ServiceTokenFilter` guards), and [`Access::PublicMethod`] rules for their method only
+//!    (`GET /api/v1/graphiql`);
+//! 2. rules declared for any method (the `/actuator/**` and `/api/v1/admin/**` prefixes);
+//! 3. method rules: patterns without variables before patterns with variables (Java lists
+//!    `PUT /api/v1/users/chat-system-prompt` before `PUT /api/v1/users/{username}`), each group
+//!    in declaration order;
+//! 4. anything else: authenticated.
+//!
+//! [`Routes::rule`] declares a rule without a handler, for paths whose handlers are conditional
+//! (actuator exposure) or belong to slices that are not ported yet: Java guards them all the same.
+
+use axum::Router;
+use axum::handler::Handler;
+use axum::http::Method;
+use axum::routing::{MethodFilter, MethodRouter};
+
+use crate::AppState;
+use crate::security::{path_matches, path_variables};
+
+/// The URL rule of a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// `permitAll()` for every method on the path (Java's `ALLOWED_ENDPOINTS` are method-less).
+    Public,
+    /// `permitAll()` for the declared method only.
+    PublicMethod,
+    /// `authenticated()`.
+    Authenticated,
+    /// `hasRole('ADMIN')`.
+    Admin,
+    /// The `{username}` itself or an administrator (`@webSecurity.isSelfOrAdmin`).
+    AdminOrSelf,
+    /// `/internal/**`: `permitAll()` for Spring Security; `ServiceTokenFilter` checks the token
+    /// before the chain runs.
+    ServiceToken,
+}
+
+/// What an [`Access`] lets through, as `authorize` evaluates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    PermitAll,
+    Admin,
+    Authenticated,
+    AdminOrSelf,
+}
+
+impl Access {
+    #[must_use]
+    pub fn rule(self) -> Rule {
+        match self {
+            Access::Public | Access::PublicMethod | Access::ServiceToken => Rule::PermitAll,
+            Access::Authenticated => Rule::Authenticated,
+            Access::Admin => Rule::Admin,
+            Access::AdminOrSelf => Rule::AdminOrSelf,
+        }
+    }
+}
+
+/// One Spring MVC mapping (or, unmounted, a URL rule only): a path pattern in Spring syntax
+/// (`{var}`, trailing `/**`), its method (`None`: any), its access rule.
+#[derive(Debug, Clone)]
+struct Mapping {
+    pattern: String,
+    method: Option<Method>,
+    access: Access,
+    mounted: bool,
+}
+
+/// Every declaration, in declaration order.
+#[derive(Debug, Clone, Default)]
+pub struct RouteTable {
+    mappings: Vec<Mapping>,
+}
+
+/// An axum path (`{*rest}` is Spring's `/**`) as a Spring pattern.
+fn spring_pattern(axum_path: &str) -> String {
+    match axum_path.find("/{*") {
+        Some(index) => format!("{}/**", &axum_path[..index]),
+        None => axum_path.to_owned(),
+    }
+}
+
+fn has_variables(pattern: &str) -> bool {
+    pattern.contains('{') || pattern.ends_with("/**")
+}
+
+impl RouteTable {
+    /// The methods of every mounted mapping whose pattern matches `path`, without duplicates, in
+    /// declaration order; `None` when no mounted pattern matches.
+    #[must_use]
+    pub fn allowed(&self, path: &str) -> Option<Vec<Method>> {
+        let mut methods: Vec<Method> = Vec::new();
+        let mut matched = false;
+        for mapping in self.mappings.iter().filter(|m| m.mounted) {
+            if path_matches(&mapping.pattern, path) {
+                matched = true;
+                if let Some(method) = &mapping.method
+                    && !methods.contains(method)
+                {
+                    methods.push(method.clone());
+                }
+            }
+        }
+        matched.then_some(methods)
+    }
+
+    /// The URL rule for a request (see the module documentation for the order), with the
+    /// `{username}` of an [`Access::AdminOrSelf`] rule.
+    #[must_use]
+    pub fn access<'a>(&'a self, method: &Method, path: &'a str) -> (Rule, Option<&'a str>) {
+        let applies = |mapping: &Mapping| path_matches(&mapping.pattern, path);
+        let same_method = |mapping: &Mapping| mapping.method.as_ref() == Some(method);
+        if self.mappings.iter().any(|m| {
+            applies(m)
+                && match m.access {
+                    Access::Public | Access::ServiceToken => true,
+                    Access::PublicMethod => same_method(m),
+                    _ => false,
+                }
+        }) {
+            return (Rule::PermitAll, None);
+        }
+        if let Some(mapping) = self
+            .mappings
+            .iter()
+            .find(|m| m.method.is_none() && applies(m))
+        {
+            return (mapping.access.rule(), None);
+        }
+        let method_rules = || {
+            self.mappings
+                .iter()
+                .filter(|m| same_method(m) && applies(m))
+        };
+        let chosen = method_rules()
+            .find(|m| !has_variables(&m.pattern))
+            .or_else(|| method_rules().find(|m| has_variables(&m.pattern)));
+        match chosen {
+            Some(mapping) => {
+                let username = (mapping.access == Access::AdminOrSelf)
+                    .then(|| path_variables(&mapping.pattern, path))
+                    .flatten()
+                    .and_then(|variables| variables.first().map(|(_, value)| *value));
+                (mapping.access.rule(), username)
+            }
+            None => (Rule::Authenticated, None),
+        }
+    }
+
+    /// Mounted `(method, pattern, access)` declarations, for checks over the whole table.
+    pub fn mounted(&self) -> impl Iterator<Item = (Option<&Method>, &str, Access)> {
+        self.mappings
+            .iter()
+            .filter(|m| m.mounted)
+            .map(|m| (m.method.as_ref(), m.pattern.as_str(), m.access))
+    }
+}
+
+/// The declarations of the whole application, collected by each module's `routes` function.
+#[derive(Default)]
+pub struct Routes {
+    table: RouteTable,
+    /// `(axum path, method, handler)` in declaration order.
+    handlers: Vec<(String, Method, MethodRouter<AppState>)>,
+}
+
+impl Routes {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Declares `method path` with its access rule and handler.
+    pub fn route<H, T>(
+        &mut self,
+        method: Method,
+        path: &str,
+        access: Access,
+        handler: H,
+    ) -> &mut Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        let filter = MethodFilter::try_from(method.clone()).expect("a standard HTTP method");
+        self.table.mappings.push(Mapping {
+            pattern: spring_pattern(path),
+            method: Some(method.clone()),
+            access,
+            mounted: true,
+        });
+        self.handlers
+            .push((path.to_owned(), method, axum::routing::on(filter, handler)));
+        self
+    }
+
+    /// Declares a URL rule without a handler (`methods` empty: every method).
+    pub fn rule(&mut self, methods: &[Method], path: &str, access: Access) -> &mut Self {
+        let pattern = spring_pattern(path);
+        if methods.is_empty() {
+            self.table.mappings.push(Mapping {
+                pattern: pattern.clone(),
+                method: None,
+                access,
+                mounted: false,
+            });
+        }
+        for method in methods {
+            self.table.mappings.push(Mapping {
+                pattern: pattern.clone(),
+                method: Some(method.clone()),
+                access,
+                mounted: false,
+            });
+        }
+        self
+    }
+
+    /// The router and the table. A literal path also gets the handlers of the variable patterns
+    /// that match it for the methods it does not declare itself (Spring falls back to
+    /// `/api/v1/users/{username}` for `GET /api/v1/users/signin`; axum would answer 405).
+    pub fn build(self) -> (Router<AppState>, RouteTable) {
+        let mut paths: Vec<String> = Vec::new();
+        for (path, _, _) in &self.handlers {
+            if !paths.contains(path) {
+                paths.push(path.clone());
+            }
+        }
+        let mut router = Router::new();
+        for path in &paths {
+            let own: Vec<&Method> = self
+                .handlers
+                .iter()
+                .filter(|(p, _, _)| p == path)
+                .map(|(_, m, _)| m)
+                .collect();
+            let mut method_router: MethodRouter<AppState> = MethodRouter::new();
+            for (_, _, handler) in self.handlers.iter().filter(|(p, _, _)| p == path) {
+                method_router = method_router.merge(handler.clone());
+            }
+            let pattern = spring_pattern(path);
+            if !has_variables(&pattern) {
+                let mut added: Vec<&Method> = Vec::new();
+                for (other, method, handler) in &self.handlers {
+                    let other_pattern = spring_pattern(other);
+                    if other != path
+                        && has_variables(&other_pattern)
+                        && path_matches(&other_pattern, path)
+                        && !own.contains(&method)
+                        && !added.contains(&method)
+                    {
+                        method_router = method_router.merge(handler.clone());
+                        added.push(method);
+                    }
+                }
+            }
+            router = router.route(path, method_router);
+        }
+        (router, self.table)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn ok() -> &'static str {
+        "ok"
+    }
+
+    fn join(methods: &[Method]) -> String {
+        methods
+            .iter()
+            .map(Method::as_str)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn the_table_unions_methods_in_declaration_order() {
+        // Spring registers one mapping per handler method; the Java image answers
+        // `PATCH /api/v1/users/signin` with `Allow: GET,POST,PUT,DELETE`.
+        let mut routes = Routes::new();
+        routes
+            .route(
+                Method::GET,
+                "/api/v1/users/{username}",
+                Access::Authenticated,
+                ok,
+            )
+            .route(Method::POST, "/api/v1/users/signin", Access::Public, ok)
+            .route(
+                Method::PUT,
+                "/api/v1/users/{username}",
+                Access::AdminOrSelf,
+                ok,
+            )
+            .route(
+                Method::DELETE,
+                "/api/v1/users/{username}",
+                Access::Admin,
+                ok,
+            )
+            .route(Method::GET, "/actuator/health/{*path}", Access::Public, ok)
+            .rule(&[Method::GET], "/actuator/prometheus", Access::Public);
+        let (_, table) = routes.build();
+        let allowed = table.allowed("/api/v1/users/signin").unwrap();
+        assert_eq!(join(&allowed), "GET,POST,PUT,DELETE");
+        assert_eq!(
+            join(&table.allowed("/api/v1/users/me").unwrap()),
+            "GET,PUT,DELETE"
+        );
+        assert!(table.allowed("/api/v1/users/a/b").is_none());
+        assert!(table.allowed("/actuator/health/x/y").is_some());
+        assert!(table.allowed("/actuator/prometheus").is_none());
+        assert_eq!(
+            table.access(&Method::GET, "/actuator/prometheus").0,
+            Rule::PermitAll
+        );
+        // The public path wins for every method, as in Java.
+        assert_eq!(
+            table.access(&Method::DELETE, "/api/v1/users/signin").0,
+            Rule::PermitAll
+        );
+        assert_eq!(
+            table.access(&Method::PUT, "/api/v1/users/bob"),
+            (Rule::AdminOrSelf, Some("bob"))
+        );
+        assert_eq!(
+            table.access(&Method::PATCH, "/nowhere").0,
+            Rule::Authenticated
+        );
+    }
+
+    #[test]
+    fn literal_rules_come_before_variable_rules() {
+        let mut routes = Routes::new();
+        routes
+            .route(
+                Method::PUT,
+                "/api/v1/users/{username}",
+                Access::AdminOrSelf,
+                ok,
+            )
+            .route(
+                Method::PUT,
+                "/api/v1/users/chat-system-prompt",
+                Access::Authenticated,
+                ok,
+            )
+            .rule(&[], "/api/v1/admin/{*rest}", Access::Admin);
+        let (_, table) = routes.build();
+        assert_eq!(
+            table
+                .access(&Method::PUT, "/api/v1/users/chat-system-prompt")
+                .0,
+            Rule::Authenticated
+        );
+        assert_eq!(
+            table.access(&Method::GET, "/api/v1/admin/anything").0,
+            Rule::Admin
+        );
+    }
+}

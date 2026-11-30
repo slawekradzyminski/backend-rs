@@ -17,6 +17,7 @@ pub mod mfa;
 pub mod qr;
 pub mod ratelimit;
 pub mod routes;
+pub mod routing;
 pub mod security;
 pub mod seed;
 pub mod telemetry;
@@ -33,7 +34,7 @@ use crate::error::JsonStyle;
 use crate::internal::ServiceTokenGuard;
 use crate::jwt::JwtKeys;
 use crate::ratelimit::RateLimiter;
-use crate::routes::RouteTable;
+use crate::routing::RouteTable;
 
 /// Everything the handlers share.
 pub struct Inner {

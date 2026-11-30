@@ -9,11 +9,9 @@
 
 use std::sync::LazyLock;
 
-use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -21,7 +19,7 @@ use subtle::ConstantTimeEq;
 use crate::AppState;
 use crate::config::ServiceTokens;
 use crate::error;
-use crate::routes::RouteTable;
+use crate::routing::{Access, Routes};
 
 pub const TOKEN_HEADER: &str = "x-service-token";
 
@@ -170,9 +168,15 @@ pub fn filter(guard: &ServiceTokenGuard, path: &str, headers: &HeaderMap) -> Opt
 }
 
 /// `InternalJwksController`.
-pub fn router(table: &mut RouteTable) -> Router<AppState> {
-    table.add("/internal/v1/jwks.json", &[Method::GET]);
-    Router::new().route("/internal/v1/jwks.json", get(jwks))
+pub fn routes(routes: &mut Routes) {
+    routes.route(
+        Method::GET,
+        "/internal/v1/jwks.json",
+        Access::ServiceToken,
+        jwks,
+    );
+    // `ServiceTokenFilter` guards every `/internal/**` path; Spring Security permits them.
+    routes.rule(&[], "/internal/{*rest}", Access::ServiceToken);
 }
 
 async fn jwks(State(state): State<AppState>, headers: HeaderMap) -> Response {
