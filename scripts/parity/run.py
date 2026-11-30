@@ -57,6 +57,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import warehouse_mock  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 JAVA_IMAGE = os.environ.get("JAVA_IMAGE", "bc90224a5839")
@@ -75,13 +78,16 @@ ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
 CASE_FILES = [f for f in os.environ.get("CASE_FILES", "").split(",") if f]
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
-PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104}
+PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104,
+         "java-ledger": 20105, "rust-ledger": 20106}
+# One deterministic warehouse-service stock ledger per side (warehouse_mock.py).
+LEDGERS = {"java": warehouse_mock.Ledger(""), "rust": warehouse_mock.Ledger("")}
 POSTGRES_IMAGE = "postgres:16.14-bookworm"
 
 # Response headers compared as values. X-Request-Id is compared as "present / echoed".
 HEADERS = ["Content-Type", "Allow", "Accept-Patch", "Connection", "Content-Language", "Vary",
            "X-Content-Type-Options", "X-XSS-Protection", "Cache-Control", "Pragma", "Expires",
-           "X-Frame-Options", "WWW-Authenticate", "Location", "Access-Control-Allow-Origin",
+           "X-Frame-Options", "WWW-Authenticate", "Location", "ETag", "Content-Disposition", "Access-Control-Allow-Origin",
            "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
            "Access-Control-Allow-Credentials", "Access-Control-Max-Age"]
 
@@ -94,6 +100,8 @@ NORMALISE = [
     (re.compile(rb'"[A-Za-z0-9_-]{43}"'), b'"<token43>"'),
     (re.compile(rb'("n" ?: ?)"[A-Za-z0-9_-]{300,}"'), rb'\1"<modulus>"'),
     (re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z"'), b'"<instant>"'),
+    # LocalDateTime values (catalog timestamps; their format is checked by the unit tests).
+    (re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?"'), b'"<datetime>"'),
     # MFA: QR images of random secrets (qr::tests compares PNG bytes with the Java image's),
     # Base32 secrets (also inside otpauth URIs) and recovery codes.
     (re.compile(rb"token=[A-Za-z0-9_-]{43}"), b"token=<token>"),
@@ -130,7 +138,10 @@ VARIANTS = {
 SHARED_KEY = {}
 
 # Deliberate differences (PORTING.md section 9): case name -> reason.
-ALLOWED = {}
+ALLOWED = {
+    "prod-get-decimal": "Spring's RFD Content-Disposition on a path with a dot, not read by consumers",
+    "prod-get-accept-html": "Java also sends the ETag with the 406, not read by consumers",
+}
 
 results = []
 failures = []
@@ -208,6 +219,7 @@ def shared_key():
 
 def start_java(profile, db_alias):
     env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
+    env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['java-ledger']}"
     args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
             "-p", f"127.0.0.1:{PORTS['java']}:4001"]
     for key, value in env.items():
@@ -223,6 +235,7 @@ class RustProcess:
 def start_rust(profile, db_alias, db_host_port):
     if RUST_IMAGE:
         env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
+        env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['rust-ledger']}"
         args = ["run", "-d", "--name", f"{PREFIX}-rust", "--network", NETWORK,
                 "-p", f"127.0.0.1:{PORTS['rust']}:4001"]
         for key, value in env.items():
@@ -231,6 +244,7 @@ def start_rust(profile, db_alias, db_host_port):
         return
     env = dict(os.environ)
     env.update(profile_env(profile, f"jdbc:postgresql://127.0.0.1:{db_host_port}/testdb"))
+    env["WAREHOUSE_URL"] = f"http://127.0.0.1:{PORTS['rust-ledger']}"
     env["SERVER_PORT"] = str(PORTS["rust"])
     workdir = tempfile.mkdtemp(prefix="backend-rs-parity-")
     RustProcess.log = open(os.path.join(workdir, "rust.log"), "w")
@@ -382,10 +396,37 @@ def run_db_case(profile, case):
     print(f"  rust: {seen['rust']!r}"[:3000])
 
 
+def run_ledger_case(profile, case):
+    """The requests each backend sent to its ledger since the last such case."""
+    name = f"{profile}:{case['name']}"
+    seen = {}
+    for side in ("java", "rust"):
+        with LEDGERS[side].lock:
+            seen[side] = sorted(json.dumps(entry, sort_keys=True) for entry in LEDGERS[side].log)
+            LEDGERS[side].log = []
+    same = seen["java"] == seen["rust"]
+    results.append((name, same))
+    if same:
+        print(f"same {name}: {len(seen['java'])} ledger calls")
+        return
+    failures.append(name)
+    print(f"DIFF {name}")
+    print(f"  java: {seen['java']!r}"[:3000])
+    print(f"  rust: {seen['rust']!r}"[:3000])
+
+
 def run_case(profile, case):
     if "db" in case:
         run_db_case(profile, case)
         return
+    if "ledger" in case:
+        run_ledger_case(profile, case)
+        return
+    if "ledger_mode" in case:
+        for side in ("java", "rust"):
+            LEDGERS[side].mode = case["ledger_mode"]
+        if "method" not in case:
+            return
     name = f"{profile}:{case['name']}"
     seen = {}
     if case.get("wait"):
@@ -420,6 +461,12 @@ def run_case(profile, case):
             # Fields failing with the same message: Java's order follows Hibernate Validator's
             # hash set and changes from request to request (PORTING.md section 9).
             content = json.dumps(json.loads(content), sort_keys=True).encode()
+        if case.get("sort_errors") and content.startswith(b"{"):
+            # Bean Validation reports a row's violations in hash-set order.
+            report = json.loads(content)
+            if isinstance(report.get("errors"), list):
+                report["errors"].sort(key=lambda e: (e.get("row", 0), e.get("field", ""), e.get("message", "")))
+                content = json.dumps(report).encode()
         if case.get("unordered") and status == 200:
             # Physical row order (no ORDER BY in Java) depends on each server's page usage.
             content = json.dumps(sorted(json.loads(content), key=lambda item: item["id"])).encode()
@@ -469,7 +516,7 @@ SEED_QUERIES = {
                "valid_until - valid_from, date_trunc('minute', created_at - valid_from), max_redemptions, "
                "per_user_limit, redemption_count, active, version FROM coupons ORDER BY id",
     "stock_command_outbox": "SELECT id, command, product_id, initial_quantity, actor, status, "
-                            "correlation_request_id, traceparent, processed_at, length(request_id::text) "
+                            "correlation_request_id, traceparent, processed_at IS NULL, length(request_id::text) "
                             "FROM stock_command_outbox ORDER BY id",
     "traffic_masking_state": "SELECT * FROM traffic_masking_state",
     "sequences": "SELECT sequencename, last_value FROM pg_sequences ORDER BY 1",
@@ -477,6 +524,13 @@ SEED_QUERIES = {
 
 
 def compare_seed(profile):
+    # The seeded INITIAL_STOCK commands go out right after start-up; wait for the first attempt.
+    for _ in range(40):
+        pending = [psql(db_container(side), "SELECT count(*) FROM stock_command_outbox "
+                        "WHERE status = 'PENDING' AND attempts = 0").strip() for side in ("java", "rust")]
+        if pending == ["0", "0"]:
+            break
+        time.sleep(0.5)
     for table, query in SEED_QUERIES.items():
         run_db_case(profile, {"name": f"seed:{table}", "db": query})
 
@@ -756,9 +810,15 @@ def main():
     if not RUST_IMAGE and not os.path.exists(RUST_BINARY):
         raise SystemExit(f"build the binary first (cargo build --release) or set RUST_IMAGE: {RUST_BINARY}")
     cases = [case for case in load_cases() if ONLY is None or case["name"] == ONLY]
+    for side in ("java", "rust"):
+        warehouse_mock.serve(PORTS[f"{side}-ledger"], LEDGERS[side])
     try:
         for index, profile in enumerate(PROFILES):
             cleanup()
+            for side in ("java", "rust"):
+                LEDGERS[side].reset()
+                LEDGERS[side].token = profile_env(profile, "").get("BACKEND_SERVICE_TOKEN",
+                                                                    "local-backend-token" if profile.startswith("local") else "")
             docker("network", "create", NETWORK)
             start_postgres("java-db", PORTS["java-db"])
             start_postgres("rust-db", PORTS["rust-db"])

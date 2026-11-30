@@ -248,7 +248,7 @@ pub(crate) fn authorize(
 }
 
 /// The response headers of Spring Security's `HeaderWriterFilter` (cache headers only when the
-/// response has none) and the `Vary` headers of the CORS filter (not on `/internal/**`, which
+/// response has none and is not a 304, so a cached representation stays usable) and the `Vary` headers of the CORS filter (not on `/internal/**`, which
 /// has no CORS configuration).
 pub(crate) fn add_headers(response: &mut Response, path: &str) {
     let headers = response.headers_mut();
@@ -266,7 +266,10 @@ pub(crate) fn add_headers(response: &mut Response, path: &str) {
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::X_XSS_PROTECTION, HeaderValue::from_static("0"));
-    if !headers.contains_key(header::CACHE_CONTROL)
+    let not_modified = response.status() == axum::http::StatusCode::NOT_MODIFIED;
+    let headers = response.headers_mut();
+    if !not_modified
+        && !headers.contains_key(header::CACHE_CONTROL)
         && !headers.contains_key(header::EXPIRES)
         && !headers.contains_key(header::PRAGMA)
     {

@@ -221,7 +221,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 1 | Database (**done**) | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
 | 2 | Identity (**done**) | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
 | 3 | MFA and password reset (**done**) | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox; the `email` queue producer (AMQP 1.0) and the email retry job | MFA parity cases; a secret encrypted by Java decrypts in Rust |
-| 4 | Catalog and inventory | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
+| 4 | Catalog and inventory (**done**) | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
 | 5 | Cart and tenders | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
 | 6 | Orders and fulfilment | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
 | 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
@@ -256,18 +256,27 @@ Each difference is recorded here with a test.
 | Validation ties | Two fields failing with the same message (`must not be blank` on `password` and `code`) are printed in Hibernate Validator's hash-set order, which changes between requests for the same body | declaration order | The set has no stable order to reproduce; consumers compare these maps as maps (l20 `toEqual`). Parity cases compare them with sorted keys (`unordered_keys`). |
 | `email` queue transport | Artemis core protocol (`JmsTemplate`, transacted session); message properties `__AMQ_CID`, `_AMQ_ROUTING_TYPE` | AMQP 1.0 (`fe2o3-amqp`) on the same acceptor; the broker adds `NATIVE_MESSAGE_ID`, `JMS_AMQP_*` | The consumer sees the same durable `TextMessage`, body and `_awesome_` property; the Java consumer image delivers both identically (`scripts/parity/email_broker.py`). A failed send stores Java's `Uncategorized exception occurred during JMS processing`; the client's detail is logged only. |
 | Peer address of a reset request | `getRemoteAddr()` | the socket peer (or the forwarded address under the same rule) | Same value behind the same proxy; only where the process runs changes it (a host binary sees 127.0.0.1 where a container sees the bridge gateway). |
+| Parity comparison (owner decision, 2026-11-30) | — | — | Consumers read values, not Jackson's layout: the harness compares JSON bodies by parsed value (key order, pretty printing and the text of equal numbers ignored, decimals exact) and `Allow` as a set; cases tagged `exact` (CSV export, QR PNGs) stay byte for byte (`scripts/parity/run.py`). |
+| Product search 400 key order | `Map.copyOf` hash order (fixed in the native image) | insertion order (`minPrice, maxPrice, minRating, inStock, page, size, q, category, sort`) | No consumer reads key order (`search::tests`, parity `search-error-*`). |
+| CSV import row errors | a row's violations in Hibernate Validator's hash-set order | declaration order (parse failures first) | Order within a row is not observed; parity sorts them (`sort_errors`). |
+| `GET /api/v1/products/{id}` refused by `Accept` | 406 also carries the `ETag` | 406 without `ETag` | Nobody reads the tag of a 406. |
+| Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
 (slice 13); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`;
 the notification emails of `notifications.delivery=email` and back-in-stock emails (slices 5-6;
-the email service they use is in place); `POST /api/v1/qr/create` (slice 4; the PNG encoder is
-in place); cancelling a deleted user's open orders
+the email service they use is in place); cancelling a deleted user's open orders
 before their rows go (slice 6: `UserService.forget` releases stock and refunds card payments
 through the event feed; until then right-to-be-forgotten and the admin delete remove the
 orders like the closed ones); re-masking stored traffic below masking rules version 1
-(slice 9; the version row is set to 1 when no traffic is stored); sending the seeded
-`INITIAL_STOCK` commands to warehouse-service (slice 4; the rows are written `PENDING`);
-`TrafficOwner` on sign-in (slice 9).
+(slice 9; the version row is set to 1 when no traffic is stored);
+`TrafficOwner` on sign-in (slice 9); back-in-stock notifications (`StockReplenishedEvent` when
+the projection goes from 0 to more, so `wishlist_items.last_notified_at` stays null; slices 5-6;
+`stock::apply_level` logs where Java publishes the event); the warehouse reservation calls of
+checkout (`reserve`, `confirm`, `release`) and its `sendPendingInitialStock` safety net (slice 6);
+`/internal/v1/products` and the order endpoints of `/internal/v1` (slice 6); the catalog's
+GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call `catalog::create`, `update`,
+`delete` and `adjust_stock`).
 
 **List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
 return the table's physical order, and both only rewrite a row when a value changes
@@ -465,6 +474,66 @@ with their access rule (`routing`), a protocol-neutral `DomainError`, handler pa
 filter's 500, `pub(crate)` visibility, no reliance on serde_json's private number key, a
 bounded Flyway lock wait, Flyway validation of dotted versions, secrets redacted in `Debug`,
 database tests failing under `CI`, the pool comment. Full parity after them: 1258/1258.
+
+### Slice 4 (2026-11-30)
+
+- `cargo test`: 103 unit tests (Java `BigDecimal` parsing, `toString` and scale-sensitive
+  equality; Spring's number, boolean and enum conversions; `@HttpUrl` against `java.net.URI`
+  cases; ETag matching; CSV codec and multipart; search criteria; ledger replies) and a catalog
+  end-to-end test (`tests/catalog.rs`, with an in-process stand-in for the stock ledger:
+  `INITIAL_STOCK` sent before the 201, ETag/304/412, a stock change through the ledger, admin
+  adjustment, inventory threshold error, search errors, wishlist 201/200 and `/error` 404, the
+  empty-body delete 404), plus the earlier identity, MFA, HTTP and migration tests.
+- Parity harness, binary against `bc90224a5839`, with the owner's comparison rule of
+  2026-11-30 (JSON by parsed value; `scripts/parity/run.py`, committed on its own first, all
+  slice 2-3 cases still identical): case files `10-users.json`, `20-mfa-reset-email.json` and
+  the new `30-catalog.json` (294 cases, generated by `scripts/parity/gen/catalog_cases.py`),
+  profiles `local`, `aitesters`, `local+server`, `docker`, `local:ratelimit`,
+  `local:mfaratelimit`, `local:emailretry` and `local:sharedkey` (`--seed --cross`):
+  **3684 checks, 3676 identical, 8 allowed differences** (two cases × four profiles, §9), no
+  failure. Each side talks to its own deterministic stock ledger (`scripts/parity/warehouse_mock.py`,
+  ports 20105/20106); `ledger` cases compare the calls each backend made (method, path, body,
+  bearer token, `X-Request-Id`, `traceparent`), `ledger_mode` cases make the ledger answer 500,
+  garbage, 409 without a message or 401. Covered: product list/get/create/update/delete with
+  ETags (`If-None-Match` and `If-Match` variants), wrong JSON types, `@HttpUrl` cases, stock
+  changes through the ledger and with it down, the outbox rows (`INITIAL_STOCK` and `DELETE`,
+  superseded commands, attempts, last errors), search (every sort, filters, facets, every error),
+  admin inventory (filters, clamps, threshold and enum errors, adjustments with idempotent
+  replay, conflicts, ledger failures, movements and their empty page), reviews (eligibility from
+  a delivered order, validation, moderation, summary, `/error` 404s), the wishlist, CSV export
+  and import (dry run, row and header errors, malformed files, updates through the ledger,
+  multipart errors), QR (PNG bytes, `Accept` 406 before and after validation, 415, too long),
+  and `/internal/v1/inventory/export` and `/levels` (which warehouse-service needs before it
+  turns ready).
+- AI Testers course l20 at the clean snapshot, `tests/api/products`, `tests/api/admin/products`,
+  `tests/api/admin/inventory`, `tests/api/qr`, `tests/api/users`, `tests/api/admin/users` and
+  `tests/api/email` against two Rust backends (`local,server` on 20301 and `local` on 20302, the
+  compatibility stack's environment), each with its own `warehouse-service-rs` 1.1.0
+  (`fb09157257e9`, ports 20321/20322, schema `warehouse` in the backend's disposable database):
+  **126 passed, 1 failed**. The failure is `product-id-movements` "records order deduction and
+  cancellation restoration", whose `disposableOrder` fixture needs the cart (slice 5) and
+  orders (slice 6).
+
+What the Java image showed (all now in tests or parity cases):
+
+- Hibernate's dirty check compares a price with its scale: `PUT {"price":10.0}` on a stored
+  `10.00` writes the row and bumps the version (ETag); `12.50` on `12.50` does not. The response
+  shows the request's value (`1E+1`, `12.5`) while the column stores two decimals.
+- Product timestamps in a create or update response are the entity's in-memory values at
+  microsecond precision, taken one after the other (`createdAt` and `updatedAt` differ).
+- A 304 carries the `ETag` but no cache headers (Spring Security does not add them to a 304).
+- JSON binding: an `int` field rejects floats (`1.0`, `1e0`), strings and booleans; a number
+  beyond `int` is `Malformed JSON request body`; `""` is null for numbers, booleans and UUIDs but
+  an error for enums; booleans accept any JSON integer and `"true"`; enums accept the ordinal as
+  a number or a digit string.
+- Product search's 400 map is `Map.copyOf` (hash order fixed in the native image); not
+  reproduced (§9).
+- Stock commands travel over HTTP (`StockLedgerClient`, `PUT`/`DELETE
+  /internal/v1/stock/items/{id}`), not the broker; the dispatcher (after commit, before a create
+  response, every `WAREHOUSE_STOCK_COMMANDS_RETRY_INTERVAL`) is therefore part of this slice, and
+  the seeded `INITIAL_STOCK` commands are sent at start-up as in Java.
+- warehouse-service-rs stays `IMPORTING` (503 on every stock call) until the backend serves
+  `/internal/v1/inventory/export`, so that endpoint and `/levels` came with this slice.
 
 ## 11. Notes from the survey
 

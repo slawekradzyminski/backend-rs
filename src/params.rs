@@ -71,6 +71,16 @@ impl Query {
         }
     }
 
+    /// An optional `Long` parameter (absent or empty is null).
+    pub(crate) fn optional_long(&self, name: &str) -> Result<Option<i64>, ApiError> {
+        match self.scalar(name) {
+            None => Ok(None),
+            Some(value) => parse_long(value)
+                .map(Some)
+                .ok_or_else(|| whole_number(name, value)),
+        }
+    }
+
     /// A `boolean` parameter with a default value.
     pub(crate) fn boolean(&self, name: &str, default: bool) -> Result<bool, ApiError> {
         match self.scalar(name) {

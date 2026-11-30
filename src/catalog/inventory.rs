@@ -44,7 +44,199 @@ pub(crate) fn routes(routes: &mut Routes) {
             &format!("{BASE}/{{productId}}/movements"),
             Admin,
             movements,
+        )
+        .route(
+            Method::GET,
+            "/internal/v1/inventory/export",
+            Access::ServiceToken,
+            export,
+        )
+        .route(
+            Method::POST,
+            "/internal/v1/inventory/levels",
+            Access::ServiceToken,
+            levels,
         );
+}
+
+/// `InventoryExportDto` / `InventoryExportItemDto`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Export {
+    items: Vec<ExportItem>,
+    next_after_product_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportItem {
+    product_id: i64,
+    quantity: i32,
+}
+
+/// `GET /internal/v1/inventory/export` (`InternalInventoryService.export`): warehouse-service's
+/// one-time import of the projected stock, in id order.
+async fn export(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let query = Query::of(&uri);
+    let after = query.optional_long("afterProductId")?;
+    let limit = query.int("limit", 500)?;
+    if !(1..=500).contains(&limit) {
+        return Err(DomainError::Invalid("limit must be between 1 and 500".into()).into());
+    }
+    if after.is_some_and(|after| after < 0) {
+        return Err(DomainError::Invalid("afterProductId must not be negative".into()).into());
+    }
+    let rows =
+        sqlx::query("SELECT id, stock_quantity FROM products WHERE id > $1 ORDER BY id LIMIT $2")
+            .bind(after.unwrap_or(0))
+            .bind(i64::from(limit))
+            .fetch_all(&state.pool)
+            .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(ExportItem {
+            product_id: row.try_get(0)?,
+            quantity: row.try_get(1)?,
+        });
+    }
+    let next_after_product_id = (items.len() == usize::try_from(limit).unwrap_or(0))
+        .then(|| items.last().map(|item| item.product_id))
+        .flatten();
+    json(
+        &state,
+        &headers,
+        &Export {
+            items,
+            next_after_product_id,
+        },
+    )
+}
+
+/// `POST /internal/v1/inventory/levels` (`StockProjection.applyLevels`): warehouse-service's
+/// level pushes, applied in product id order, oldest version first, in one transaction.
+async fn levels(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> ApiResult<Response> {
+    let object = body::read_object(&headers, &bytes)?;
+    let mut levels: Option<Vec<Option<[Option<i64>; 3]>>> = None;
+    for (key, value) in &object.fields {
+        if key != "levels" {
+            continue;
+        }
+        levels = match value {
+            serde_json::Value::Null => None,
+            serde_json::Value::Array(items) => {
+                let mut parsed = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let mut level = [None; 3];
+                    match item {
+                        serde_json::Value::Null => {
+                            parsed.push(None);
+                            continue;
+                        }
+                        serde_json::Value::Object(fields) => {
+                            for (slot, name) in ["productId", "quantity", "ledgerVersion"]
+                                .iter()
+                                .enumerate()
+                            {
+                                let path = format!("levels[{index}].{name}");
+                                level[slot] = match fields.get(*name) {
+                                    None | Some(serde_json::Value::Null) => None,
+                                    Some(serde_json::Value::Number(number))
+                                        if !number.to_string().contains(['.', 'e', 'E']) =>
+                                    {
+                                        Some(number.as_i64().ok_or_else(|| {
+                                            body::mismatch(&path, "Must be a whole number")
+                                        })?)
+                                    }
+                                    Some(_) => {
+                                        return Err(body::mismatch(
+                                            &path,
+                                            "Must be a whole number",
+                                        ));
+                                    }
+                                };
+                            }
+                        }
+                        _ => {
+                            return Err(body::mismatch(
+                                &format!("levels[{index}]"),
+                                "Invalid value",
+                            ));
+                        }
+                    }
+                    parsed.push(Some(level));
+                }
+                Some(parsed)
+            }
+            _ => return Err(body::mismatch("levels", "Must be an array")),
+        };
+    }
+    let mut v = Violations::new();
+    match &levels {
+        None => v.add("levels", "NotNull", "must not be null"),
+        Some(items) if items.len() > 1000 => {
+            v.add("levels", "Size", "size must be between 0 and 1000");
+        }
+        Some(items) => {
+            for (index, level) in items.iter().enumerate() {
+                let Some([product_id, quantity, version]) = level else {
+                    v.add(&format!("levels[{index}]"), "NotNull", "must not be null");
+                    continue;
+                };
+                for (name, value, min) in [
+                    ("productId", product_id, 1),
+                    ("quantity", quantity, 0),
+                    ("ledgerVersion", version, 1),
+                ] {
+                    let path = format!("levels[{index}].{name}");
+                    match value {
+                        None => v.add(&path, "NotNull", "must not be null"),
+                        Some(value) if *value < min => v.add(
+                            &path,
+                            "Min",
+                            &format!("must be greater than or equal to {min}"),
+                        ),
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    v.finish()?;
+    let mut ordered: Vec<(i64, i32, i64)> = levels
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .map(|[p, q, l]| {
+            (
+                p.unwrap_or(0),
+                q.and_then(|q| i32::try_from(q).ok()).unwrap_or(0),
+                l.unwrap_or(0),
+            )
+        })
+        .collect();
+    let total = ordered.len();
+    ordered.sort_by_key(|(product, _, version)| (*product, *version));
+    let mut tx = state.pool.begin().await?;
+    let mut applied = 0;
+    for (product, quantity, version) in ordered {
+        if crate::stock::apply_level(&mut tx, product, quantity, version).await? {
+            applied += 1;
+        }
+    }
+    tx.commit().await?;
+    json(
+        &state,
+        &headers,
+        &serde_json::json!({ "applied": applied, "ignored": total - applied }),
+    )
 }
 
 /// `InventoryItemDto`.
@@ -221,8 +413,17 @@ async fn movements(
         Ok(found) => PageDto::new(found.content, page, size, found.total),
         // The stock item does not exist yet (its initial stock is still in the outbox).
         Err(error) if error.is_not_found() => PageDto::new(Vec::new(), page, size, 0),
-        Err(LedgerError::Rejected { message, .. }) => {
-            return Err(DomainError::Conflict(message.unwrap_or_default()).into());
+        // `CustomException(rejection.getMessage())`: a rejection without a message is
+        // `{"message": null}`.
+        Err(LedgerError::Rejected {
+            message: Some(message),
+            ..
+        }) => return Err(DomainError::Conflict(message).into()),
+        Err(LedgerError::Rejected { message: None, .. }) => {
+            return Ok(state.json_style().response(
+                StatusCode::CONFLICT,
+                &serde_json::json!({ "message": null }),
+            ));
         }
         Err(LedgerError::Unavailable) => {
             return Err(DomainError::Unavailable(crate::stock::ledger::UNAVAILABLE.into()).into());
