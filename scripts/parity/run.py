@@ -106,6 +106,8 @@ NORMALISE = [
     # MFA: QR images of random secrets (qr::tests compares PNG bytes with the Java image's),
     # Base32 secrets (also inside otpauth URIs) and recovery codes.
     (re.compile(rb"token=[A-Za-z0-9_-]{43}"), b"token=<token>"),
+    # Gift card codes are random on each side.
+    (re.compile(rb"GC-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}"), b"GC-<code>"),
     (re.compile(rb"<div id='created'>[^<]*</div>"), b"<div id='created'><date></div>"),
     (re.compile(rb"data:image/png;base64,[A-Za-z0-9+/=]+"), b"data:image/png;base64,<png>"),
     (re.compile(rb"(?<![A-Z2-7])[A-Z2-7]{32}(?![A-Z2-7])"), b"<secret>"),

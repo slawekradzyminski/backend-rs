@@ -222,7 +222,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 2 | Identity (**done**) | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
 | 3 | MFA and password reset (**done**) | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox; the `email` queue producer (AMQP 1.0) and the email retry job | MFA parity cases; a secret encrypted by Java decrypts in Rust |
 | 4 | Catalog and inventory (**done**) | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
-| 5 | Cart and tenders | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
+| 5 | Cart and tenders (**done**) | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
 | 6 | Orders and fulfilment | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
 | 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
 | 8 | Webhooks | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
@@ -260,6 +260,7 @@ Each difference is recorded here with a test.
 | Product search 400 key order | `Map.copyOf` hash order (fixed in the native image) | insertion order (`minPrice, maxPrice, minRating, inStock, page, size, q, category, sort`) | No consumer reads key order (`search::tests`, parity `search-error-*`). |
 | CSV import row errors | a row's violations in Hibernate Validator's hash-set order | declaration order (parse failures first) | Order within a row is not observed; parity sorts them (`sort_errors`). |
 | `GET /api/v1/products/{id}` refused by `Accept` | 406 also carries the `ETag` | 406 without `ETag` | Nobody reads the tag of a 406. |
+| `LocalDateTime` request fields (coupon validity, gift card expiry) | Jackson's `LocalDateTimeDeserializer`: ISO strings, also arrays like `[2026,12,1,10,0]` and a few lenient forms | ISO-8601 local date-time strings only (`2026-12-01T10:00[:00[.f]]`); anything else is `Must be a valid ISO-8601 date-time` | The frontend and the e2e suite send ISO strings; the error text is Java's (`body::tests`, parity `cart-coupon-create-bad-date`). |
 | JSON text layout | Jackson's `DefaultPrettyPrinter` under `local`, `docker` and `server` (`"key" : value`, `[ 1 ]`, `{ }`), compact under `aitesters`; doubles as `Double.toString` (`1.0E7`); `\u001F` upper-case escapes | compact `serde_json` output in every profile (also the `email` queue payload and `email_event.payload`); doubles in `serde_json`'s form; decimals keep their scale | Every consumer parses JSON; the l20 course and e2e assert values, not layout (`json::tests`, parity compares by parsed value). |
 | Configuration sources | Spring's relaxed binding accepts any property under several names (`SPRING_GRPC_SERVER_ADDRESS` and `GRPC_HOST`, `SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_CAPACITY` and `SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY`), resolves `${...}` placeholders inside values and reports bad values as binding failures | one variable per setting: the `${VAR:default}` name the YAML documents, otherwise the property's upper-case name; values are taken literally; profile defaults are tables keyed by those names; errors read `NAME=value: ...` | Every name the compose files, Ansible and the scripts pass is still read (checked against awesome-localstack, the e2e and course repos); only the unused alternative spellings are gone (`config::tests`, `config::properties::tests`). |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
@@ -276,7 +277,10 @@ orders like the closed ones); re-masking stored traffic below masking rules vers
 the projection goes from 0 to more, so `wishlist_items.last_notified_at` stays null; slices 5-6;
 `stock::apply_level` logs where Java publishes the event); the warehouse reservation calls of
 checkout (`reserve`, `confirm`, `release`) and its `sendPendingInitialStock` safety net (slice 6);
-`/internal/v1/products` and the order endpoints of `/internal/v1` (slice 6); the catalog's
+`/internal/v1/products` and the order endpoints of `/internal/v1` (slice 6); the
+`GIFT_CARD_ISSUED` notification of a gift card issued to a recipient (slice 6, with the other
+customer notifications; `cart::gift_cards::issue` logs instead); checkout's use of the cart's
+coupon, gift card and points, and the earning, restoring and revoking of points (slice 6); the catalog's
 GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call `catalog::create`, `update`,
 `delete` and `adjust_stock`).
 
@@ -536,6 +540,33 @@ What the Java image showed (all now in tests or parity cases):
   the seeded `INITIAL_STOCK` commands are sent at start-up as in Java.
 - warehouse-service-rs stays `IMPORTING` (503 on every stock call) until the backend serves
   `/internal/v1/inventory/export`, so that endpoint and `/levels` came with this slice.
+
+### Slice 5 (2026-11-30)
+
+- Written in this session without a subagent, under the owner's parity rule (values, not
+  Jackson's bytes). Money uses `rust_decimal` with BigDecimal's `setScale`/`divide` HALF_UP
+  (`src/money.rs`) and prints as JSON numbers with their scale.
+- `cargo test`: unit tests for the cart summary shape, coupon pricing, the tender split, points
+  and tiers, the country resolver, VAT breakdown, currency amounts and codes, gift card codes,
+  and the `Long` and `LocalDateTime` body binders.
+- Parity harness, binary against `bc90224a5839`, case file `40-cart.json` (168 cases, generated
+  by `scripts/parity/gen/cart_cases.py`), profiles `local`, `aitesters`, `local+server` and
+  `docker`: **672/672 identical**. Covered: cart lines (validation, unknown product, stock 409s,
+  quantity 0 deletes, price-change flags, version rows), coupons (admin CRUD and validation,
+  percentage and window rules, duplicate codes, applying, minimum order, future and inactive
+  coupons in the cart, delete), gift cards (issue validation and recipients, list filters and
+  the `ErrorDto` for bad parameters, get with ledger, disable, lookup, applying, disabled cards
+  in the cart), loyalty (empty account, ledger paging, points validation, insufficient balance,
+  capped redemption, removal), VAT (codes and names, admin upsert 201/200, UK alias, tax preview
+  with zero rate and empty cart) and currencies (conversion rules and errors, admin upsert, USD
+  base rule). Gift card codes are random per side; the harness normalises them.
+- Java detail matched: Hibernate writes a cart line (and bumps its version) only when the
+  quantity or price changed.
+- AI Testers course l20 at the clean snapshot, `tests/api/cart` plus the slice 2-4 scope
+  (`products`, `admin/products`, `admin/inventory`, `qr`, `users`, `admin/users`, `email`),
+  same setup as slice 4: **142 passed, 1 failed**. The failure is still `product-id-movements`
+  "records order deduction and cancellation restoration"; its fixture now gets past the cart
+  and stops at `POST /api/v1/orders` (404, slice 6).
 
 ## 11. Notes from the survey
 

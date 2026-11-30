@@ -405,8 +405,8 @@ async fn update_item(
 ) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
     // Locked so parallel quantity updates of one line apply one after another.
-    let line: Option<(i64, Decimal, i32)> = sqlx::query_as(
-        "SELECT c.id, p.price, p.stock_quantity FROM cart_items c \
+    let line: Option<(i64, i32, Decimal, Decimal, i32)> = sqlx::query_as(
+        "SELECT c.id, c.quantity, c.price, p.price, p.stock_quantity FROM cart_items c \
          JOIN products p ON p.id = c.product_id \
          WHERE c.username = $1 AND c.product_id = $2 FOR UPDATE OF c",
     )
@@ -414,7 +414,7 @@ async fn update_item(
     .bind(product_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, price, stock)) = line else {
+    let Some((id, current_quantity, kept_price, price, stock)) = line else {
         return Err(ApiError::custom(StatusCode::NOT_FOUND, ITEM_NOT_FOUND));
     };
     if quantity == 0 {
@@ -425,6 +425,11 @@ async fn update_item(
     } else {
         if quantity > stock {
             return Err(insufficient_stock(product_id));
+        }
+        // Hibernate writes (and bumps the version) only when something changed.
+        if quantity == current_quantity && kept_price == price {
+            tx.commit().await?;
+            return Ok(());
         }
         sqlx::query(
             "UPDATE cart_items SET quantity = $1, price = $2, version = version + 1 WHERE id = $3",
