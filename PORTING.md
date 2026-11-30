@@ -287,7 +287,8 @@ Not ported: the Logbook request/response log lines.
 return the table's physical order, and both only rewrite a row when a value changes
 (Hibernate's dirty checking). Physical order still depends on each server's page usage (free
 space, pruning on reads), so the parity harness compares these lists sorted by id
-(`"unordered"`).
+(`"unordered"`). A cart's items (`cart_items` read without `ORDER BY` on both sides) are
+compared sorted by product id for the same reason, also inside captured traffic bodies.
 
 ## 10. Verification results
 

@@ -221,6 +221,10 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             .extensions()
             .get::<crate::traffic::SentError>()
             .is_some();
+        let body_unread = response
+            .extensions()
+            .get::<crate::traffic::BodyUnread>()
+            .is_some();
         let (parts, body) = response.into_parts();
         let (body, response_body) = if sent_error {
             (body, Some(Vec::new()))
@@ -238,7 +242,9 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             query,
             request_headers,
             request_body: match read {
-                Some(flag) if !flag.load(std::sync::atomic::Ordering::Relaxed) => Vec::new(),
+                Some(flag) if body_unread || !flag.load(std::sync::atomic::Ordering::Relaxed) => {
+                    Vec::new()
+                }
                 _ => request_body,
             },
             status: parts.status.as_u16(),
@@ -355,6 +361,11 @@ async fn authenticated(
     request.extensions_mut().insert::<Principal>(principal);
     request.extensions_mut().insert::<Client>(client);
     let html = error::prefers_html(request.headers());
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let owner = request
         .extensions()
         .get::<Principal>()
@@ -379,6 +390,18 @@ async fn authenticated(
         response.extensions().get::<Pending>(),
         Some(Pending(ApiError::BootError(_)))
     );
+    let body_unread = match response.extensions().get::<Pending>() {
+        // Spring reads the body of an unsupported but valid media type (and of none) before
+        // it refuses; a content type that does not parse is refused unread.
+        Some(Pending(ApiError::Custom(status, _))) => {
+            *status == axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+                && content_type
+                    .as_deref()
+                    .is_some_and(|value| !crate::body::parses_as_media_type(value))
+        }
+        Some(Pending(ApiError::Argument(message))) => crate::params::is_conversion_error(message),
+        _ => false,
+    };
     let mut response = match response.extensions().get::<Pending>() {
         // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
         Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
@@ -393,6 +416,9 @@ async fn authenticated(
     }
     if sent_error {
         response.extensions_mut().insert(crate::traffic::SentError);
+    }
+    if body_unread {
+        response.extensions_mut().insert(crate::traffic::BodyUnread);
     }
     if !unmatched {
         // `TrafficOwner`: a handler ran; the capture after the response needs the user (the

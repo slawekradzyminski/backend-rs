@@ -98,6 +98,12 @@ fn missing() -> ApiError {
     ApiError::Unreadable("error".into(), MISSING.into())
 }
 
+/// Whether a `Content-Type` value parses as a media type (`MediaType.parseMediaType`).
+#[must_use]
+pub(crate) fn parses_as_media_type(value: &str) -> bool {
+    media_type(value).is_some()
+}
+
 /// The media type of a header value as Spring parses it: `type/subtype`, lower-cased; `None`
 /// when it does not parse.
 fn media_type(value: &str) -> Option<(String, String)> {

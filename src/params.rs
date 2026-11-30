@@ -127,6 +127,17 @@ impl Query {
     }
 }
 
+/// Whether an argument error is a conversion failure of a path or query argument
+/// (`whole_number`, `unknown_constant`, the boolean message), which Spring raises while it
+/// resolves arguments, before the body binder runs.
+#[must_use]
+pub(crate) fn is_conversion_error(message: &str) -> bool {
+    (message.starts_with("Invalid ")
+        && (message.ends_with("': must be a whole number")
+            || message.ends_with("': must be true or false")))
+        || (message.starts_with("Unknown ") && message.contains("'. Allowed values: "))
+}
+
 /// `ArgumentMismatchMessages.abbreviate`: at most 100 characters (UTF-16 units) echoed.
 pub(crate) fn abbreviate(value: &str) -> String {
     let units: Vec<u16> = value.encode_utf16().collect();

@@ -116,7 +116,7 @@ NORMALISE = [
     # Base32 secrets (also inside otpauth URIs) and recovery codes.
     (re.compile(rb"token=[A-Za-z0-9_-]{43}"), b"token=<token>"),
     # Gift card codes are random on each side.
-    (re.compile(rb"GC-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}"), b"GC-<code>"),
+    (re.compile(rb"(?<![0-9A-Z])GC-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}"), b"GC-<code>"),
     (re.compile(rb"<div id='created'>[^<]*</div>"), b"<div id='created'><date></div>"),
     # Webhooks: random signing secrets and inbox tokens, signatures, attempt durations, the
     # instants inside signed payloads (escaped JSON) and the propagated trace context.
@@ -362,6 +362,54 @@ def picked_headers(raw_headers, sent_request_id):
     return picked
 
 
+def latin1_repaired(value):
+    if isinstance(value, str):
+        try:
+            return value.encode("latin-1").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return value
+    if isinstance(value, dict):
+        return {key: latin1_repaired(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [latin1_repaired(item) for item in value]
+    return value
+
+
+def cart_items_sorted(value):
+    """A cart's items come in `cart_items`' physical order (no ORDER BY on either side, PORTING.md
+    section 9, list order): compared sorted by product id, also inside traffic bodies."""
+    if isinstance(value, dict):
+        items = value.get("items")
+        if "totalItems" in value and "status" not in value and isinstance(items, list) \
+                and all(isinstance(item, dict) and "productId" in item for item in items):
+            items.sort(key=lambda item: item["productId"])
+        for item in value.values():
+            cart_items_sorted(item)
+    elif isinstance(value, list):
+        for item in value:
+            cart_items_sorted(item)
+    return value
+
+
+def truncated_layout(value):
+    """A traffic entry's truncated body is the start of the stored text, so it carries Java's
+    pretty layout (PORTING.md section 9, JSON text layout): only that it was cut is compared."""
+    if isinstance(value, dict):
+        for side in ("request", "response"):
+            if value.get(side + "BodyTruncated") is True and isinstance(value.get(side + "Body"), str):
+                value[side + "Body"] = "<truncated>"
+            elif side + "BodyTruncated" in value and side + "Body" in value:
+                # Java decodes a body without a charset as ISO-8859-1 (PORTING.md section 9,
+                # captured response bodies): compare the text it meant.
+                value[side + "Body"] = latin1_repaired(value[side + "Body"])
+        for item in value.values():
+            truncated_layout(item)
+    elif isinstance(value, list):
+        for item in value:
+            truncated_layout(item)
+    return value
+
+
 def comparable(body, exact):
     """What consumers observe: a JSON body by parsed value (key order, layout and the text of
     equal numbers do not matter; decimals stay exact), anything else byte for byte. Cases tagged
@@ -369,7 +417,7 @@ def comparable(body, exact):
     if exact or not body:
         return body
     try:
-        return ("json", json.loads(body, parse_float=decimal.Decimal))
+        return ("json", cart_items_sorted(truncated_layout(json.loads(body, parse_float=decimal.Decimal))))
     except ValueError:
         pass
     if body.startswith(b"data:"):
@@ -454,7 +502,14 @@ def db_container(side):
 
 def run_db_case(profile, case):
     name = f"{profile}:{case['name']}"
-    seen = {side: psql(db_container(side), substitute(side, case["db"])) for side in ("java", "rust")}
+    # "wait": rows written in the background (traffic flushes) may still be on their way; the
+    # query is read again until both sides agree or the wait is over.
+    deadline = time.time() + case.get("wait", 0)
+    while True:
+        seen = {side: psql(db_container(side), substitute(side, case["db"])) for side in ("java", "rust")}
+        if seen["java"] == seen["rust"] or time.time() >= deadline:
+            break
+        time.sleep(0.25)
     same = seen["java"] == seen["rust"]
     results.append((name, same))
     if same:
@@ -474,6 +529,14 @@ def run_db_case(profile, case):
 def run_ledger_case(profile, case):
     """The requests each backend sent to its ledger since the last such case."""
     name = f"{profile}:{case['name']}"
+    # Stock commands go out in the background after their commit: wait (up to 10 s) until each
+    # side has none left, so a call does not land on one side of the snapshot only.
+    for side in ("java", "rust"):
+        for _ in range(40):
+            if psql(db_container(side), "SELECT count(*) FROM stock_command_outbox "
+                                        "WHERE status <> 'DONE'").strip() == "0":
+                break
+            time.sleep(0.25)
     seen = {}
     for side in ("java", "rust"):
         with LEDGERS[side].lock:

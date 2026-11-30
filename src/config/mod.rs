@@ -144,7 +144,10 @@ impl LoggingConfig {
     /// Logbook's `DefaultHttpLogWriter` is active only when its logger traces.
     #[must_use]
     pub fn logbook_buffers_bodies(&self) -> bool {
-        matches!(self.logbook_level.to_ascii_uppercase().as_str(), "TRACE" | "ALL")
+        matches!(
+            self.logbook_level.to_ascii_uppercase().as_str(),
+            "TRACE" | "ALL"
+        )
     }
 }
 

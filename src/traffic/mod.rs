@@ -139,6 +139,11 @@ pub(crate) struct Owner(pub String);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SentError;
 
+/// Marks a refusal Spring makes before the body binder reads the body (the content type, a path
+/// or query argument that does not convert): without Logbook buffering, no request body is kept.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BodyUnread;
+
 /// Marks the router's own 404/405 answers (no handler ran).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Unmatched;
@@ -859,11 +864,33 @@ fn body_value(raw: Option<String>, content_type: Option<&str>) -> Value {
         return Value::String(String::new());
     };
     if is_json(content_type)
-        && let Ok(value) = serde_json::from_str::<Value>(&raw)
+        && let Ok(mut value) = serde_json::from_str::<Value>(&raw)
     {
+        as_read_tree(&mut value);
         return value;
     }
     Value::String(raw)
+}
+
+/// `ObjectMapper.readTree` reads a number with a fraction or an exponent as a `DoubleNode`:
+/// `136.00` comes back as `136.0`. Integers keep their digits.
+fn as_read_tree(value: &mut Value) {
+    match value {
+        Value::Number(number) => {
+            let text = number.to_string();
+            if text.contains(['.', 'e', 'E'])
+                && let Some(double) = text
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+            {
+                *number = double;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(as_read_tree),
+        Value::Object(map) => map.values_mut().for_each(as_read_tree),
+        _ => {}
+    }
 }
 
 fn entry_from_row(row: &sqlx::postgres::PgRow) -> Result<LogEntry, sqlx::Error> {
@@ -1220,6 +1247,21 @@ pub(crate) fn sanitizer_for(config: &TrafficConfig) -> Sanitizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_json_bodies_read_back_with_doubles() {
+        let value = body_value(
+            Some(
+                r#"{"total":136.00,"rate":2.000000,"id":7,"big":1E+3,"items":[{"p":42.50}]}"#
+                    .into(),
+            ),
+            Some("application/json"),
+        );
+        assert_eq!(
+            serde_json::to_string(&value).unwrap(),
+            r#"{"total":136.0,"rate":2.0,"id":7,"big":1000.0,"items":[{"p":42.5}]}"#
+        );
+    }
 
     #[test]
     fn sessions_and_media_types_follow_java() {
