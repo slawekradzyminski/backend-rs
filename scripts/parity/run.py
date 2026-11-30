@@ -36,6 +36,9 @@ A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "a
   "unordered" a JSON array compared sorted by "id" (lists in physical row order);
   "unordered_keys" a JSON object compared with sorted keys (validation ties, see section 9);
   "dedupe"   a JSON array compared as a sorted set (outbox entries);
+  "exact"    the body compared byte for byte (by default JSON bodies are compared by parsed
+             value: key order, layout and the text of equal numbers are not observed by any
+             consumer, see PORTING.md section 9);
   "mask_delivery" email-event statuses and failure reasons masked (the random training delay);
   "db"       instead of a request: a query run on both databases, its rows compared;
   "profiles" the runs the case belongs to ("local", "aitesters", "local+server" (profiles local
@@ -44,6 +47,7 @@ A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "a
 nothing differs.
 """
 
+import decimal
 import http.client
 import json
 import os
@@ -283,6 +287,9 @@ def picked_headers(raw_headers, sent_request_id):
         values = lower.get(name.lower())
         if values is not None:
             picked[name] = ", ".join(values)
+    if "Allow" in picked:
+        # No consumer reads the order of Spring's Allow header (PORTING.md section 9).
+        picked["Allow"] = ",".join(sorted(m.strip() for m in picked["Allow"].split(",")))
     request_ids = lower.get("x-request-id")
     if request_ids is None:
         picked["X-Request-Id"] = "<missing>"
@@ -291,6 +298,18 @@ def picked_headers(raw_headers, sent_request_id):
     else:
         picked["X-Request-Id"] = "<generated>"
     return picked
+
+
+def comparable(body, exact):
+    """What consumers observe: a JSON body by parsed value (key order, layout and the text of
+    equal numbers do not matter; decimals stay exact), anything else byte for byte. Cases tagged
+    "exact" keep the byte comparison (a consumer reads the text)."""
+    if exact or not body:
+        return body
+    try:
+        return ("json", json.loads(body, parse_float=decimal.Decimal))
+    except ValueError:
+        return body
 
 
 def normalise(body):
@@ -406,7 +425,7 @@ def run_case(profile, case):
             content = json.dumps(sorted(json.loads(content), key=lambda item: item["id"])).encode()
         seen[side] = {"status": status,
                       "headers": picked_headers(raw_headers, headers.get("X-Request-Id")),
-                      "body": normalise(content)}
+                      "body": comparable(normalise(content), case.get("exact", False))}
     java, rust = seen["java"], seen["rust"]
     same = java == rust
     results.append((name, same))
