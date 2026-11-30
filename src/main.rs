@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use backend_rs::config::Config;
 use backend_rs::jwt::JwtKeys;
-use backend_rs::{AppState, db, flyway, logging, routes, seed, telemetry};
+use backend_rs::{AppState, db, flyway, grpc, logging, routes, seed, telemetry};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -64,6 +64,19 @@ async fn main() -> ExitCode {
     let port = config.server.port;
     let state = AppState::with_keys(config, pool, jwt);
     state.start_background_work().await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let grpc_server = match grpc::start(&state, async move {
+        let mut stopped = stopped;
+        let _ = stopped.wait_for(|stop| *stop).await;
+    })
+    .await
+    {
+        Ok(server) => server,
+        Err(error) => {
+            tracing::error!("Application run failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -74,8 +87,17 @@ async fn main() -> ExitCode {
     tracing::info!("backend-rs started on port {port} (http)");
     let app = routes::router(&state).into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            let _ = stop.send(true);
+        })
         .await;
+    if let Some(server) = grpc_server {
+        if served.is_err() {
+            server.abort();
+        }
+        let _ = server.await;
+    }
     state.pool.close().await;
     if let Some(tracer) = tracer {
         let _ = tracer.shutdown();

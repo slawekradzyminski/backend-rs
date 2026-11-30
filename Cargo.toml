@@ -40,6 +40,11 @@ futures-util = { version = "0.3", default-features = false }
 # GraphQL execution (parser, validation, introspection) with a schema built at start-up.
 async-graphql = { version = "7", default-features = false, features = ["dynamic-schema"] }
 async-graphql-value = "7"
+tonic = "0.14"
+tonic-prost = "0.14"
+prost = "0.14"
+http-body = "1"
+pin-project-lite = "0.2"
 rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
 # MFA: TOTP (HMAC-SHA1) and the secret encryption (AES-256-GCM, PBKDF2 keys).
 hmac = "0.12"

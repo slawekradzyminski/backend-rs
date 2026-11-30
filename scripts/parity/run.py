@@ -83,7 +83,9 @@ CASE_FILES = [f for f in os.environ.get("CASE_FILES", "").split(",") if f]
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
 PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104,
-         "java-ledger": 20105, "rust-ledger": 20106, "ollama": 20107}
+         "java-ledger": 20105, "rust-ledger": 20106, "ollama": 20107, "java-grpc": 20108,
+         "rust-grpc": 20109}
+GRPC_PROBE = os.environ.get("GRPC_PROBE", os.path.join(ROOT, "target", "debug", "examples", "grpc_probe"))
 # The Ollama mock both backends stream from (slice 10).
 OLLAMA_IMAGE = os.environ.get("OLLAMA_IMAGE", "ee7f04672ea8")
 # One deterministic warehouse-service stock ledger per side (warehouse_mock.py).
@@ -246,8 +248,9 @@ def start_java(profile, db_alias):
     env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
     env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['java-ledger']}"
     env["OLLAMA_BASE_URL"] = "http://ollama-mock:11434"
+    env["GRPC_HOST"] = "0.0.0.0"
     args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
-            "-p", f"127.0.0.1:{PORTS['java']}:4001"]
+            "-p", f"127.0.0.1:{PORTS['java']}:4001", "-p", f"127.0.0.1:{PORTS['java-grpc']}:9091"]
     for key, value in env.items():
         args += ["-e", f"{key}={value}"]
     docker(*args, JAVA_IMAGE)
@@ -273,8 +276,9 @@ def start_rust(profile, db_alias, db_host_port):
         env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
         env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['rust-ledger']}"
         env["OLLAMA_BASE_URL"] = "http://ollama-mock:11434"
+        env["GRPC_HOST"] = "0.0.0.0"
         args = ["run", "-d", "--name", f"{PREFIX}-rust", "--network", NETWORK,
-                "-p", f"127.0.0.1:{PORTS['rust']}:4001"]
+                "-p", f"127.0.0.1:{PORTS['rust']}:4001", "-p", f"127.0.0.1:{PORTS['rust-grpc']}:9091"]
         for key, value in env.items():
             args += ["-e", f"{key}={value}"]
         docker(*args, RUST_IMAGE, "-Xmx256m")
@@ -284,6 +288,7 @@ def start_rust(profile, db_alias, db_host_port):
     env["WAREHOUSE_URL"] = f"http://127.0.0.1:{PORTS['rust-ledger']}"
     env["OLLAMA_BASE_URL"] = f"http://127.0.0.1:{PORTS['ollama']}"
     env["SERVER_PORT"] = str(PORTS["rust"])
+    env["GRPC_PORT"] = str(PORTS["rust-grpc"])
     workdir = tempfile.mkdtemp(prefix="backend-rs-parity-")
     RustProcess.log = open(os.path.join(workdir, "rust.log"), "w")
     RustProcess.process = subprocess.Popen([RUST_BINARY, "-Xmx256m"], cwd=workdir, env=env,
@@ -483,7 +488,49 @@ def run_ledger_case(profile, case):
     print(f"  rust: {seen['rust']!r}"[:3000])
 
 
+def run_grpc_case(profile, case):
+    """One gRPC call per side through the probe (examples/grpc_probe.rs): status code,
+    description, response message and whether the trailers carry x-correlation-id."""
+    name = f"{profile}:{case['name']}"
+    if case.get("wait"):
+        time.sleep(case["wait"])
+    seen = {}
+    for side in ("java", "rust"):
+        metadata = {key: substitute(side, value) for key, value in case.get("metadata", {}).items()}
+        if "auth" in case:
+            metadata["authorization"] = "Bearer " + str(VARS[side].get(case["auth"], ""))
+        template = case.get("request", {})
+        request = substitute(side, template if isinstance(template, str) else json.dumps(template))
+        args = [GRPC_PROBE, f"http://127.0.0.1:{PORTS[side + '-grpc']}", case["grpc"], request,
+                json.dumps(metadata)]
+        if "timeout_ms" in case:
+            args.append(str(case["timeout_ms"]))
+        output = subprocess.run(args, capture_output=True, check=False).stdout
+        try:
+            result = json.loads(normalise(output))
+        except ValueError:
+            result = {"probe": output.decode(errors="replace")}
+        for var, field in case.get("save", {}).items():
+            try:
+                VARS[side][var] = json_path(output, field)
+            except (ValueError, KeyError, TypeError, IndexError):
+                VARS[side][var] = ""
+        seen[side] = result
+    same = seen["java"] == seen["rust"]
+    results.append((name, same))
+    if same:
+        print(f"same {name}: {seen['java'].get('code')}")
+        return
+    failures.append(name)
+    print(f"DIFF {name}: {case['grpc']} {case.get('request')}")
+    print(f"  java: {seen['java']!r}"[:2000])
+    print(f"  rust: {seen['rust']!r}"[:2000])
+
+
 def run_case(profile, case):
+    if "grpc" in case:
+        run_grpc_case(profile, case)
+        return
     if "db" in case:
         run_db_case(profile, case)
         return
@@ -712,8 +759,9 @@ def legacy_baseline(profile):
                             "legacy", "-q", "-v", "ON_ERROR_STOP=1"], stdin=handle, check=True,
                            capture_output=True)
     java_env = profile_env(profile, "jdbc:postgresql://java-db:5432/legacy")
+    env["GRPC_HOST"] = "0.0.0.0"
     args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
-            "-p", f"127.0.0.1:{PORTS['java']}:4001"]
+            "-p", f"127.0.0.1:{PORTS['java']}:4001", "-p", f"127.0.0.1:{PORTS['java-grpc']}:9091"]
     for key, value in java_env.items():
         args += ["-e", f"{key}={value}"]
     docker(*args, JAVA_IMAGE)
@@ -728,6 +776,7 @@ def legacy_baseline(profile):
         env = dict(os.environ)
         env.update(profile_env(profile, f"jdbc:postgresql://127.0.0.1:{PORTS['rust-db']}/legacy"))
         env["SERVER_PORT"] = str(PORTS["rust"])
+        env["GRPC_PORT"] = str(PORTS["rust-grpc"])
         workdir = tempfile.mkdtemp(prefix="backend-rs-parity-")
         RustProcess.log = open(os.path.join(workdir, "rust.log"), "w")
         RustProcess.process = subprocess.Popen([RUST_BINARY], cwd=workdir, env=env,
