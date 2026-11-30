@@ -337,7 +337,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-ledger-calls",
@@ -570,7 +571,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-get-other-user",
@@ -579,7 +581,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o2"
+  "auth": "o2",
+  "sort_items": true
  },
  {
   "name": "order-get-admin",
@@ -588,7 +591,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "oadm"
+  "auth": "oadm",
+  "sort_items": true
  },
  {
   "name": "order-get-missing",
@@ -870,7 +874,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o2"
+  "auth": "o2",
+  "sort_items": true
  },
  {
   "name": "order-gift-card-after",
@@ -1123,7 +1128,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-loyalty-earned",
@@ -1156,7 +1162,8 @@
   ],
   "headers": {
    "X-Service-Token": "local-warehouse-token"
-  }
+  },
+  "sort_items": true
  },
  {
   "name": "order-internal-get-payment",
@@ -1167,7 +1174,8 @@
   ],
   "headers": {
    "X-Service-Token": "local-payment-token"
-  }
+  },
+  "sort_items": true
  },
  {
   "name": "order-internal-get-no-token",
@@ -1175,7 +1183,8 @@
   "path": "/internal/v1/orders/{{order1}}",
   "profiles": [
    "local"
-  ]
+  ],
+  "sort_items": true
  },
  {
   "name": "order-internal-get-missing",
@@ -1343,7 +1352,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-fulfil-picked",
@@ -1504,7 +1514,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-loyalty-revoked",
@@ -1605,7 +1616,8 @@
   "profiles": [
    "local"
   ],
-  "auth": "o1"
+  "auth": "o1",
+  "sort_items": true
  },
  {
   "name": "order-add-for-expiry",

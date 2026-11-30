@@ -135,6 +135,10 @@ pub(crate) struct Handled {
 #[derive(Debug, Clone)]
 pub(crate) struct Owner(pub String);
 
+/// Marks a Spring Boot error page (`sendError`): recorded without body or content type.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SentError;
+
 /// Marks the router's own 404/405 answers (no handler ran).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Unmatched;
@@ -233,6 +237,16 @@ impl Traffic {
 
     /// `HttpTrafficRecorder.capture`: the record queued for persistence and the live feed.
     pub(crate) fn capture(&self, exchange: Exchange) {
+        // Spring refuses a wildcard `Content-Type` (`*/*`, `application/*`) while parsing it,
+        // before a handler is chosen, so such a request is never recorded.
+        if header_text(&exchange.request_headers, "content-type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|essence| essence.split('/').any(|part| part.trim() == "*"))
+        }) {
+            return;
+        }
         let timestamp = Utc::now();
         let session = client_session(&exchange.request_headers);
         let path = sanitizer::path(&exchange.raw_path);
@@ -249,10 +263,15 @@ impl Traffic {
             format!("[omitted for media type {media}]")
         };
         // The request body as cached by `ContentCachingRequestWrapper` (at most max-body-length bytes).
-        let cached = &exchange.request_body[..exchange
-            .request_body
-            .len()
-            .min(self.sanitizer.max_body_length)];
+        // Multipart bodies are parsed by Tomcat around the wrapper, which then caches nothing.
+        let multipart = header_text(&exchange.request_headers, "content-type")
+            .is_some_and(|value| value.trim().to_ascii_lowercase().starts_with("multipart/"));
+        let request_bytes: &[u8] = if multipart {
+            &[]
+        } else {
+            &exchange.request_body
+        };
+        let cached = &request_bytes[..request_bytes.len().min(self.sanitizer.max_body_length)];
         let request_body = self
             .sanitizer
             .body(&exchange.raw_path, &String::from_utf8_lossy(cached));

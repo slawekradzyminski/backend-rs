@@ -593,8 +593,12 @@ def run_case(profile, case):
         if case.get("sort_items") and status == 200:
             # A list of orders: items inside each come in the join plan's order (PORTING.md section 9).
             orders = json.loads(content)
+            if isinstance(orders, dict) and isinstance(orders.get("items"), list):
+                orders = {"content": [orders], "single": True}
             for order in orders if isinstance(orders, list) else orders.get("content", []):
                 order.get("items", []).sort(key=lambda item: item.get("id") or item.get("productId"))
+            if isinstance(orders, dict) and orders.get("single"):
+                orders = orders["content"][0]
             content = json.dumps(orders).encode()
         if case.get("unordered_page") and status == 200:
             # A page of orders: ids first, unsorted (physical order on each side).

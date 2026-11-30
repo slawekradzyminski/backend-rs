@@ -316,8 +316,9 @@ async fn sign_in(
         response.refresh_token = Some(tokens::create(&mut tx, &state.config.jwt, user.id).await?);
     }
     tx.commit().await?;
-    let mut answer = json(&headers, &response)?;
-    // The sign-in is recorded as traffic of the verified user, so only that user can read it.
+    // The sign-in is recorded as traffic of the verified user, so only that user can read it,
+    // also when the answer then fails content negotiation (Java verifies first, then writes).
+    let mut answer = json(&headers, &response).unwrap_or_else(IntoResponse::into_response);
     answer
         .extensions_mut()
         .insert(crate::traffic::Owner(user.username.clone()));
@@ -762,7 +763,11 @@ async fn identity_issues(
         return Err(access_denied());
     }
     if !body::accepts_json(&headers) {
-        return Err(body::not_acceptable());
+        // Spring refuses it while choosing the handler (`produces`): no handler ran, so the
+        // traffic recorder does not see it.
+        let mut refused = body::not_acceptable().into_response();
+        refused.extensions_mut().insert(crate::traffic::Unmatched);
+        return Ok(refused);
     }
     let rows = store::identity_columns(&state.pool).await?;
     json(&headers, &identity_report(&rows))

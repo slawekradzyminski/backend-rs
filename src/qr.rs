@@ -150,9 +150,27 @@ async fn create(
         .as_ref()
         .is_some_and(|r| compatible(r, "image", "png") || compatible(r, "application", "json"));
     if !producible {
-        return Err(crate::body::not_acceptable());
+        // The mapping's `produces` refuses it before a handler runs: not traffic-captured.
+        let mut refused = crate::body::not_acceptable().into_response();
+        refused.extensions_mut().insert(crate::traffic::Unmatched);
+        return Ok(refused);
     }
-    let object = crate::body::read_object(&headers, &bytes)?;
+    let object = match crate::body::read_object(&headers, &bytes) {
+        Ok(object) => object,
+        Err(error) => {
+            let unsupported = matches!(
+                &error,
+                crate::error::ApiError::Custom(status, _)
+                    if *status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+            let mut refused = error.into_response();
+            if unsupported {
+                // The mapping's `consumes` refuses it before a handler runs: not captured.
+                refused.extensions_mut().insert(crate::traffic::Unmatched);
+            }
+            return Ok(refused);
+        }
+    };
     let mut text = None;
     for (key, value) in &object.fields {
         if key == "text" {

@@ -176,12 +176,37 @@ fn sql_error(context: &str) -> impl Fn(sqlx::Error) -> String + '_ {
     move |error| format!("{context}: {error}")
 }
 
+/// The first connection of a start. A database that is still starting (`57P03`, as during the
+/// Postgres image's first initialisation) or not listening yet is retried for up to 30 s: the
+/// JVM's slower start never met that window, a native binary does.
+async fn connect_at_start(datasource: &DatasourceConfig) -> Result<PgConnection, sqlx::Error> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match PgConnection::connect_with(&db::connect_options(datasource)).await {
+            Ok(connection) => return Ok(connection),
+            Err(error) if std::time::Instant::now() < deadline && starting_up(&error) => {
+                tracing::info!("Database not ready yet ({error}); retrying");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn starting_up(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => database.code().as_deref() == Some("57P03"),
+        sqlx::Error::Io(io) => io.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    }
+}
+
 /// Runs `flyway migrate` with the backend's settings on the configured database.
 pub async fn migrate(
     datasource: &DatasourceConfig,
     flyway: &FlywayConfig,
 ) -> Result<Outcome, String> {
-    let mut connection = PgConnection::connect_with(&db::connect_options(datasource))
+    let mut connection = connect_at_start(datasource)
         .await
         .map_err(sql_error("Unable to obtain connection from database"))?;
     let schema: String = sqlx::query_scalar("SELECT current_schema()::text")

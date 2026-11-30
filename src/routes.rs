@@ -204,8 +204,14 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             .and_then(|value| value.to_str().ok());
         let with_body = crate::traffic::Traffic::captures_response_body(&path, accept);
         let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let sent_error = response
+            .extensions()
+            .get::<crate::traffic::SentError>()
+            .is_some();
         let (parts, body) = response.into_parts();
-        let (body, response_body) = if with_body {
+        let (body, response_body) = if sent_error {
+            (body, Some(Vec::new()))
+        } else if with_body {
             let bytes = axum::body::to_bytes(body, usize::MAX)
                 .await
                 .unwrap_or_default();
@@ -220,7 +226,13 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             request_headers,
             request_body,
             status: parts.status.as_u16(),
-            response_headers: parts.headers.clone(),
+            response_headers: {
+                let mut headers = parts.headers.clone();
+                if sent_error {
+                    headers.remove(header::CONTENT_TYPE);
+                }
+                headers
+            },
             response_body,
             duration_ms,
             owner: handled.owner,
@@ -310,6 +322,16 @@ async fn authenticated(
         .extensions()
         .get::<crate::metrics::RouteTemplate>()
         .cloned();
+    let assigned = response
+        .extensions()
+        .get::<crate::traffic::Owner>()
+        .cloned();
+    // Spring Boot's error page is written by the error dispatch, after the traffic filter took
+    // its copy (`sendError`): the capture sees the status without a body or content type.
+    let sent_error = matches!(
+        response.extensions().get::<Pending>(),
+        Some(Pending(ApiError::BootError(_)))
+    );
     let mut response = match response.extensions().get::<Pending>() {
         // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
         Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
@@ -318,6 +340,12 @@ async fn authenticated(
     };
     if let Some(template) = template {
         response.extensions_mut().insert(template);
+    }
+    if let Some(assigned) = assigned {
+        response.extensions_mut().insert(assigned);
+    }
+    if sent_error {
+        response.extensions_mut().insert(crate::traffic::SentError);
     }
     if !unmatched {
         // `TrafficOwner`: a handler ran; the capture after the response needs the user (the

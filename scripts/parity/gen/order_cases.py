@@ -4,6 +4,7 @@ fulfilment, notifications and the event feed (slice 6). Only the local profile h
 and a payment secret, so the cases run there. Each side's ledger is warehouse_mock.Ledger."""
 
 import json
+import re
 import os
 
 JSON = {"Content-Type": "application/json"}
@@ -349,6 +350,13 @@ case("erase", "DELETE", "/api/v1/users/orderuser2", auth="oadm")
 db("after-erasure", "SELECT type, username FROM domain_events WHERE username = 'orderuser2' "
    "AND type IN ('order.cancelled', 'stock.restore-requested') ORDER BY sequence")
 db("orders-after-erasure", "SELECT count(*) FROM orders WHERE username = 'orderuser2'")
+
+# A single order's items come in the plan's row order, which follows each database's statistics
+# (PORTING.md section 9): reads of one order compare the items as a set.
+SINGLE_ORDER_READS = re.compile(r"^/(api|internal)/v1/orders/\{\{[a-z0-9_]+\}\}$")
+for entry in cases:
+    if entry.get("method") == "GET" and SINGLE_ORDER_READS.match(entry.get("path", "")):
+        entry["sort_items"] = True
 
 target = os.path.join(os.path.dirname(__file__), "..", "cases", "50-orders.json")
 with open(target, "w") as out:

@@ -171,7 +171,10 @@ fn accepts_csv(headers: &HeaderMap) -> bool {
 
 async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     if !accepts_csv(&headers) {
-        return Err(crate::body::not_acceptable());
+        // Refused by the mapping's `produces` before a handler runs: not traffic-captured.
+        let mut refused = crate::body::not_acceptable().into_response();
+        refused.extensions_mut().insert(crate::traffic::Unmatched);
+        return Ok(refused);
     }
     let mut conn = state.pool.acquire().await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -338,7 +341,21 @@ async fn import(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> ApiResult<Response> {
-    let content = file_part(&headers, &bytes)?;
+    let content = match file_part(&headers, &bytes) {
+        Ok(content) => content,
+        Err(error) => {
+            let unsupported = matches!(
+                &error,
+                ApiError::Custom(status, _) if *status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+            let mut refused = error.into_response();
+            if unsupported {
+                // The mapping's `consumes` refuses it before a handler runs: not captured.
+                refused.extensions_mut().insert(crate::traffic::Unmatched);
+            }
+            return Ok(refused);
+        }
+    };
     let dry_run = Query::of(&uri).boolean("dryRun", false)?;
     let actor = caller(&principal)?.username.clone();
     let report = run_import(&state, &content, dry_run, &actor).await?;
