@@ -50,11 +50,6 @@ impl<'de> Visitor<'de> for RootVisitor {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Root, A::Error> {
         let mut fields = Vec::new();
         while let Some((key, value)) = map.next_entry::<String, Value>()? {
-            // With `arbitrary_precision` a root number arrives as a map with serde_json's
-            // private marker key.
-            if fields.is_empty() && key.starts_with("$serde_json::private::") {
-                return Ok(Root::Other);
-            }
             fields.push((key, value));
         }
         Ok(Root::Object(Object { fields }))
@@ -172,11 +167,21 @@ pub fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, ApiError>
     }
 }
 
+/// The root value: its raw text decides the type first, so that only objects go through the
+/// visitor (with `arbitrary_precision` `serde_json` hands a root number to `visit_map` under a
+/// private marker key; dispatching on the raw text avoids relying on that).
 fn parse_root(body: &[u8]) -> Result<Root, ()> {
-    let mut deserializer = serde_json::Deserializer::from_slice(body);
-    let root = de::Deserialize::deserialize(&mut deserializer).map_err(|_| ())?;
-    deserializer.end().map_err(|_| ())?;
-    Ok(root)
+    let raw: Box<serde_json::value::RawValue> = serde_json::from_slice(body).map_err(|_| ())?;
+    match raw.get().as_bytes().first() {
+        Some(b'{') => {
+            let mut deserializer = serde_json::Deserializer::from_str(raw.get());
+            let root = deserializer.deserialize_map(RootVisitor).map_err(|_| ())?;
+            deserializer.end().map_err(|_| ())?;
+            Ok(root)
+        }
+        Some(b'n') => Ok(Root::Null),
+        _ => Ok(Root::Other),
+    }
 }
 
 /// The body with every `\uXXXX` escape of an unpaired surrogate replaced by `?`; `None` when
@@ -371,6 +376,36 @@ mod tests {
             Some("x")
         );
         assert!(string(&object.fields[0].1, "a").is_err());
+        // Numbers keep their text, at the root and inside objects.
+        for root in [
+            "1",
+            "-0",
+            "1e+400",
+            "123456789012345678901234567890",
+            "1.50",
+            "true",
+        ] {
+            assert_eq!(error(&headers, root), malformed(), "{root}");
+        }
+        assert_eq!(error(&headers, "{\"a\":1e}"), malformed());
+        assert_eq!(error(&headers, "{\"a\":01}"), malformed());
+        let object = read_object(
+            &headers,
+            br#"{"n":1.50,"b":123456789012345678901234567890,"e":1e400,"z":-0,"$serde_json::private::Number":"x"}"#,
+        )
+        .unwrap();
+        let texts: Vec<String> = object.fields.iter().map(|(_, v)| v.to_string()).collect();
+        assert_eq!(
+            texts,
+            [
+                "1.50",
+                "123456789012345678901234567890",
+                "1e+400",
+                "-0",
+                "\"x\""
+            ]
+        );
+        assert_eq!(object.fields[4].0, "$serde_json::private::Number");
         let object = read_object(&headers, br#"{"a":"x\ud800y\ud83d\ude00\\ud800"}"#).unwrap();
         assert_eq!(
             string(&object.fields[0].1, "a").unwrap().as_deref(),
