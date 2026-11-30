@@ -47,6 +47,9 @@ aes-gcm = "0.10"
 rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "encoders", "encoding_rs"] }
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1", default-features = false, features = ["static", "libc"] }
+# The `email` queue on Artemis over AMQP 1.0 (Java uses the core protocol, which no Rust client
+# speaks; the broker's 61616 acceptor also speaks AMQP, as the sibling services use it).
+fe2o3-amqp = "0.18"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

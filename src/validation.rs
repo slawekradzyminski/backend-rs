@@ -162,7 +162,6 @@ impl Field<'_> {
     }
 
     /// `@Size(min, max)` with the default message `size must be between {min} and {max}`.
-    #[allow(dead_code)] // `@Size(min, max)` of the MFA request bodies (slice 3)
     pub(crate) fn size(&mut self, min: usize, max: usize) -> &mut Self {
         let ok = self
             .value

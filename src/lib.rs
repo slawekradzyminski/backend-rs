@@ -11,6 +11,7 @@ pub mod db;
 // The variants beyond those the ported services return yet belong to the later slices.
 #[allow(dead_code)]
 pub(crate) mod domain;
+pub(crate) mod email;
 pub(crate) mod error;
 pub(crate) mod firewall;
 pub mod flyway;
@@ -20,11 +21,8 @@ pub(crate) mod internal;
 pub(crate) mod json;
 pub mod jwt;
 pub mod logging;
-// Wired into the MFA endpoints in the rest of slice 3.
-#[allow(dead_code)]
 pub(crate) mod mfa;
-// Used by MFA setup (slice 3) and `POST /api/v1/qr/create` (slice 4).
-#[allow(dead_code)]
+pub(crate) mod password_reset;
 pub(crate) mod qr;
 // The guards of the endpoints of slices 3 to 10 are ported with the limiter.
 #[allow(dead_code)]
@@ -43,9 +41,11 @@ use std::sync::Arc;
 use sqlx::PgPool;
 
 use crate::config::Config;
+use crate::email::Emails;
 use crate::error::JsonStyle;
 use crate::internal::ServiceTokenGuard;
 use crate::jwt::JwtKeys;
+use crate::mfa::crypto::MfaEncryptor;
 use crate::ratelimit::RateLimiter;
 use crate::routing::RouteTable;
 
@@ -57,6 +57,8 @@ pub struct Inner {
     pub(crate) jwt: JwtKeys,
     pub(crate) rate_limiter: Arc<RateLimiter>,
     pub(crate) service_tokens: ServiceTokenGuard,
+    pub(crate) mfa_encryptor: Arc<MfaEncryptor>,
+    pub(crate) emails: Arc<Emails>,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,9 @@ impl AppState {
 
     #[must_use]
     pub fn with_keys(config: Config, pool: PgPool, jwt: JwtKeys) -> Self {
+        let config_mfa = config.mfa.clone();
+        let config_for_emails = config.clone();
+        let pool_for_emails = pool.clone();
         AppState(Arc::new(Inner {
             rate_limiter: Arc::new(RateLimiter::new(config.rate_limit.clone())),
             service_tokens: ServiceTokenGuard::new(&config.service_tokens),
@@ -92,6 +97,14 @@ impl AppState {
             pool,
             routes: RouteTable::default(),
             jwt,
+            mfa_encryptor: Arc::new(
+                MfaEncryptor::new(
+                    config_mfa.encryption_password.expose(),
+                    config_mfa.encryption_salt.expose(),
+                )
+                .expect("a hexadecimal MFA salt (checked at start-up)"),
+            ),
+            emails: Arc::new(Emails::new(&config_for_emails, pool_for_emails)),
         }))
     }
 
@@ -105,7 +118,16 @@ impl AppState {
             jwt: self.jwt.clone(),
             rate_limiter: Arc::clone(&self.rate_limiter),
             service_tokens: self.service_tokens.clone(),
+            mfa_encryptor: Arc::clone(&self.mfa_encryptor),
+            emails: Arc::clone(&self.emails),
         }))
+    }
+
+    /// The background work of a start: the MFA keys derived, the email retry job running.
+    pub async fn start_background_work(&self) {
+        let encryptor = Arc::clone(&self.mfa_encryptor);
+        let _ = tokio::task::spawn_blocking(move || encryptor.warm_up()).await;
+        self.emails.start_retry_job(&self.config);
     }
 
     /// How Jackson prints bodies in this profile.

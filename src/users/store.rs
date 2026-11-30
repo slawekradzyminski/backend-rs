@@ -88,6 +88,32 @@ pub(crate) async fn find_by_username(
     Ok(query_users(conn, &sql, username).await?.into_iter().next())
 }
 
+/// `UserIdentity.findByEmail`: the only account using this email, case-insensitively.
+pub(crate) async fn find_by_email(
+    conn: &mut PgConnection,
+    email: &str,
+) -> Result<Option<UserRow>, sqlx::Error> {
+    let sql = format!("SELECT {COLUMNS} FROM app_user WHERE lower(email) = lower($1)");
+    let mut matches = query_users(conn, &sql, email).await?;
+    Ok(if matches.len() == 1 {
+        matches.pop()
+    } else {
+        None
+    })
+}
+
+/// `findById`.
+pub(crate) async fn find_by_id(
+    conn: &mut PgConnection,
+    id: i32,
+) -> Result<Option<UserRow>, sqlx::Error> {
+    let sql = format!("SELECT {COLUMNS} FROM app_user WHERE id = $1::int4");
+    Ok(query_users(conn, &sql, &id.to_string())
+        .await?
+        .into_iter()
+        .next())
+}
+
 /// `findByUsernameForUpdate`.
 pub(crate) async fn find_by_username_for_update(
     conn: &mut PgConnection,

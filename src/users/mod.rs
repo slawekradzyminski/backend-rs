@@ -3,7 +3,7 @@
 //! the account itself, the user directory, profile edits, deletion and right-to-be-forgotten,
 //! the system prompts, the caller's email events and the administrators' identity report.
 //!
-//! The MFA endpoints (`/2fa/**`, `/signin/2fa`) and password reset belong to slice 3.
+//! The MFA endpoints are in `crate::mfa`, password reset in `crate::password_reset`.
 
 pub(crate) mod dto;
 pub(crate) mod password;
@@ -14,14 +14,12 @@ use axum::body::Bytes;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
 use serde::Serialize;
 use sqlx::{PgConnection, Row};
 
 use crate::AppState;
 use crate::body;
+use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::ratelimit::Client;
 use crate::routing::{Access, Routes};
@@ -52,8 +50,8 @@ Tool rules:
 - If a product is missing, be transparent and ask for another name/id; never fabricate details.";
 
 const BASE: &str = "/api/v1/users";
-const USER_NOT_FOUND: &str = "The user doesn't exist";
-const INVALID_CREDENTIALS: &str = "Invalid username/password supplied";
+pub(crate) const USER_NOT_FOUND: &str = "The user doesn't exist";
+pub(crate) const INVALID_CREDENTIALS: &str = "Invalid username/password supplied";
 
 fn user_not_found() -> ApiError {
     ApiError::custom(StatusCode::NOT_FOUND, USER_NOT_FOUND)
@@ -126,7 +124,7 @@ pub(crate) fn routes(routes: &mut Routes) {
 
 /// The caller of an endpoint that requires authentication (the URL rules let no anonymous
 /// request through).
-fn caller(principal: &Principal) -> ApiResult<&User> {
+pub(crate) fn caller(principal: &Principal) -> ApiResult<&User> {
     principal.user().ok_or(ApiError::Internal)
 }
 
@@ -137,7 +135,11 @@ fn path_username(uri: &Uri) -> String {
 }
 
 /// A JSON success body after content negotiation.
-fn json<T: Serialize>(state: &AppState, headers: &HeaderMap, body: &T) -> ApiResult<Response> {
+pub(crate) fn json<T: Serialize>(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &T,
+) -> ApiResult<Response> {
     let content_type = body::negotiate_json(headers).ok_or_else(body::not_acceptable)?;
     let mut response = state.json_style().response(StatusCode::OK, body);
     if content_type != crate::error::APPLICATION_JSON
@@ -239,33 +241,25 @@ async fn sign_up(
 }
 
 /// `AuthenticationHandler.authUser` through `DaoAuthenticationProvider`.
-async fn authenticate_password(
+pub(crate) async fn authenticate_password(
     conn: &mut PgConnection,
     username: &str,
     password: &str,
-) -> ApiResult<()> {
+) -> DomainResult<()> {
+    let refused = || DomainError::BadCredentials(INVALID_CREDENTIALS.to_owned());
     if password.len() > 72 {
-        return Err(ApiError::custom(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            INVALID_CREDENTIALS,
-        ));
+        return Err(refused());
     }
     match store::sign_in_name(conn, username).await? {
         None => {
             password::mitigate_timing(password.to_owned()).await;
-            Err(ApiError::custom(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                INVALID_CREDENTIALS,
-            ))
+            Err(refused())
         }
         Some(user) => {
             if password::matches(password.to_owned(), user.password.clone()).await {
                 Ok(())
             } else {
-                Err(ApiError::custom(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    INVALID_CREDENTIALS,
-                ))
+                Err(refused())
             }
         }
     }
@@ -281,37 +275,6 @@ async fn mfa_enabled(conn: &mut PgConnection, username: &str) -> Result<bool, sq
     .fetch_optional(conn)
     .await?;
     Ok(enabled.unwrap_or(false))
-}
-
-/// `MfaService.startSignIn`: replaces the user's challenges with a new one.
-async fn start_mfa_challenge(
-    conn: &mut PgConnection,
-    state: &AppState,
-    user_id: i32,
-) -> Result<(String, chrono::DateTime<chrono::Utc>), sqlx::Error> {
-    sqlx::query("DELETE FROM mfa_challenge WHERE user_id = $1")
-        .bind(user_id)
-        .execute(&mut *conn)
-        .await?;
-    let length = usize::try_from(state.config.mfa.challenge_token_bytes).unwrap_or(32);
-    let mut bytes = vec![0u8; length];
-    rand::rng().fill_bytes(&mut bytes);
-    let raw = URL_SAFE_NO_PAD.encode(&bytes);
-    let now = tokens::now();
-    let ttl = chrono::Duration::from_std(state.config.mfa.challenge_ttl)
-        .unwrap_or(chrono::Duration::minutes(5));
-    let expires_at = now + ttl;
-    sqlx::query(
-        "INSERT INTO mfa_challenge (consumed_at, created_at, expires_at, failed_attempts, \
-         token_hash, user_id, version) VALUES (NULL, $1, $2, 0, $3, $4, 0)",
-    )
-    .bind(now)
-    .bind(expires_at)
-    .bind(tokens::hash(&raw))
-    .bind(user_id)
-    .execute(&mut *conn)
-    .await?;
-    Ok((raw, expires_at))
 }
 
 async fn sign_in(
@@ -334,7 +297,8 @@ async fn sign_in(
         .ok_or(ApiError::BootError(StatusCode::NOT_FOUND))?;
     let mut response = LoginResponse::new(&user);
     if mfa_enabled(&mut tx, &user.username).await? {
-        let (token, expires_at) = start_mfa_challenge(&mut tx, &state, user.id).await?;
+        let (token, expires_at) =
+            crate::mfa::start_sign_in(&mut tx, &state.config.mfa, user.id).await?;
         response.mfa_required = true;
         response.challenge_token = Some(token);
         response.challenge_expires_at = Some(crate::json::format_instant(expires_at));

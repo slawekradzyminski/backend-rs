@@ -234,6 +234,9 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     let mut routes = Routes::new();
     crate::actuator::routes(config, &mut routes);
     crate::users::routes(&mut routes);
+    crate::mfa::routes(&mut routes);
+    crate::password_reset::routes(&mut routes);
+    crate::email::routes(&mut routes);
     internal::routes(&mut routes);
     chain_rules(config, &mut routes);
     routes
@@ -244,9 +247,6 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
 fn chain_rules(config: &crate::config::Config, routes: &mut Routes) {
     use Access::{Admin, Public, PublicMethod};
     for path in [
-        "/api/v1/users/signin/2fa",
-        "/api/v1/users/password/forgot",
-        "/api/v1/users/password/reset",
         "/v3/api-docs",
         "/v3/api-docs.yaml",
         "/v3/api-docs/{*rest}",

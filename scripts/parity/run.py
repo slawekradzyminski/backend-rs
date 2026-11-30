@@ -21,13 +21,20 @@ listed in HEADERS and the body bytes are diffed after the allow-listed normalisa
              used by Rust.
 
 A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "auth"?, "save"?,
-"repeat"?, "sql"?, "db"?, "profiles"?}:
+"repeat"?, "sql"?, "db"?, "profiles"?, "totp"?, "wait"?}:
   "body"     sent as UTF-8 text;
   "auth"     a saved variable holding a JWT, sent as "Authorization: Bearer <value>";
-  "save"     {"var": "jsonField"}: per side, the field of the JSON response saved as {{var}};
+  "save"     {"var": "jsonField"}: per side, the field of the JSON response saved as {{var}}
+             (a dotted path such as "recoveryCodes.0" reaches into lists and objects);
+  "totp"     {"var": {"secret": "secretVar", "step": "next" | "last" | "previous"}}: per side, the
+             TOTP code of the secret saved as {{secretVar}} for the first unused step of the
+             current and the next one ("next", waiting for a new period when needed), the last used step again
+             ("last", a replay) or the step before the current one ("previous");
+  "wait"     seconds to sleep before the case (both sides);
   "repeat"   sends the request repeat-1 extra times first (rate limits), only the last is compared;
   "sql"      statements run on both databases before the request ({{var}} substituted);
   "unordered" a JSON array compared sorted by "id" (lists in physical row order);
+  "unordered_keys" a JSON object compared with sorted keys (validation ties, see section 9);
   "db"       instead of a request: a query run on both databases, its rows compared;
   "profiles" the runs the case belongs to ("local", "aitesters", "local+server" (profiles local
              and server), or a variant such as "local:ratelimit"). Without it a case runs in every run without a variant.
@@ -49,7 +56,8 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 JAVA_IMAGE = os.environ.get("JAVA_IMAGE", "bc90224a5839")
 RUST_IMAGE = os.environ.get("RUST_IMAGE")
 RUST_BINARY = os.environ.get("RUST_BINARY", os.path.join(ROOT, "target", "release", "backend-rs"))
-PROFILES = [p for p in os.environ.get("PROFILES", "local,aitesters,local+server,local:ratelimit").split(",") if p]
+PROFILES = [p for p in os.environ.get(
+    "PROFILES", "local,aitesters,local+server,local:ratelimit,local:mfaratelimit,local:emailretry").split(",") if p]
 KEEP = "--keep" in sys.argv
 SCHEMA = "--schema" in sys.argv
 SEED = "--seed" in sys.argv
@@ -78,6 +86,12 @@ NORMALISE = [
     (re.compile(rb'"[A-Za-z0-9_-]{43}"'), b'"<token43>"'),
     (re.compile(rb'("n" ?: ?)"[A-Za-z0-9_-]{300,}"'), rb'\1"<modulus>"'),
     (re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z"'), b'"<instant>"'),
+    # MFA: QR images of random secrets (qr::tests compares PNG bytes with the Java image's),
+    # Base32 secrets (also inside otpauth URIs) and recovery codes.
+    (re.compile(rb"token=[A-Za-z0-9_-]{43}"), b"token=<token>"),
+    (re.compile(rb"data:image/png;base64,[A-Za-z0-9+/=]+"), b"data:image/png;base64,<png>"),
+    (re.compile(rb"(?<![A-Z2-7])[A-Z2-7]{32}(?![A-Z2-7])"), b"<secret>"),
+    (re.compile(rb"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){4}"), b"<recovery-code>"),
 ]
 
 # Extra environment of the variant runs ("profile:variant").
@@ -91,6 +105,18 @@ VARIANTS = {
         "SECURITY_RATE_LIMIT_POLICIES_REFRESH_IP_CAPACITY": "2",
     },
     "sharedkey": {},
+    "mfaratelimit": {
+        "SECURITY_RATE_LIMIT_ENABLED": "true",
+        "SECURITY_RATE_LIMIT_POLICIES_MFA_USER_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_MFA_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_PASSWORD_FORGOT_IDENTIFIER_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_PASSWORD_RESET_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_EMAIL_USER_CAPACITY": "2",
+    },
+    "emailretry": {
+        "APP_EMAIL_RETRY_INTERVAL": "PT1S",
+        "APP_EMAIL_RETRY_INITIAL_DELAY": "PT1S",
+    },
 }
 SHARED_KEY = {}
 
@@ -263,6 +289,43 @@ def normalise(body):
 
 
 VARS = {"java": {}, "rust": {}}
+TOTP_STEPS = {"java": {}, "rust": {}}
+
+
+def totp_code(secret, step):
+    import base64, hashlib, hmac, struct
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    return "%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def set_totp(side, spec):
+    for var, rule in spec.items():
+        secret = str(VARS[side].get(rule["secret"], ""))
+        current = int(time.time()) // 30
+        last = TOTP_STEPS[side].get(rule["secret"], 0)
+        kind = rule.get("step", "next")
+        if kind == "next":
+            # The current step, else the next one (the window accepts one step of drift); when
+            # both were used, wait for the next period (replay protection).
+            while last >= current + 1:
+                time.sleep(30 - time.time() % 30 + 0.2)
+                current = int(time.time()) // 30
+            step = current if last < current else current + 1
+            TOTP_STEPS[side][rule["secret"]] = step
+        elif kind == "last":
+            step = last
+        else:
+            step = current - 1
+        VARS[side][var] = totp_code(secret, step) if secret else "000000"
+
+
+def json_path(content, path):
+    value = json.loads(content)
+    for part in path.split("."):
+        value = value[int(part)] if isinstance(value, list) else value[part]
+    return value
 
 
 def substitute(side, text):
@@ -295,7 +358,11 @@ def run_case(profile, case):
         return
     name = f"{profile}:{case['name']}"
     seen = {}
+    if case.get("wait"):
+        time.sleep(case["wait"])
     for side in ("java", "rust"):
+        if "totp" in case:
+            set_totp(side, case["totp"])
         for statement in case.get("sql", []):
             psql(db_container(side), substitute(side, statement))
         headers = {key: substitute(side, value) for key, value in case.get("headers", {}).items()}
@@ -307,9 +374,13 @@ def run_case(profile, case):
         status, raw_headers, content = send(side, case["method"], path, headers, body)
         for var, field in case.get("save", {}).items():
             try:
-                VARS[side][var] = json.loads(content)[field]
-            except (ValueError, KeyError, TypeError):
+                VARS[side][var] = json_path(content, field)
+            except (ValueError, KeyError, TypeError, IndexError):
                 VARS[side][var] = ""
+        if case.get("unordered_keys") and content.startswith(b"{"):
+            # Fields failing with the same message: Java's order follows Hibernate Validator's
+            # hash set and changes from request to request (PORTING.md section 9).
+            content = json.dumps(json.loads(content), sort_keys=True).encode()
         if case.get("unordered") and status == 200:
             # Physical row order (no ORDER BY in Java) depends on each server's page usage.
             content = json.dumps(sorted(json.loads(content), key=lambda item: item["id"])).encode()
@@ -538,6 +609,110 @@ def cross_checks():
           f"{status} {revoked}")
 
 
+DELUX_SECRET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+# Encryptors.delux(dev password, dev salt).encrypt(DELUX_SECRET), from Spring Security 7.1.2.
+DELUX_CIPHERTEXT = ("f6d1b2520f751ecd1b114d6aef640126ee106cb81acf6ab6f8a2a80272e6ea6de85e3efb311c702412a8d0"
+                    "91df73594554f1e1675a25619a6204386300e9667b")
+
+
+def mfa_cross_checks():
+    """Slice 3: secrets encrypted by Java (current and retired format), Java challenges and Java
+    recovery codes work in Rust, and a secret encrypted by Rust works in Java."""
+    def check(name, ok, detail=""):
+        results.append((f"cross:{name}", ok))
+        print(f"{'same' if ok else 'DIFF'} cross:{name} {detail}")
+        if not ok:
+            failures.append(f"cross:{name}")
+
+    def post(side, path, body, token=None):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        status, _, content = send(side, "POST", path, headers, json.dumps(body))
+        return status, (json.loads(content) if content else None)
+
+    def code(side, secret):
+        VARS[side]["_secret"] = secret
+        set_totp(side, {"_code": {"secret": "_secret"}})
+        return VARS[side]["_code"]
+
+    account = {"username": "crossmfa", "email": "crossmfa@example.com", "password": "cross-mfa-pass-1",
+               "firstName": "Cross", "lastName": "Factor"}
+    login = {"username": "crossmfa", "password": "cross-mfa-pass-1"}
+    for side in ("java", "rust"):
+        post(side, "/api/v1/users/signup", account)
+    _, java_login = post("java", "/api/v1/users/signin", login)
+    _, setup = post("java", "/api/v1/users/2fa/setup", {}, java_login["token"])
+    TOTP_STEPS["java"].clear()
+    status, confirmed = post("java", "/api/v1/users/2fa/confirm", {"code": code("java", setup["secret"])},
+                             java_login["token"])
+    recovery = confirmed["recoveryCodes"]
+    copy_user = "(SELECT id FROM app_user WHERE username = 'crossmfa')"
+    row = psql(f"{PREFIX}-java-db", "SELECT secret_ciphertext, last_accepted_time_step FROM mfa_credential "
+               f"WHERE user_id = {copy_user}").strip().split("|")
+    psql(f"{PREFIX}-rust-db",
+         "INSERT INTO mfa_credential (confirmed_at, created_at, enabled, last_accepted_time_step, secret_ciphertext, "
+         f"setup_expires_at, version, user_id) SELECT now(), now(), true, {row[1]}, '{row[0]}', now(), 1, id "
+         "FROM app_user WHERE username = 'crossmfa'")
+    codes = psql(f"{PREFIX}-java-db", "SELECT selector, verifier_hash FROM mfa_recovery_code WHERE credential_id = "
+                 f"(SELECT id FROM mfa_credential WHERE user_id = {copy_user}) ORDER BY id")
+    for line in codes.strip().splitlines():
+        selector, verifier = line.split("|")
+        psql(f"{PREFIX}-rust-db",
+             "INSERT INTO mfa_recovery_code (created_at, selector, used_at, verifier_hash, version, credential_id) "
+             f"SELECT now(), '{selector}', NULL, '{verifier}', 0, c.id FROM mfa_credential c WHERE c.user_id = {copy_user}")
+    TOTP_STEPS["rust"]["_secret"] = int(row[1])
+    # A Rust challenge completed with a TOTP code of the secret Java encrypted.
+    _, challenge = post("rust", "/api/v1/users/signin", login)
+    status, done = post("rust", "/api/v1/users/signin/2fa",
+                        {"challengeToken": challenge["challengeToken"], "code": code("rust", setup["secret"])})
+    check("rust decrypts a java v2 secret", status == 200 and bool(done.get("token")), str(status))
+    # A challenge issued by Java, completed in Rust with a Java recovery code.
+    _, java_challenge = post("java", "/api/v1/users/signin", login)
+    hashed = psql(f"{PREFIX}-java-db", "SELECT token_hash, expires_at FROM mfa_challenge WHERE user_id = "
+                  f"{copy_user}").strip().split("|")
+    psql(f"{PREFIX}-rust-db", f"DELETE FROM mfa_challenge WHERE user_id = {copy_user}")
+    psql(f"{PREFIX}-rust-db",
+         "INSERT INTO mfa_challenge (consumed_at, created_at, expires_at, failed_attempts, token_hash, user_id, version) "
+         f"SELECT NULL, now(), '{hashed[1]}', 0, '{hashed[0]}', id, 0 FROM app_user WHERE username = 'crossmfa'")
+    status, done = post("rust", "/api/v1/users/signin/2fa",
+                        {"challengeToken": java_challenge["challengeToken"], "code": recovery[0]})
+    check("rust completes a java challenge with a java recovery code", status == 200, str(status))
+    used = psql(f"{PREFIX}-rust-db", "SELECT count(used_at) FROM mfa_recovery_code").strip()
+    check("the java recovery code is used once", used == "1", used)
+    # The retired Encryptors.delux format.
+    psql(f"{PREFIX}-rust-db", f"UPDATE mfa_credential SET secret_ciphertext = '{DELUX_CIPHERTEXT}', "
+         f"last_accepted_time_step = NULL WHERE user_id = {copy_user}")
+    TOTP_STEPS["rust"].pop("_secret", None)
+    _, challenge = post("rust", "/api/v1/users/signin", login)
+    status, _ = post("rust", "/api/v1/users/signin/2fa",
+                     {"challengeToken": challenge["challengeToken"], "code": code("rust", DELUX_SECRET)})
+    check("rust decrypts a retired-format secret", status == 200, str(status))
+    # A secret Rust encrypted, used by Java.
+    psql(f"{PREFIX}-rust-db", f"DELETE FROM mfa_recovery_code")
+    psql(f"{PREFIX}-rust-db", f"DELETE FROM mfa_challenge")
+    psql(f"{PREFIX}-rust-db", f"DELETE FROM mfa_credential")
+    _, rust_login = post("rust", "/api/v1/users/signin", login)
+    _, rust_setup = post("rust", "/api/v1/users/2fa/setup", {}, rust_login["token"])
+    # The QR image of the Rust setup equals Java's PNG for the same otpauth URI.
+    import base64
+    rust_png = base64.b64decode(rust_setup["qrCodeDataUri"].split(",", 1)[1])
+    status, _, java_png = send("java", "POST", "/api/v1/qr/create",
+                               {"Content-Type": "application/json", "Accept": "image/png",
+                                "Authorization": f"Bearer {java_login['token']}"},
+                               json.dumps({"text": rust_setup["otpAuthUri"]}))
+    check("rust setup QR PNG equals java's bytes", status == 200 and java_png == rust_png,
+          f"{status} {len(java_png)}/{len(rust_png)} bytes")
+    ciphertext = psql(f"{PREFIX}-rust-db", f"SELECT secret_ciphertext FROM mfa_credential WHERE user_id = {copy_user}").strip()
+    psql(f"{PREFIX}-java-db", f"UPDATE mfa_credential SET secret_ciphertext = '{ciphertext}', "
+         f"last_accepted_time_step = NULL WHERE user_id = {copy_user}")
+    TOTP_STEPS["java"].clear()
+    _, challenge = post("java", "/api/v1/users/signin", login)
+    status, _ = post("java", "/api/v1/users/signin/2fa",
+                     {"challengeToken": challenge["challengeToken"], "code": code("java", rust_setup["secret"])})
+    check("java decrypts a rust secret", status == 200, str(status))
+
+
 def main():
     if not RUST_IMAGE and not os.path.exists(RUST_BINARY):
         raise SystemExit(f"build the binary first (cargo build --release) or set RUST_IMAGE: {RUST_BINARY}")
@@ -556,6 +731,8 @@ def main():
             print(f"== profile {profile}: both healthy after {time.time() - started:.0f}s")
             VARS["java"].clear()
             VARS["rust"].clear()
+            TOTP_STEPS["java"].clear()
+            TOTP_STEPS["rust"].clear()
             if SEED:
                 compare_seed(profile)
             for case in cases:
@@ -563,6 +740,7 @@ def main():
                     run_case(profile, case)
             if CROSS and profile == "local:sharedkey":
                 cross_checks()
+                mfa_cross_checks()
             if SCHEMA and index == 0:
                 compare_schemas()
                 swap(profile)

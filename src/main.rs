@@ -63,6 +63,7 @@ async fn main() -> ExitCode {
     }
     let port = config.server.port;
     let state = AppState::with_keys(config, pool, jwt);
+    state.start_background_work().await;
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => {

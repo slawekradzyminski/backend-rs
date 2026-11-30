@@ -517,7 +517,7 @@ impl Config {
         }
 
         let transport_text = p.string("app.email.transport", "jms")?;
-        let email_transport = match transport_text.trim() {
+        let email_transport = match transport_text.trim().to_lowercase().as_str() {
             "jms" => EmailTransport::Jms,
             "local-outbox" => EmailTransport::LocalOutbox,
             other => {
@@ -877,6 +877,11 @@ impl Config {
             }
         }
         // PasswordResetTokenExposureGuard.verify
+        if let Err(error) = crate::mfa::crypto::parse_hex(self.mfa.encryption_salt.expose()) {
+            return Err(ConfigError(format!(
+                "Failed to instantiate [org.springframework.security.crypto.encrypt.TextEncryptor]: {error}"
+            )));
+        }
         if self.password_reset.expose_token_in_response {
             let shared: Vec<&str> = SHARED_PROFILES
                 .into_iter()
