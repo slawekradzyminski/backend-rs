@@ -262,9 +262,46 @@ async fn applied_migrations(
         .collect())
 }
 
+/// A Flyway version (`7`, `7.1`, `2026.11.1`) as comparable numbers; `None` when it is not one.
+fn version_parts(text: &str) -> Option<Vec<u64>> {
+    let mut parts: Vec<u64> = text
+        .split(['.', '_'])
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    // Flyway ignores trailing zeros (`7.0` is `7`).
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    Some(parts)
+}
+
 /// Flyway's `validate` against the history rows; `Err` is the start-up failure message.
 fn validate(applied: &[Applied]) -> Result<(), String> {
     let mut problems = Vec::new();
+    let newest_script = MIGRATIONS.last().map_or(0, |m| m.version);
+    // Rows whose version is not a whole number (`7.1`, from another branch or a newer backend)
+    // have no script here: below the newest script they are unresolved, above it future.
+    for row in applied {
+        let Some(text) = row.version.as_deref() else {
+            continue;
+        };
+        if text.parse::<i32>().is_ok() || row.kind == "BASELINE" {
+            continue;
+        }
+        let Some(parts) = version_parts(text) else {
+            continue;
+        };
+        if !row.success {
+            problems.push(format!(
+                "Detected failed migration to version {text} ({}).\nPlease remove any half-completed changes then run repair to fix the schema history.",
+                row.description
+            ));
+        } else if parts < vec![u64::try_from(newest_script).unwrap_or(0)] {
+            problems.push(format!(
+                "Detected applied migration not resolved locally: {text}.\nIf you removed this migration intentionally, run repair to mark the migration as deleted."
+            ));
+        }
+    }
     let versioned: Vec<(i32, &Applied)> = applied
         .iter()
         .filter_map(|row| {
@@ -272,7 +309,6 @@ fn validate(applied: &[Applied]) -> Result<(), String> {
             Some((version, row))
         })
         .collect();
-    let newest_script = MIGRATIONS.last().map_or(0, |m| m.version);
     let baseline = versioned
         .iter()
         .filter(|(_, row)| row.kind == "BASELINE")

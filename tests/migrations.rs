@@ -288,3 +288,55 @@ async fn a_held_lock_is_retried_then_refused() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn description_type_and_dotted_versions_are_validated() {
+    let Some((config, pool)) = setup().await else {
+        return;
+    };
+    migrate(&config).await.unwrap();
+    let exec = |sql: &'static str| {
+        let pool = pool.clone();
+        async move { sqlx::query(sql).execute(&pool).await.unwrap() }
+    };
+    exec("UPDATE flyway_schema_history SET description = 'renamed' WHERE version = '3'").await;
+    let error = migrate(&config).await.unwrap_err();
+    assert!(
+        error.contains("Migration description mismatch for migration version 3"),
+        "{error}"
+    );
+    exec("UPDATE flyway_schema_history SET description = 'lock password reset tokens' WHERE version = '3'").await;
+    exec("UPDATE flyway_schema_history SET type = 'JDBC' WHERE version = '4'").await;
+    let error = migrate(&config).await.unwrap_err();
+    assert!(
+        error.contains("Migration type mismatch for migration version 4"),
+        "{error}"
+    );
+    exec("UPDATE flyway_schema_history SET type = 'SQL' WHERE version = '4'").await;
+    // A point release below the newest script has no local file; one above it is future.
+    exec(
+        "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
+         VALUES (30, '30.1', 'future point', 'SQL', 'V30_1__future_point.sql', 7, 'postgres', 1, true)",
+    )
+    .await;
+    assert!(migrate(&config).await.is_ok());
+    exec(
+        "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
+         VALUES (31, '7.1', 'hotfix', 'SQL', 'V7_1__hotfix.sql', 7, 'postgres', 1, true)",
+    )
+    .await;
+    let error = migrate(&config).await.unwrap_err();
+    assert!(
+        error.contains("Detected applied migration not resolved locally: 7.1"),
+        "{error}"
+    );
+    exec(
+        "UPDATE flyway_schema_history SET success = false, version = '30.2' WHERE version = '7.1'",
+    )
+    .await;
+    let error = migrate(&config).await.unwrap_err();
+    assert!(
+        error.contains("Detected failed migration to version 30.2"),
+        "{error}"
+    );
+}
