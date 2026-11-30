@@ -25,10 +25,16 @@ pub fn connect_options(config: &DatasourceConfig) -> PgConnectOptions {
     }
 }
 
-/// The pool, opened lazily: `HikariCP`'s defaults (`maximumPoolSize` 10, `minimumIdle` equal to
-/// it, `idleTimeout` 10 min, `maxLifetime` 30 min) with the backend's `connection-timeout` of
-/// 5 s, after which a request answers 503 `Database unavailable`. sqlx has no separate login
-/// timeout: opening a connection counts against the same 5 s.
+/// The pool, opened lazily, with `HikariCP`'s limits (`maximumPoolSize` 10, `idleTimeout`
+/// 10 min, `maxLifetime` 30 min) and the backend's `connection-timeout` of 5 s, after which a
+/// request answers 503 `Database unavailable`. sqlx has no separate login timeout: opening a
+/// connection counts against the same 5 s.
+///
+/// One deliberate difference: Hikari's `minimumIdle` defaults to `maximumPoolSize`, so Java
+/// keeps ten connections open from the start (a fixed pool). Here connections are opened on
+/// demand and kept until idle (`min_connections(0)`): nothing a client sees depends on it, the
+/// idle database load is lower, and a database that is down at start produces no background
+/// reconnect noise.
 #[must_use]
 pub fn pool(config: &DatasourceConfig) -> PgPool {
     PgPoolOptions::new()
