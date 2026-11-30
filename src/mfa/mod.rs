@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
+use rand::Rng as _;
 use serde::Serialize;
 use sqlx::{PgConnection, Row};
 

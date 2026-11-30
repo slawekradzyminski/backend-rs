@@ -84,7 +84,7 @@ pub(crate) struct Order {
     pub inventory_state: String,
     pub fulfilment_state: String,
     pub reservation_expires_at: Option<DateTime<Utc>>,
-    #[allow(
+    #[expect(
         dead_code,
         reason = "internal only: never serialised, looked up in SQL"
     )]

@@ -85,7 +85,10 @@ pub struct DatasourceConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one switch per Flyway setting
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per Flyway setting"
+)]
 pub struct FlywayConfig {
     pub enabled: bool,
     pub baseline_on_migrate: bool,
@@ -244,7 +247,6 @@ pub struct BootstrapProductsConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one switch per traffic setting
 pub struct TrafficConfig {
     pub event_queue_capacity: i32,
     pub persistence_queue_capacity: i32,
@@ -275,7 +277,10 @@ pub struct ReservationConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one switch per webhook setting
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per webhook setting"
+)]
 pub struct WebhookConfig {
     pub enabled: bool,
     pub allow_http: bool,
@@ -351,7 +356,6 @@ pub struct ArtemisConfig {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one switch per password-reset setting
 pub struct PasswordResetConfig {
     pub frontend_base_url: String,
     pub token_ttl: Duration,

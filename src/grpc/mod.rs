@@ -89,9 +89,7 @@ async fn administrator<T>(state: &AppState, request: &Request<T>) -> Result<Stri
 /// `InventoryGrpcService.status` of a domain failure.
 fn status(error: DomainError) -> Status {
     match error {
-        DomainError::IllegalArgument(_) | DomainError::Validation(_) => {
-            Status::invalid_argument(INVALID)
-        }
+        DomainError::IllegalArgument(_) => Status::invalid_argument(INVALID),
         other => match ApiError::from(other) {
             ApiError::Custom(code, message) => match code {
                 StatusCode::BAD_REQUEST => Status::invalid_argument(INVALID),

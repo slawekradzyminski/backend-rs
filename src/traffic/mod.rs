@@ -190,6 +190,10 @@ impl Traffic {
     pub(crate) fn may_capture(&self, path: &str) -> bool {
         if crate::internal::is_internal_path(path)
             || path == "/api/v1/graphql"
+            // springdoc's documents, Swagger UI and GraphiQL are not documented handlers.
+            || path.starts_with("/v3/api-docs")
+            || path.starts_with("/swagger-ui")
+            || path == "/api/v1/graphiql"
             || path.starts_with("/actuator")
             || path.starts_with("/api/v1/ws-traffic")
         {

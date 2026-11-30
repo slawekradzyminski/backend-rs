@@ -24,7 +24,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use rand::Rng;
+use rand::RngExt;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 

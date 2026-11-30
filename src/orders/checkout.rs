@@ -494,7 +494,7 @@ async fn contribute_tenders(
     Ok(())
 }
 
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "the saga's state, as Java passes it"
 )]

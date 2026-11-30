@@ -17,7 +17,10 @@ use super::schema::{
 
 type Resolved<'a> = Result<Option<FieldValue<'a>>, Error>;
 
-#[allow(clippy::unnecessary_wraps)] // Every resolver returns `Resolved`.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Every resolver returns `Resolved`"
+)]
 fn some(value: Value) -> Resolved<'static> {
     Ok(Some(object(value)))
 }

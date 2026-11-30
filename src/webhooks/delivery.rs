@@ -621,7 +621,8 @@ pub(crate) async fn send_now(state: &AppState, delivery: Delivery) -> DomainResu
 
 /// `WebhookSigner.signatureHeader`.
 fn signature_header(secret: &str, epoch_seconds: i64, body: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("any key length");
     mac.update(format!("{epoch_seconds}.{body}").as_bytes());
     let digest = mac.finalize().into_bytes();
     let hex = digest.iter().fold(String::new(), |mut out, b| {

@@ -14,7 +14,7 @@ use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use rsa::traits::PublicKeyParts;
-use rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -54,8 +54,8 @@ pub(crate) struct Claims {
 }
 
 /// Java's `BigInteger.toByteArray` without the sign byte, base64url without padding.
-fn base64_url(value: &BigUint) -> String {
-    URL_SAFE_NO_PAD.encode(value.to_bytes_be())
+fn base64_url(value: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(value)
 }
 
 /// RFC 7638 thumbprint: SHA-256 over `{"e":..,"kty":"RSA","n":..}`, base64url.
@@ -63,8 +63,8 @@ fn base64_url(value: &BigUint) -> String {
 pub(crate) fn thumbprint(key: &RsaPublicKey) -> String {
     let canonical = format!(
         "{{\"e\":\"{}\",\"kty\":\"RSA\",\"n\":\"{}\"}}",
-        base64_url(key.e()),
-        base64_url(key.n())
+        base64_url(&key.e_bytes()),
+        base64_url(&key.n_bytes())
     );
     URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()))
 }
@@ -110,12 +110,12 @@ impl JwtKeys {
             tracing::warn!(
                 "No JWT signing key configured; using an ephemeral RSA key that changes on every restart"
             );
-            RsaPrivateKey::new(&mut rsa::rand_core::OsRng, MINIMUM_KEY_BITS)
+            RsaPrivateKey::new(&mut rand::rng(), MINIMUM_KEY_BITS)
                 .map_err(|error| format!("RSA is unavailable: {error}"))?
         } else {
             parse_private_key(config.signing_key.trim())?
         };
-        if key.n().bits() < MINIMUM_KEY_BITS {
+        if usize::try_from(key.n().bit_width()).unwrap_or(0) < MINIMUM_KEY_BITS {
             return Err("JWT signing key must be an RSA key of at least 2048 bits".into());
         }
         let validity_millis = u64::try_from(config.expire_length.as_millis()).unwrap_or(u64::MAX);
@@ -275,8 +275,8 @@ impl JwtKeys {
         jwk.insert("use".into(), "sig".into());
         jwk.insert("alg".into(), "RS256".into());
         jwk.insert("kid".into(), self.kid.clone().into());
-        jwk.insert("n".into(), base64_url(self.public.n()).into());
-        jwk.insert("e".into(), base64_url(self.public.e()).into());
+        jwk.insert("n".into(), base64_url(&self.public.n_bytes()).into());
+        jwk.insert("e".into(), base64_url(&self.public.e_bytes()).into());
         let mut keys = serde_json::Map::new();
         keys.insert("keys".into(), Value::Array(vec![Value::Object(jwk)]));
         Value::Object(keys)
@@ -294,7 +294,10 @@ fn date_millis(value: &Value) -> Option<i128> {
     if let Some(seconds) = number.as_i64() {
         return Some(i128::from(seconds) * 1000);
     }
-    #[allow(clippy::cast_possible_truncation)] // a date in milliseconds fits easily
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a date in milliseconds fits easily"
+    )]
     number.as_f64().map(|seconds| (seconds * 1000.0) as i128)
 }
 
@@ -304,12 +307,16 @@ fn java_int_value(value: &Value) -> i32 {
         return 0;
     };
     if let Some(integer) = number.as_i64() {
-        // Long.intValue keeps the low 32 bits.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Long.intValue keeps the low 32 bits"
+        )]
         return integer as i32;
     }
-    // Double.intValue rounds towards zero and saturates, like `as`.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Double.intValue rounds towards zero and saturates, like `as`"
+    )]
     number.as_f64().map_or(0, |float| float as i32)
 }
 
@@ -318,7 +325,7 @@ mod tests {
     use super::*;
 
     fn keys() -> JwtKeys {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut rand::rng(), 2048).unwrap();
         JwtKeys::from_key(key, 3_600_000)
     }
 
@@ -368,7 +375,7 @@ mod tests {
 
     fn pkcs8_base64(bits: usize) -> String {
         use rsa::pkcs8::EncodePrivateKey;
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, bits).unwrap();
+        let key = RsaPrivateKey::new(&mut rand::rng(), bits).unwrap();
         STANDARD.encode(key.to_pkcs8_der().unwrap().as_bytes())
     }
 

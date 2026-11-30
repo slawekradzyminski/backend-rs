@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::aes::Aes256;
 use aes_gcm::{AesGcm, Nonce};
-use rand::RngCore;
+use rand::Rng as _;
 
 /// AES-256-GCM with Spring's 16-byte IV.
 type Cipher = AesGcm<Aes256, aes_gcm::aead::consts::U16>;

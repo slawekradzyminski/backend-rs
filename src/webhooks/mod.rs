@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use rand::RngCore;
+use rand::Rng as _;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -222,7 +222,7 @@ fn instant<S: serde::Serializer>(value: &DateTime<Utc>, serializer: S) -> Result
     serializer.serialize_str(&format_instant(*value))
 }
 
-#[allow(
+#[expect(
     clippy::ref_option,
     reason = "serde's serialize_with passes &Option<T>"
 )]

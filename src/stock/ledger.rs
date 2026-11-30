@@ -132,7 +132,10 @@ pub(crate) struct Movement {
     pub created_at: Option<NaiveDateTime>,
 }
 
-#[allow(clippy::ref_option)] // serde's `serialize_with` passes `&Option<T>`.
+#[expect(
+    clippy::ref_option,
+    reason = "serde's `serialize_with` passes `&Option<T>`"
+)]
 fn serialize_local_date_time<S: serde::Serializer>(
     value: &Option<NaiveDateTime>,
     serializer: S,

@@ -77,11 +77,6 @@ impl RateLimiter {
         }
     }
 
-    #[must_use]
-    pub(crate) fn enabled(&self) -> bool {
-        self.config.enabled
-    }
-
     /// `RateLimitService.check` against the named policy.
     pub(crate) fn check(
         &self,

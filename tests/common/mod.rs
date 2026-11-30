@@ -1,9 +1,13 @@
 //! Test harness: one disposable PostgreSQL container per machine (`backend-rs-tests-postgres`,
-//! host port 20543) with one fresh database per test, or the server named by
-//! `BACKEND_TEST_DATABASE_URL` (`postgres://user:password@host:port`). Without Docker the
+//! the production image pinned by digest, on a free loopback port Docker picks in 20540-20599) with one fresh database per
+//! test, or the server named by `TEST_DATABASE_URL` (`postgres://user:password@host:port`), as
+//! in the sibling services. Without Docker the
 //! database tests are skipped with a message, except under `CI`, where they fail.
 
-#![allow(dead_code)] // every test binary uses a different part of the harness
+#![allow(
+    dead_code,
+    reason = "every test binary uses a different part of the harness"
+)]
 
 use std::collections::HashMap;
 use std::process::Command;
@@ -18,21 +22,34 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 const CONTAINER: &str = "backend-rs-tests-postgres";
-const HOST_PORT: u16 = 20543;
-pub const IMAGE: &str = "postgres:16.14-bookworm";
+/// The image of the production Compose files, pinned by digest.
+pub const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+
+/// The loopback port Docker published for the container.
+fn published_port() -> Option<String> {
+    let output = Command::new("docker")
+        .args(["port", CONTAINER, "5432"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            line.rsplit_once(':')
+                .map(|(_, port)| port.trim().to_owned())
+        })
+}
 
 /// `postgres://user:password@host:port` of the test server; `None` without Docker.
 pub fn server_url() -> Option<String> {
     static URL: OnceLock<Option<String>> = OnceLock::new();
     URL.get_or_init(|| {
-        if let Ok(url) = std::env::var("BACKEND_TEST_DATABASE_URL") {
+        if let Ok(url) = std::env::var("TEST_DATABASE_URL") {
             return Some(url.trim_end_matches('/').to_owned());
         }
-        let running = Command::new("docker")
-            .args(["port", CONTAINER, "5432"])
-            .output()
-            .ok()?;
-        if !running.status.success() {
+        if published_port().is_none() {
             let _ = Command::new("docker")
                 .args(["rm", "-f", CONTAINER])
                 .output();
@@ -47,7 +64,7 @@ pub fn server_url() -> Option<String> {
                     "-e",
                     "POSTGRES_PASSWORD=postgres",
                     "-p",
-                    &format!("127.0.0.1:{HOST_PORT}:5432"),
+                    "127.0.0.1:20540-20599:5432",
                     IMAGE,
                     "-c",
                     "max_connections=300",
@@ -75,9 +92,8 @@ pub fn server_url() -> Option<String> {
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        Some(format!(
-            "postgres://postgres:postgres@127.0.0.1:{HOST_PORT}"
-        ))
+        let port = published_port()?;
+        Some(format!("postgres://postgres:postgres@127.0.0.1:{port}"))
     })
     .clone()
 }
@@ -89,10 +105,10 @@ pub async fn fresh_database() -> Option<(String, String)> {
         // CI must run them: a missing Docker there is a failure, not a skip.
         assert!(
             std::env::var_os("CI").is_none(),
-            "CI is set but no test database is available: start Docker or set BACKEND_TEST_DATABASE_URL"
+            "CI is set but no test database is available: start Docker or set TEST_DATABASE_URL"
         );
         eprintln!(
-            "SKIPPED (no database): Docker with {IMAGE} or BACKEND_TEST_DATABASE_URL is needed for this test"
+            "SKIPPED (no database): Docker with {IMAGE} or TEST_DATABASE_URL is needed for this test"
         );
         return None;
     };

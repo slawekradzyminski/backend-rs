@@ -22,7 +22,7 @@ fn totp(secret: &str, step: u64) -> String {
             key.push(((buffer >> bits) & 0xff) as u8);
         }
     }
-    let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(&key).unwrap();
+    let mut mac = <Hmac<sha1::Sha1> as hmac::KeyInit>::new_from_slice(&key).unwrap();
     mac.update(&step.to_be_bytes());
     let hash = mac.finalize().into_bytes();
     let offset = usize::from(hash[19] & 15);

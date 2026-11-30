@@ -2,7 +2,7 @@
 //! shown as five groups of four. The first 8 characters are a plain selector, the other 12 are
 //! stored as a BCrypt(12) verifier.
 
-use rand::Rng;
+use rand::RngExt;
 
 const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 pub(crate) const RAW_LENGTH: usize = 20;

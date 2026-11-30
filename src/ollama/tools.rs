@@ -98,7 +98,7 @@ fn tool_error(name: &str, message: &str) -> Value {
 }
 
 /// `parseInt` of `list_products` (`Number.intValue`: truncating, like Java).
-#[allow(clippy::cast_possible_truncation, reason = "Number.intValue truncates")]
+#[expect(clippy::cast_possible_truncation, reason = "Number.intValue truncates")]
 fn int_argument(value: Option<&Value>, default: i32) -> Result<i32, String> {
     match value {
         None | Some(Value::Null) => Ok(default),
@@ -235,7 +235,7 @@ async fn list_products(state: &AppState, arguments: Option<&Map<String, Value>>)
 }
 
 /// `ProductSnapshotFunctionHandler.handle`: the product by id, otherwise by name.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "Number.longValue truncates"
 )]

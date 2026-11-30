@@ -19,7 +19,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rand::Rng;
+use rand::RngExt;
 use tokio::sync::broadcast;
 
 use crate::AppState;
@@ -205,7 +205,7 @@ fn render(command: &str, headers: &[(&str, String)], body: &str) -> String {
 
 /// A connection's state after CONNECT.
 #[derive(Default)]
-#[allow(
+#[expect(
     clippy::struct_field_names,
     reason = "the traffic session is not the STOMP session"
 )]

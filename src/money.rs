@@ -51,7 +51,7 @@ pub(crate) fn number<S: Serializer>(value: &Decimal, serializer: S) -> Result<S:
 }
 
 /// [`number`] for an optional field (`null` when absent).
-#[allow(
+#[expect(
     clippy::ref_option,
     reason = "serde's serialize_with passes &Option<T>"
 )]

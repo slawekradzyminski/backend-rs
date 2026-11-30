@@ -8,7 +8,7 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use chrono::NaiveDateTime;
-use rand::Rng;
+use rand::RngExt;
 use regex::Regex;
 use rust_decimal::Decimal;
 use serde::Serialize;

@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use hmac::{Hmac, Mac};
-use rand::RngCore;
+use rand::Rng as _;
 use sha1::Sha1;
 
 const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -76,7 +76,8 @@ pub(crate) fn generate_secret(bits: i32) -> String {
 #[must_use]
 pub(crate) fn code_at_step(secret: &str, step: u64) -> String {
     let key = base32_decode(secret);
-    let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&key).expect("HMAC takes any key length");
+    let mut mac =
+        <Hmac<Sha1> as hmac::KeyInit>::new_from_slice(&key).expect("HMAC takes any key length");
     mac.update(&step.to_be_bytes());
     let hash = mac.finalize().into_bytes();
     let offset = usize::from(hash[hash.len() - 1] & 0x0f);

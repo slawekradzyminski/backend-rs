@@ -24,9 +24,9 @@ cargo test --locked
 - Use the toolchain pinned in `rust-toolchain.toml` (rustup). Homebrew's `rust` formula
   shadows rustup and ignores that file; on macOS run cargo with
   `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
-- Integration tests start a disposable `postgres:16` container through `docker` (or use
-  `BACKEND_TEST_DATABASE_URL`). Without Docker they are skipped with a message.
-- Never silence a clippy lint with `#[allow(...)]` without a comment saying why.
+- Integration tests start a disposable `postgres:16.14-bookworm` container (pinned by digest) through `docker` (or use
+  `TEST_DATABASE_URL`). Without Docker they are skipped with a message.
+- Silence a lint with `#[expect(lint, reason = "...")]`; `#[allow]` only for generated code.
 - When the Dockerfile, migrations or runtime config change, also build the image and run the
   Java repo's `scripts/native-smoke.sh` against it (see `PORTING.md` section 10).
 

@@ -82,7 +82,7 @@ pub(crate) fn from_api(error: ApiError) -> Error {
 pub(crate) fn from_domain(error: DomainError) -> Error {
     match error {
         DomainError::ProductNotFound => failure("NOT_FOUND", "NOT_FOUND", "Product not found"),
-        DomainError::IllegalArgument(_) | DomainError::Validation(_) => invalid_input(),
+        DomainError::IllegalArgument(_) => invalid_input(),
         other => from_api(other.into()),
     }
 }
@@ -185,10 +185,34 @@ pub(crate) fn validate_page(page: i64, size: i64) -> Result<(), Error> {
 pub(crate) fn id_argument(ctx: &ResolverContext<'_>, name: &str) -> Result<i64, Error> {
     let value = ctx.args.try_get(name)?;
     match value.as_value() {
-        GqlValue::String(text) => text.trim().parse().map_err(|_| invalid_input()),
+        GqlValue::String(text) => spring_long(text).ok_or_else(invalid_input),
         GqlValue::Number(number) => number.as_i64().ok_or_else(invalid_input),
         _ => Err(invalid_input()),
     }
+}
+
+/// Spring's `String` to `Long` conversion (`NumberUtils.parseNumber` after removing every
+/// whitespace character): hexadecimal with `0x` or `#`, and an empty text is `null`, which no
+/// lookup finds (0 here: no row has that id).
+fn spring_long(text: &str) -> Option<i64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(&text)),
+    };
+    let value = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+        .or_else(|| digits.strip_prefix('#'))
+    {
+        i64::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<i64>().ok()?
+    };
+    Some(if negative { -value } else { value })
 }
 
 /// An `Int` argument; a variable without a value leaves the argument's default
@@ -501,7 +525,7 @@ fn resolver(name: &'static str, ty: TypeRef, resolve: Resolve) -> Field {
 }
 
 /// The schema of one start.
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "the whole schema in one place, as the SDL is"
 )]

@@ -15,7 +15,7 @@ use opentelemetry::trace::{
     Tracer as _,
 };
 use opentelemetry::{Context, KeyValue};
-use rand::Rng;
+use rand::RngExt;
 
 pub(crate) const REQUEST_ID_HEADER: &str = "x-request-id";
 pub(crate) const TRACEPARENT_HEADER: &str = "traceparent";
@@ -77,17 +77,6 @@ impl Ids {
         Ids {
             request_id: valid_request_id(request_id).unwrap_or_else(new_request_id),
             trace_id: Traceparent::parse(traceparent).map_or_else(new_trace_id, |t| t.trace_id),
-            span_id: new_span_id(),
-            sampled: true,
-        }
-    }
-
-    /// Ids carried by a feed event (a bare trace id rather than a `traceparent`).
-    #[must_use]
-    pub(crate) fn from_ids(request_id: Option<&str>, trace_id: Option<&str>) -> Self {
-        Ids {
-            request_id: valid_request_id(request_id).unwrap_or_else(new_request_id),
-            trace_id: valid_trace_id(trace_id).unwrap_or_else(new_trace_id),
             span_id: new_span_id(),
             sampled: true,
         }
@@ -290,64 +279,6 @@ pub(crate) fn for_request(
         .and_then(|t| remote_parent(&t.trace_id, &t.span_id, t.sampled))
         .unwrap_or_default();
     start_span(name, SpanKind::Server, &parent, Vec::new(), request_id)
-}
-
-/// The scope of one scheduled run. `name` is the root span of a recorded run; `None` marks a
-/// run that is not recorded (scheduled ticks are INTERNAL roots the Java sampler drops), whose
-/// unsampled context keeps its backend calls out of the trace as well.
-#[must_use]
-pub(crate) fn for_job(name: Option<&str>) -> Scope {
-    if !tracing_enabled() {
-        return Scope {
-            ids: Ids::generate(),
-            otel: None,
-        };
-    }
-    if let Some(name) = name {
-        start_span(
-            name.to_owned(),
-            SpanKind::Internal,
-            &Context::new(),
-            Vec::new(),
-            None,
-        )
-    } else {
-        let ids = Ids {
-            sampled: false,
-            ..Ids::generate()
-        };
-        let otel = remote_parent(&ids.trace_id, &ids.span_id, false);
-        Scope { ids, otel }
-    }
-}
-
-/// Runs the handling of a feed or broker event. Tracing on: a `CONSUMER` span parented by the
-/// event's trace and span id (a new trace with the attribute `event.trace_id` when the event
-/// has no valid span id). Tracing off: the event's ids.
-pub(crate) async fn consume<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
-    name: String,
-    request_id: Option<&str>,
-    trace_id: Option<&str>,
-    span_id: Option<&str>,
-    attributes: Vec<KeyValue>,
-    work: F,
-) -> Result<T, E> {
-    if !tracing_enabled() {
-        return run_with_ids(Ids::from_ids(request_id, trace_id), work).await;
-    }
-    let valid_trace = valid_trace_id(trace_id);
-    let valid_span = valid_span_id(span_id);
-    let mut attributes = attributes;
-    let parent = match (&valid_trace, &valid_span) {
-        (Some(trace), Some(span)) => remote_parent(trace, span, true).unwrap_or_default(),
-        (Some(trace), None) => {
-            attributes.push(KeyValue::new("event.trace_id", trace.clone()));
-            Context::new()
-        }
-        _ => Context::new(),
-    };
-    let scope = start_span(name, SpanKind::Consumer, &parent, attributes, request_id);
-    in_scope(scope, work).await
 }
 
 /// Runs the delivery of a stored hand-off. Tracing on: a `PRODUCER` span parented by the

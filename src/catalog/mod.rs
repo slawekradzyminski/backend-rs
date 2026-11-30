@@ -93,7 +93,10 @@ pub(crate) fn local_date_time<S: serde::Serializer>(
 }
 
 /// An optional `LocalDateTime`.
-#[allow(clippy::ref_option)] // serde's `serialize_with` passes `&Option<T>`.
+#[expect(
+    clippy::ref_option,
+    reason = "serde's `serialize_with` passes `&Option<T>`"
+)]
 pub(crate) fn optional_local_date_time<S: serde::Serializer>(
     value: &Option<NaiveDateTime>,
     serializer: S,

@@ -6,13 +6,9 @@ pub(crate) mod body;
 pub(crate) mod cart;
 pub(crate) mod catalog;
 pub mod config;
-// The job, consumer and outbound-call helpers serve the background work of slices 3 to 10.
-#[allow(dead_code)]
 pub(crate) mod correlation;
 pub mod db;
 pub(crate) mod decimal;
-// The variants beyond those the ported services return yet belong to the later slices.
-#[allow(dead_code)]
 pub(crate) mod domain;
 pub(crate) mod email;
 pub(crate) mod error;
@@ -22,8 +18,6 @@ pub mod flyway;
 pub(crate) mod graphql;
 pub mod grpc;
 pub(crate) mod internal;
-// Formatters for the dates and ids of later slices are ported with the rest.
-#[allow(dead_code)]
 pub(crate) mod json;
 pub mod jwt;
 pub mod logging;
@@ -37,8 +31,6 @@ pub(crate) mod orders;
 pub(crate) mod params;
 pub(crate) mod password_reset;
 pub(crate) mod qr;
-// The guards of the endpoints of slices 3 to 10 are ported with the limiter.
-#[allow(dead_code)]
 pub(crate) mod ratelimit;
 pub(crate) mod relay;
 pub mod routes;

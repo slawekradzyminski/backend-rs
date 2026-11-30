@@ -163,7 +163,7 @@ pub(crate) fn java_double(value: f64) -> String {
     }
 }
 
-#[allow(clippy::cast_precision_loss, reason = "counters stay far below 2^52")]
+#[expect(clippy::cast_precision_loss, reason = "counters stay far below 2^52")]
 fn float(value: u64) -> f64 {
     value as f64
 }
@@ -270,7 +270,7 @@ impl Metrics {
             "counter",
             &plain(float(relay.failures.load(Ordering::Relaxed))),
         );
-        #[allow(clippy::cast_precision_loss, reason = "a count of rows")]
+        #[expect(clippy::cast_precision_loss, reason = "a count of rows")]
         let pending = relay.pending.load(Ordering::Relaxed) as f64;
         family(
             "events_relay_pending",
@@ -352,7 +352,7 @@ impl Metrics {
             &levels,
         );
         let size = f64::from(state.pool.size());
-        #[allow(clippy::cast_precision_loss, reason = "a pool of ten")]
+        #[expect(clippy::cast_precision_loss, reason = "a pool of ten")]
         let idle = state.pool.num_idle() as f64;
         let max = f64::from(state.pool.options().get_max_connections());
         let min = f64::from(state.pool.options().get_min_connections());
@@ -414,7 +414,7 @@ impl Metrics {
         );
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let (process_cpu, system_cpu, process_ns) = self.cpu_usage(cpus);
-        #[allow(clippy::cast_precision_loss, reason = "nanoseconds of CPU time")]
+        #[expect(clippy::cast_precision_loss, reason = "nanoseconds of CPU time")]
         let process_ns = process_ns as f64;
         family(
             "process_cpu_time_ns_total",
@@ -459,7 +459,7 @@ impl Metrics {
             "gauge",
             &plain(self.started_at.elapsed().as_secs_f64()),
         );
-        #[allow(clippy::cast_precision_loss, reason = "a processor count")]
+        #[expect(clippy::cast_precision_loss, reason = "a processor count")]
         let cpu_count = cpus as f64;
         family(
             "system_cpu_count",
@@ -561,7 +561,7 @@ impl Metrics {
         let (process, system) = match last.at {
             Some(at) => {
                 let wall = now.duration_since(at).as_secs_f64() * 1e9;
-                #[allow(clippy::cast_precision_loss, reason = "nanoseconds and ticks")]
+                #[expect(clippy::cast_precision_loss, reason = "nanoseconds and ticks")]
                 let process = if wall > 0.0 {
                     (process_ns.saturating_sub(last.process_ns) as f64 / wall / cpus as f64)
                         .clamp(0.0, 1.0)
@@ -569,7 +569,7 @@ impl Metrics {
                     0.0
                 };
                 let total_delta = total.saturating_sub(last.system_total);
-                #[allow(clippy::cast_precision_loss, reason = "ticks")]
+                #[expect(clippy::cast_precision_loss, reason = "ticks")]
                 let system = if total_delta > 0 {
                     busy.saturating_sub(last.system_busy) as f64 / total_delta as f64
                 } else {
@@ -641,7 +641,7 @@ fn open_files() -> Option<(f64, f64)> {
         .nth(3)?
         .parse()
         .ok()?;
-    #[allow(clippy::cast_precision_loss, reason = "a descriptor count")]
+    #[expect(clippy::cast_precision_loss, reason = "a descriptor count")]
     Some((open as f64, soft))
 }
 

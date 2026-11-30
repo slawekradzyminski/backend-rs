@@ -266,7 +266,6 @@ impl From<DomainError> for ApiError {
             DomainError::RateLimited(message) => {
                 ApiError::Custom(StatusCode::TOO_MANY_REQUESTS, message)
             }
-            DomainError::Validation(errors) => ApiError::Validation(errors),
             DomainError::ProductNotFound => {
                 ApiError::custom(StatusCode::NOT_FOUND, "Product not found")
             }

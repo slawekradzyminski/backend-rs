@@ -25,7 +25,7 @@ const DEFAULT_CURRENCY: &str = "USD";
 
 /// `CustomerNotificationRequestedEvent`. Properties keep the order they were given in.
 #[derive(Debug, Clone)]
-#[allow(
+#[expect(
     clippy::struct_field_names,
     reason = "the Java record's component names"
 )]

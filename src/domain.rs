@@ -54,9 +54,6 @@ pub(crate) enum DomainError {
     /// `IllegalArgumentException`: `{"error": ...}` in REST.
     #[error("{0}")]
     IllegalArgument(String),
-    /// Constraint violations, field and message, already in output order.
-    #[error("validation failed")]
-    Validation(Vec<(String, String)>),
     /// A unique or foreign-key constraint refused a write (`DataIntegrityViolationException`).
     #[error("Operation conflicts with existing data")]
     DataIntegrity,
@@ -128,11 +125,6 @@ mod tests {
                 DomainError::RateLimited("x".into()),
                 429,
                 r#"{"message":"x"}"#,
-            ),
-            (
-                DomainError::Validation(vec![("code".into(), "must not be blank".into())]),
-                400,
-                r#"{"code":"must not be blank"}"#,
             ),
             (
                 DomainError::DataIntegrity,

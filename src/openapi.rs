@@ -29,7 +29,7 @@ const OUTBOX_KEY_HEADER: &str = "X-Local-Outbox-Key";
 const ASSETS_MODIFIED: &str = "Fri, 27 Nov 2026 12:17:53 GMT";
 
 /// What the customizers depend on.
-#[allow(clippy::struct_excessive_bools, reason = "four independent switches")]
+#[expect(clippy::struct_excessive_bools, reason = "four independent switches")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Variant {
     pub rate_limit: bool,

@@ -10,7 +10,7 @@ publish = false
 axum = { version = "0.8", features = ["macros", "ws"] }
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["catch-panic"] }
+tower-http = { version = "0.7", features = ["catch-panic"] }
 http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
 # arbitrary_precision keeps decimals exact on the way in and out ("10.00" stays 10.00);
@@ -19,18 +19,18 @@ serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-md-5 = "0.10"
+md-5 = "0.11"
 crc32fast = "1"
 log = "0.4"
-rand = "0.9"
+rand = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-opentelemetry = "0.31"
-opentelemetry_sdk = { version = "0.31", features = ["trace"] }
-opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
-rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }
-sha2 = "0.10.9"
-base64 = "0.22.1"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+sha2 = "0.11"
+base64 = "0.23"
 bcrypt = "0.19.3"
 regex = "1"
 unicode-general-category = "1.1.0"
@@ -47,10 +47,10 @@ http-body = "1"
 pin-project-lite = "0.2"
 rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
 # MFA: TOTP (HMAC-SHA1) and the secret encryption (AES-256-GCM, PBKDF2 keys).
-hmac = "0.12"
-sha1 = "0.10"
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-aes-gcm = "0.10"
+hmac = "0.13"
+sha1 = "0.11"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+aes-gcm = "0.11"
 # ZXing's QR encoder (the same module matrix as the Java image) and zlib's deflate (the same PNG
 # bytes as java.util.zip; built from the bundled source so every platform compresses alike).
 rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "encoders", "encoding_rs"] }
@@ -60,7 +60,7 @@ libz-sys = { version = "1", default-features = false, features = ["static", "lib
 # speaks; the broker's 61616 acceptor also speaks AMQP, as the sibling services use it).
 fe2o3-amqp = "0.18"
 # warehouse-service's stock ledger (plain HTTP/1.1, like the JDK client of StockLedgerClient).
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

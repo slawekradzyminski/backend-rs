@@ -79,7 +79,8 @@ fn verify(secret: &str, header: Option<&str>, raw_body: &str, now: i64) -> bool 
     if signatures.is_empty() {
         return false;
     }
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).expect("any key length");
     mac.update(format!("{timestamp}.{raw_body}").as_bytes());
     let expected = mac.finalize().into_bytes();
     let mut matched = false;
@@ -533,7 +534,7 @@ async fn card_refunded(conn: &mut PgConnection, order_id: i64) -> DomainResult<D
 }
 
 /// `CardRefunds.request`: the request row and its `card-refund.requested` event.
-#[allow(
+#[expect(
     clippy::too_many_arguments,
     reason = "the fields of the refund request"
 )]
@@ -823,7 +824,7 @@ mod tests {
     use super::*;
 
     fn sign(secret: &str, t: i64, body: &str) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).unwrap();
         mac.update(format!("{t}.{body}").as_bytes());
         let hex: String = mac
             .finalize()
