@@ -209,6 +209,23 @@ pub fn cleanup_logs(directory: &Path) {
 /// Cleans the log directory and installs the console and file loggers. `RUST_LOG` overrides the
 /// levels (default: `logging.level.root` for everything, `logging.level.com.awesome.testing`
 /// for this crate).
+/// Logs panics through `tracing` (one ERROR line with the location, like Java's stack trace of an
+/// unhandled exception) instead of only on stderr.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".to_owned());
+        let location = info
+            .location()
+            .map_or_else(String::new, |at| format!("{}:{}", at.file(), at.line()));
+        tracing::error!("Unhandled panic at {location}: {message}");
+    }));
+}
+
 pub fn init(config: &LoggingConfig) {
     let file_path = Path::new(&config.file_name);
     if let Some(directory) = file_path.parent()

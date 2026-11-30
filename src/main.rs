@@ -22,6 +22,7 @@ async fn main() -> ExitCode {
         }
     };
     logging::init(&config.logging);
+    logging::install_panic_hook();
     let tracer = telemetry::init(&config.tracing);
     tracing::info!(
         "The following {} profile{} active: {}",

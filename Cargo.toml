@@ -10,6 +10,7 @@ publish = false
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
 http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
 # arbitrary_precision keeps decimals exact on the way in and out ("10.00" stays 10.00);

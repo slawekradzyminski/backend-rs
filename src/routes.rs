@@ -282,6 +282,7 @@ pub fn router(state: &AppState) -> Router {
     let inner = routes
         .fallback(fallback)
         .method_not_allowed_fallback(fallback)
+        .layer(catch_panics())
         .with_state(state.clone());
     // The pipeline wraps the whole router rather than each route: a route's method router adds
     // its own `Allow` header to whatever its fallback answers, including firewall rejections.
@@ -290,9 +291,50 @@ pub fn router(state: &AppState) -> Router {
         .layer(middleware::from_fn_with_state(state, pipeline))
 }
 
+/// A panicking handler ends like an unhandled `RuntimeException` in Java: `JwtTokenFilter`'s
+/// catch-all 500 text block, inside the pipeline (so the security headers, `X-Request-Id` and
+/// `Connection: close` are added). The panic itself is logged by the hook of
+/// [`crate::logging::install_panic_hook`].
+#[must_use]
+pub fn catch_panics()
+-> tower_http::catch_panic::CatchPanicLayer<fn(Box<dyn std::any::Any + Send + 'static>) -> Response>
+{
+    fn respond(_panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
+        error::filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR)
+    }
+    tower_http::catch_panic::CatchPanicLayer::custom(
+        respond as fn(Box<dyn std::any::Any + Send + 'static>) -> Response,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn panic_now() -> &'static str {
+        panic!("handler failed")
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_the_filter_500() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let app: Router = Router::new()
+            .route("/boom", axum::routing::get(|| async { panic_now() }))
+            .layer(catch_panics());
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/boom")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], error::FILTER_JSON);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, error::filter_body(INTERNAL_ERROR).as_bytes());
+    }
 
     #[test]
     fn the_route_table_unions_methods_in_registration_order() {
