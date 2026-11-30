@@ -446,10 +446,15 @@ fn ranged(props: &Properties, name: &str, default: i32, min: i32, max: i32) -> R
     let value = props.int(name, default)?;
     if value < min || value > max {
         return Err(ConfigError(format!(
-            "Binding to target app.traffic failed: property '{name}' with value '{value}' must be between {min} and {max}"
+            "{name}={value}: must be between {min} and {max}"
         )));
     }
     Ok(value)
+}
+
+/// The environment variable part of a rate-limit policy name (`signup-ip` → `SIGNUP_IP`).
+fn policy_env(name: &str) -> String {
+    name.replace('-', "_").to_ascii_uppercase()
 }
 
 impl Config {
@@ -459,14 +464,14 @@ impl Config {
     }
 
     /// Reads the configuration from a snapshot of environment variables. Unknown variables are
-    /// ignored, as Spring ignores them.
+    /// ignored.
     pub fn from_vars(vars: HashMap<String, String>) -> std::result::Result<Self, ConfigError> {
         let props = Properties::new(vars);
         Self::from_properties(&props)
     }
 
     fn from_properties(p: &Properties) -> Result<Self> {
-        let url = p.optional("spring.datasource.url")?.ok_or_else(|| {
+        let url = p.optional("SPRING_DATASOURCE_URL")?.ok_or_else(|| {
             ConfigError(
                 "Failed to configure a DataSource: 'url' attribute is not specified and no embedded datasource could be configured."
                     .into(),
@@ -479,18 +484,18 @@ impl Config {
             database: jdbc.database,
             current_schema: jdbc.current_schema,
             url,
-            username: p.string("spring.datasource.username", "")?,
-            password: p.string("spring.datasource.password", "")?.into(),
+            username: p.string("SPRING_DATASOURCE_USERNAME", "")?,
+            password: p.string("SPRING_DATASOURCE_PASSWORD", "")?.into(),
             connection_timeout: p
-                .duration("spring.datasource.hikari.connection-timeout", "30000")?,
+                .duration("SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT", "30000")?,
             login_timeout: p.duration_in(
-                "spring.datasource.hikari.data-source-properties.loginTimeout",
+                "SPRING_DATASOURCE_HIKARI_DATA_SOURCE_PROPERTIES_LOGINTIMEOUT",
                 "0",
                 Unit::Seconds,
             )?,
-            maximum_pool_size: p.int("spring.datasource.hikari.maximum-pool-size", 10)?,
+            maximum_pool_size: p.int("SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", 10)?,
         };
-        let email_destination = p.optional("activemq.destination")?.ok_or_else(|| {
+        let email_destination = p.optional("ACTIVEMQ_DESTINATION")?.ok_or_else(|| {
             ConfigError(
                 "Could not resolve placeholder 'activemq.destination' in value \"${activemq.destination}\"".into(),
             )
@@ -503,18 +508,18 @@ impl Config {
                 name,
                 RateLimitPolicy {
                     capacity: p.int(
-                        &format!("security.rate-limit.policies.{name}.capacity"),
+                        &format!("SECURITY_RATE_LIMIT_{}_CAPACITY", policy_env(name)),
                         capacity,
                     )?,
                     window: p.duration(
-                        &format!("security.rate-limit.policies.{name}.window"),
+                        &format!("SECURITY_RATE_LIMIT_{}_WINDOW", policy_env(name)),
                         window,
                     )?,
                 },
             );
         }
 
-        let transport_text = p.string("app.email.transport", "jms")?;
+        let transport_text = p.string("APP_EMAIL_TRANSPORT", "jms")?;
         let email_transport = match transport_text.trim().to_lowercase().as_str() {
             "jms" => EmailTransport::Jms,
             "local-outbox" => EmailTransport::LocalOutbox,
@@ -524,7 +529,7 @@ impl Config {
                 )));
             }
         };
-        let delivery_text = p.string("notifications.delivery", "email")?;
+        let delivery_text = p.string("NOTIFICATIONS_DELIVERY", "email")?;
         let notification_delivery = match delivery_text.trim().to_ascii_lowercase().as_str() {
             "email" => NotificationDelivery::Email,
             "feed" => NotificationDelivery::Feed,
@@ -534,7 +539,7 @@ impl Config {
                 )));
             }
         };
-        let events_text = p.string("events.transport", "feed")?;
+        let events_text = p.string("EVENTS_TRANSPORT", "feed")?;
         let events_transport = match events_text.trim().to_ascii_lowercase().as_str() {
             "feed" => EventTransport::Feed,
             "broker" => EventTransport::Broker,
@@ -545,7 +550,7 @@ impl Config {
             }
         };
         let allowed_ports = p
-            .list("webhooks.allowed-ports", "")?
+            .list("WEBHOOKS_ALLOWED_PORTS", "")?
             .iter()
             .map(|item| {
                 item.parse::<u16>().map_err(|_| {
@@ -556,88 +561,85 @@ impl Config {
             })
             .collect::<Result<Vec<_>>>()?;
         let excluded_default = DEFAULT_EXCLUDED_TRAFFIC_PATHS.join(",");
-        let tracing_enabled = p.boolean("app.tracing.enabled", false)?;
-        let otlp_endpoint = p.string(
-            "management.opentelemetry.tracing.export.otlp.endpoint",
-            "http://jaeger:4318/v1/traces",
-        )?;
-        let probability = p.float("management.tracing.sampling.probability", 0.1)?;
+        let tracing_enabled = p.boolean("TRACING_ENABLED", false)?;
+        let otlp_endpoint = p.string("TRACING_OTLP_ENDPOINT", "http://jaeger:4318/v1/traces")?;
+        let probability = p.float("TRACING_SAMPLING_PROBABILITY", 0.1)?;
 
         Ok(Config {
             profiles: p.profiles().to_vec(),
             server: ServerConfig {
-                port: port(p, "server.port", 8080)?,
+                port: port(p, "SERVER_PORT", 8080)?,
                 max_http_request_header_size: p
-                    .size("server.max-http-request-header-size", "8KB")?,
+                    .size("SERVER_MAX_HTTP_REQUEST_HEADER_SIZE", "8KB")?,
                 forward_headers_strategy: p
-                    .string("server.forward-headers-strategy", "none")?
+                    .string("SERVER_FORWARD_HEADERS_STRATEGY", "none")?
                     .trim()
                     .to_ascii_lowercase(),
-                error_include_message: p.string("server.error.include-message", "never")?,
+                error_include_message: p.string("SERVER_ERROR_INCLUDE_MESSAGE", "never")?,
                 error_include_binding_errors: p
-                    .string("server.error.include-binding-errors", "never")?,
-                error_include_stacktrace: p.string("server.error.include-stacktrace", "never")?,
+                    .string("SERVER_ERROR_INCLUDE_BINDING_ERRORS", "never")?,
+                error_include_stacktrace: p.string("SERVER_ERROR_INCLUDE_STACKTRACE", "never")?,
             },
             datasource,
             flyway: FlywayConfig {
-                enabled: p.boolean("spring.flyway.enabled", true)?,
-                baseline_on_migrate: p.boolean("spring.flyway.baseline-on-migrate", false)?,
-                baseline_version: p.string("spring.flyway.baseline-version", "1")?,
+                enabled: p.boolean("SPRING_FLYWAY_ENABLED", true)?,
+                baseline_on_migrate: p.boolean("SPRING_FLYWAY_BASELINE_ON_MIGRATE", false)?,
+                baseline_version: p.string("SPRING_FLYWAY_BASELINE_VERSION", "1")?,
                 baseline_description: p.string(
-                    "spring.flyway.baseline-description",
+                    "SPRING_FLYWAY_BASELINE_DESCRIPTION",
                     "<< Flyway Baseline >>",
                 )?,
-                validate_on_migrate: p.boolean("spring.flyway.validate-on-migrate", true)?,
+                validate_on_migrate: p.boolean("SPRING_FLYWAY_VALIDATE_ON_MIGRATE", true)?,
                 validate_migration_naming: p
-                    .boolean("spring.flyway.validate-migration-naming", false)?,
-                out_of_order: p.boolean("spring.flyway.out-of-order", false)?,
+                    .boolean("SPRING_FLYWAY_VALIDATE_MIGRATION_NAMING", false)?,
+                out_of_order: p.boolean("SPRING_FLYWAY_OUT_OF_ORDER", false)?,
             },
             grpc: GrpcConfig {
-                enabled: p.boolean("spring.grpc.server.enabled", true)?,
-                address: p.string("spring.grpc.server.address", "127.0.0.1")?,
-                port: port(p, "spring.grpc.server.port", 9091)?,
+                enabled: p.boolean("SPRING_GRPC_SERVER_ENABLED", true)?,
+                address: p.string("GRPC_HOST", "127.0.0.1")?,
+                port: port(p, "GRPC_PORT", 9091)?,
                 max_inbound_message_size: p
-                    .size("spring.grpc.server.inbound.message.max-size", "4MB")?,
-                reflection_enabled: p.boolean("spring.grpc.server.reflection.enabled", false)?,
+                    .size("SPRING_GRPC_SERVER_INBOUND_MESSAGE_MAX_SIZE", "4MB")?,
+                reflection_enabled: p.boolean("SPRING_GRPC_SERVER_REFLECTION_ENABLED", false)?,
             },
             graphql: GraphqlConfig {
-                path: p.string("spring.graphql.http.path", "/graphql")?,
-                graphiql_enabled: p.boolean("spring.graphql.graphiql.enabled", false)?,
-                graphiql_path: p.string("spring.graphql.graphiql.path", "/graphiql")?,
+                path: p.string("SPRING_GRAPHQL_HTTP_PATH", "/graphql")?,
+                graphiql_enabled: p.boolean("SPRING_GRAPHQL_GRAPHIQL_ENABLED", false)?,
+                graphiql_path: p.string("SPRING_GRAPHQL_GRAPHIQL_PATH", "/graphiql")?,
             },
-            multipart_max_file_size: p.size("spring.servlet.multipart.max-file-size", "1MB")?,
+            multipart_max_file_size: p.size("SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE", "1MB")?,
             multipart_max_request_size: p
-                .size("spring.servlet.multipart.max-request-size", "10MB")?,
+                .size("SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE", "10MB")?,
             logging: LoggingConfig {
-                file_name: p.string("logging.file.name", "logs/application.log")?,
-                console_pattern: p.string("logging.pattern.console", "")?,
-                file_pattern: p.string("logging.pattern.file", "")?,
+                file_name: p.string("LOGGING_FILE_NAME", "logs/application.log")?,
+                console_pattern: p.string("LOGGING_PATTERN_CONSOLE", "")?,
+                file_pattern: p.string("LOGGING_PATTERN_FILE", "")?,
                 structured_console: p
-                    .optional("logging.structured.format.console")?
+                    .optional("LOGGING_STRUCTURED_FORMAT_CONSOLE")?
                     .map(|format| format.trim().to_ascii_lowercase())
                     .filter(|format| !format.is_empty()),
-                root_level: p.string("logging.level.root", "INFO")?,
-                app_level: p.string("logging.level.com.awesome.testing", "DEBUG")?,
+                root_level: p.string("LOGGING_LEVEL_ROOT", "INFO")?,
+                app_level: p.string("LOGGING_LEVEL_COM_AWESOME_TESTING", "DEBUG")?,
             },
             jwt: JwtConfig {
-                signing_key: p.string("security.jwt.token.signing-key", "")?.into(),
+                signing_key: p.string("JWT_SIGNING_KEY", "")?.into(),
                 expire_length: Duration::from_millis(
-                    p.int("security.jwt.token.expire-length", 3_600_000u64)?,
+                    p.int("SECURITY_JWT_TOKEN_EXPIRE_LENGTH", 3_600_000u64)?,
                 ),
-                require_secure_key: p.boolean("security.jwt.token.require-secure-key", false)?,
+                require_secure_key: p.boolean("JWT_REQUIRE_SECURE_KEY", false)?,
                 refresh_expire_length: Duration::from_millis(
-                    p.int("security.jwt.refresh-token.expire-length", 604_800_000u64)?,
+                    p.int("SECURITY_JWT_REFRESH_TOKEN_EXPIRE_LENGTH", 604_800_000u64)?,
                 ),
                 refresh_legacy_uuid_format: p
-                    .boolean("security.jwt.refresh-token.legacy-uuid-format", false)?,
+                    .boolean("JWT_REFRESH_TOKEN_LEGACY_UUID_FORMAT", false)?,
             },
             rate_limit: RateLimitConfig {
-                enabled: p.boolean("security.rate-limit.enabled", false)?,
+                enabled: p.boolean("SECURITY_RATE_LIMIT_ENABLED", false)?,
                 trust_forwarded_headers: p
-                    .boolean("security.rate-limit.trust-forwarded-headers", false)?,
-                cache_maximum_size: p.int("security.rate-limit.cache.maximum-size", 10_000u64)?,
+                    .boolean("SECURITY_RATE_LIMIT_TRUST_FORWARDED_HEADERS", false)?,
+                cache_maximum_size: p.int("SECURITY_RATE_LIMIT_CACHE_MAXIMUM_SIZE", 10_000u64)?,
                 cache_expire_after_access: p
-                    .duration("security.rate-limit.cache.expire-after-access", "1h")?,
+                    .duration("SECURITY_RATE_LIMIT_CACHE_EXPIRE_AFTER_ACCESS", "1h")?,
                 policies,
             },
             tracing: TracingConfig {
@@ -647,173 +649,173 @@ impl Config {
             },
             email: EmailConfig {
                 transport: email_transport,
-                retry_enabled: p.boolean("app.email.retry.enabled", true)?,
-                retry_interval: p.duration("app.email.retry.interval", "PT1M")?,
-                retry_initial_delay: p.duration("app.email.retry.initial-delay", "PT1M")?,
+                retry_enabled: p.boolean("APP_EMAIL_RETRY_ENABLED", true)?,
+                retry_interval: p.duration("APP_EMAIL_RETRY_INTERVAL", "PT1M")?,
+                retry_initial_delay: p.duration("APP_EMAIL_RETRY_INITIAL_DELAY", "PT1M")?,
             },
             mfa: MfaConfig {
-                issuer: p.string("app.mfa.issuer", "Awesome Testing")?,
-                encryption_password: p.string("app.mfa.encryption-password", "")?.into(),
-                encryption_salt: p.string("app.mfa.encryption-salt", "")?.into(),
-                require_secure_encryption: p.boolean("app.mfa.require-secure-encryption", false)?,
-                challenge_ttl: p.duration("app.mfa.challenge-ttl", "5m")?,
-                setup_ttl: p.duration("app.mfa.setup-ttl", "15m")?,
-                period: p.duration("app.mfa.period", "30s")?,
-                adjacent_time_steps: p.int("app.mfa.adjacent-time-steps", 1)?,
-                secret_bits: p.int("app.mfa.secret-bits", 160)?,
-                recovery_code_count: p.int("app.mfa.recovery-code-count", 8)?,
-                challenge_token_bytes: p.int("app.mfa.challenge-token-bytes", 32)?,
-                max_challenge_attempts: p.int("app.mfa.max-challenge-attempts", 5)?,
+                issuer: p.string("APP_MFA_ISSUER", "Awesome Testing")?,
+                encryption_password: p.string("APP_MFA_ENCRYPTION_PASSWORD", "")?.into(),
+                encryption_salt: p.string("APP_MFA_ENCRYPTION_SALT", "")?.into(),
+                require_secure_encryption: p.boolean("APP_MFA_REQUIRE_SECURE_ENCRYPTION", false)?,
+                challenge_ttl: p.duration("APP_MFA_CHALLENGE_TTL", "5m")?,
+                setup_ttl: p.duration("APP_MFA_SETUP_TTL", "15m")?,
+                period: p.duration("APP_MFA_PERIOD", "30s")?,
+                adjacent_time_steps: p.int("APP_MFA_ADJACENT_TIME_STEPS", 1)?,
+                secret_bits: p.int("APP_MFA_SECRET_BITS", 160)?,
+                recovery_code_count: p.int("APP_MFA_RECOVERY_CODE_COUNT", 8)?,
+                challenge_token_bytes: p.int("APP_MFA_CHALLENGE_TOKEN_BYTES", 32)?,
+                max_challenge_attempts: p.int("APP_MFA_MAX_CHALLENGE_ATTEMPTS", 5)?,
             },
-            seed_demo_data: p.boolean("app.seed-demo-data.enabled", false)?,
+            seed_demo_data: p.boolean("APP_SEED_DEMO_DATA_ENABLED", false)?,
             bootstrap_admin: BootstrapAdminConfig {
-                enabled: p.boolean("app.bootstrap-admin.enabled", false)?,
-                username: p.string("app.bootstrap-admin.username", "")?,
-                password: p.string("app.bootstrap-admin.password", "")?.into(),
-                email: p.string("app.bootstrap-admin.email", "")?,
-                first_name: p.string("app.bootstrap-admin.first-name", "Admin")?,
-                last_name: p.string("app.bootstrap-admin.last-name", "User")?,
+                enabled: p.boolean("APP_BOOTSTRAP_ADMIN_ENABLED", false)?,
+                username: p.string("APP_BOOTSTRAP_ADMIN_USERNAME", "")?,
+                password: p.string("APP_BOOTSTRAP_ADMIN_PASSWORD", "")?.into(),
+                email: p.string("APP_BOOTSTRAP_ADMIN_EMAIL", "")?,
+                first_name: p.string("APP_BOOTSTRAP_ADMIN_FIRST_NAME", "Admin")?,
+                last_name: p.string("APP_BOOTSTRAP_ADMIN_LAST_NAME", "User")?,
             },
             bootstrap_products: BootstrapProductsConfig {
-                enabled: p.boolean("app.bootstrap-products.enabled", false)?,
+                enabled: p.boolean("APP_BOOTSTRAP_PRODUCTS_ENABLED", false)?,
                 catalog: p.string(
-                    "app.bootstrap-products.catalog",
+                    "APP_BOOTSTRAP_PRODUCTS_CATALOG",
                     "classpath:bootstrap/products.json",
                 )?,
             },
             cors_allowed_origin_patterns: p.list(
-                "app.cors.allowed-origin-patterns",
+                "APP_CORS_ALLOWED_ORIGIN_PATTERNS",
                 "http://localhost:8081,http://127.0.0.1:8081,http://host.docker.internal:8081",
             )?,
             traffic: TrafficConfig {
                 event_queue_capacity: ranged(
                     p,
-                    "app.traffic.event-queue-capacity",
+                    "APP_TRAFFIC_EVENT_QUEUE_CAPACITY",
                     1000,
                     1,
                     100_000,
                 )?,
                 persistence_queue_capacity: ranged(
                     p,
-                    "app.traffic.persistence-queue-capacity",
+                    "APP_TRAFFIC_PERSISTENCE_QUEUE_CAPACITY",
                     1000,
                     1,
                     10_000,
                 )?,
                 persistence_batch_size: ranged(
                     p,
-                    "app.traffic.persistence-batch-size",
+                    "APP_TRAFFIC_PERSISTENCE_BATCH_SIZE",
                     100,
                     1,
                     1000,
                 )?,
                 persistence_flush_interval: p
-                    .duration("app.traffic.persistence-flush-interval", "100")?,
-                max_body_length: p.int("app.traffic.max-body-length", 4000)?,
-                max_page_size: p.int("app.traffic.max-page-size", 100)?,
-                retention: p.duration("app.traffic.retention", "P1D")?,
-                cleanup_interval: p.duration("app.traffic.cleanup-interval", "PT24H")?,
-                obfuscate_emails: p.boolean("app.traffic.obfuscate-emails", false)?,
-                legacy_public_access: p.boolean("app.traffic.legacy-public-access", false)?,
-                excluded_paths: p.list("app.traffic.excluded-paths", &excluded_default)?,
+                    .duration("APP_TRAFFIC_PERSISTENCE_FLUSH_INTERVAL", "100")?,
+                max_body_length: p.int("APP_TRAFFIC_MAX_BODY_LENGTH", 4000)?,
+                max_page_size: p.int("APP_TRAFFIC_MAX_PAGE_SIZE", 100)?,
+                retention: p.duration("APP_TRAFFIC_RETENTION", "P1D")?,
+                cleanup_interval: p.duration("APP_TRAFFIC_CLEANUP_INTERVAL", "PT24H")?,
+                obfuscate_emails: p.boolean("APP_TRAFFIC_OBFUSCATE_EMAILS", false)?,
+                legacy_public_access: p.boolean("APP_TRAFFIC_LEGACY_PUBLIC_ACCESS", false)?,
+                excluded_paths: p.list("APP_TRAFFIC_EXCLUDED_PATHS", &excluded_default)?,
             },
             ollama: OllamaConfig {
-                base_url: p.string("ollama.base-url", "")?,
-                max_tool_call_iterations: p.int("ollama.max-tool-call-iterations", 8)?,
+                base_url: p.string("OLLAMA_BASE_URL", "")?,
+                max_tool_call_iterations: p.int("OLLAMA_MAX_TOOL_CALL_ITERATIONS", 8)?,
             },
             reservation: ReservationConfig {
-                enabled: p.boolean("orders.reservation.enabled", true)?,
-                ttl: p.duration("orders.reservation.ttl", "PT30M")?,
-                expiry_job_enabled: p.boolean("orders.reservation.expiry-job.enabled", true)?,
+                enabled: p.boolean("ORDERS_RESERVATION_ENABLED", true)?,
+                ttl: p.duration("ORDERS_RESERVATION_TTL", "PT30M")?,
+                expiry_job_enabled: p.boolean("ORDERS_RESERVATION_EXPIRY_JOB_ENABLED", true)?,
                 expiry_job_interval: p
-                    .duration("orders.reservation.expiry-job.interval", "PT15S")?,
+                    .duration("ORDERS_RESERVATION_EXPIRY_JOB_INTERVAL", "PT15S")?,
                 expiry_job_initial_delay: p
-                    .duration("orders.reservation.expiry-job.initial-delay", "PT15S")?,
+                    .duration("ORDERS_RESERVATION_EXPIRY_JOB_INITIAL_DELAY", "PT15S")?,
             },
             webhooks: WebhookConfig {
-                enabled: p.boolean("webhooks.enabled", true)?,
-                allow_http: p.boolean("webhooks.allow-http", true)?,
+                enabled: p.boolean("WEBHOOKS_ENABLED", true)?,
+                allow_http: p.boolean("WEBHOOKS_ALLOW_HTTP", true)?,
                 allowed_ports,
-                timeout: p.duration("webhooks.timeout", "PT5S")?,
-                max_attempts: p.int("webhooks.max-attempts", 8)?,
-                initial_backoff: p.duration("webhooks.initial-backoff", "PT1M")?,
-                auto_disable_after: p.int("webhooks.auto-disable-after", 20)?,
-                max_subscriptions_per_user: p.int("webhooks.max-subscriptions-per-user", 5)?,
-                max_inboxes_per_user: p.int("webhooks.max-inboxes-per-user", 3)?,
-                inbox_request_limit: p.int("webhooks.inbox-request-limit", 50)?,
-                async_dispatch: p.boolean("webhooks.async-dispatch", true)?,
-                retry_enabled: p.boolean("webhooks.retry.enabled", true)?,
-                retry_interval: p.duration("webhooks.retry.interval", "PT30S")?,
-                retry_initial_delay: p.duration("webhooks.retry.initial-delay", "PT30S")?,
-                retry_batch_size: p.int("webhooks.retry.batch-size", 20)?,
+                timeout: p.duration("WEBHOOKS_TIMEOUT", "PT5S")?,
+                max_attempts: p.int("WEBHOOKS_MAX_ATTEMPTS", 8)?,
+                initial_backoff: p.duration("WEBHOOKS_INITIAL_BACKOFF", "PT1M")?,
+                auto_disable_after: p.int("WEBHOOKS_AUTO_DISABLE_AFTER", 20)?,
+                max_subscriptions_per_user: p.int("WEBHOOKS_MAX_SUBSCRIPTIONS_PER_USER", 5)?,
+                max_inboxes_per_user: p.int("WEBHOOKS_MAX_INBOXES_PER_USER", 3)?,
+                inbox_request_limit: p.int("WEBHOOKS_INBOX_REQUEST_LIMIT", 50)?,
+                async_dispatch: p.boolean("WEBHOOKS_ASYNC_DISPATCH", true)?,
+                retry_enabled: p.boolean("WEBHOOKS_RETRY_ENABLED", true)?,
+                retry_interval: p.duration("WEBHOOKS_RETRY_INTERVAL", "PT30S")?,
+                retry_initial_delay: p.duration("WEBHOOKS_RETRY_INITIAL_DELAY", "PT30S")?,
+                retry_batch_size: p.int("WEBHOOKS_RETRY_BATCH_SIZE", 20)?,
             },
             notification_delivery,
             warehouse: WarehouseConfig {
-                service_token: p.string("warehouse.service-token", "")?.into(),
-                url: p.string("warehouse.url", "http://warehouse-service:4003")?,
-                connect_timeout: p.duration("warehouse.connect-timeout", "PT2S")?,
-                read_timeout: p.duration("warehouse.read-timeout", "PT5S")?,
-                backend_service_token: p.string("warehouse.backend-service-token", "")?.into(),
-                stock_commands_enabled: p.boolean("warehouse.stock-commands.enabled", true)?,
+                service_token: p.string("WAREHOUSE_SERVICE_TOKEN", "")?.into(),
+                url: p.string("WAREHOUSE_URL", "http://warehouse-service:4003")?,
+                connect_timeout: p.duration("WAREHOUSE_CONNECT_TIMEOUT", "PT2S")?,
+                read_timeout: p.duration("WAREHOUSE_READ_TIMEOUT", "PT5S")?,
+                backend_service_token: p.string("BACKEND_SERVICE_TOKEN", "")?.into(),
+                stock_commands_enabled: p.boolean("WAREHOUSE_STOCK_COMMANDS_ENABLED", true)?,
                 stock_commands_retry_interval: p
-                    .duration("warehouse.stock-commands.retry-interval", "PT5S")?,
+                    .duration("WAREHOUSE_STOCK_COMMANDS_RETRY_INTERVAL", "PT5S")?,
                 stock_commands_initial_delay: p
-                    .duration("warehouse.stock-commands.initial-delay", "PT5S")?,
+                    .duration("WAREHOUSE_STOCK_COMMANDS_INITIAL_DELAY", "PT5S")?,
                 abandoned_reservations_async: p
-                    .boolean("warehouse.abandoned-reservations.async", true)?,
+                    .boolean("WAREHOUSE_ABANDONED_RESERVATIONS_ASYNC", true)?,
             },
             service_tokens: ServiceTokens {
                 // `${internal.service-tokens.warehouse:${warehouse.service-token:}}`
-                warehouse: match p.optional("internal.service-tokens.warehouse")? {
+                warehouse: match p.optional("INTERNAL_SERVICE_TOKENS_WAREHOUSE")? {
                     Some(token) => token.into(),
-                    None => p.string("warehouse.service-token", "")?.into(),
+                    None => p.string("WAREHOUSE_SERVICE_TOKEN", "")?.into(),
                 },
-                payment: p.string("internal.service-tokens.payment", "")?.into(),
-                notification: p.string("internal.service-tokens.notification", "")?.into(),
+                payment: p.string("PAYMENT_SERVICE_TOKEN", "")?.into(),
+                notification: p.string("NOTIFICATION_SERVICE_TOKEN", "")?.into(),
             },
-            payment_webhook_secret: p.string("payment.webhook-secret", "")?.into(),
+            payment_webhook_secret: p.string("PAYMENT_WEBHOOK_SECRET", "")?.into(),
             events: EventsConfig {
-                retention: p.duration("events.retention", "P30D")?,
-                retention_job_enabled: p.boolean("events.retention-job.enabled", true)?,
-                retention_job_interval: p.duration("events.retention-job.interval", "PT1H")?,
+                retention: p.duration("EVENTS_RETENTION", "P30D")?,
+                retention_job_enabled: p.boolean("EVENTS_RETENTION_JOB_ENABLED", true)?,
+                retention_job_interval: p.duration("EVENTS_RETENTION_JOB_INTERVAL", "PT1H")?,
                 retention_job_initial_delay: p
-                    .duration("events.retention-job.initial-delay", "PT5M")?,
+                    .duration("EVENTS_RETENTION_JOB_INITIAL_DELAY", "PT5M")?,
                 transport: events_transport,
-                broker_address: p.string("events.broker.address", "awesome.commerce.events")?,
-                relay_interval: p.duration("events.broker.relay-interval", "PT1S")?,
-                relay_initial_delay: p.duration("events.broker.relay-initial-delay", "PT5S")?,
-                max_age: p.duration("events.broker.max-age", "PT24H")?,
-                duplicate_detection: p.boolean("events.broker.duplicate-detection", true)?,
+                broker_address: p.string("EVENTS_BROKER_ADDRESS", "awesome.commerce.events")?,
+                relay_interval: p.duration("EVENTS_RELAY_INTERVAL", "PT1S")?,
+                relay_initial_delay: p.duration("EVENTS_BROKER_RELAY_INITIAL_DELAY", "PT5S")?,
+                max_age: p.duration("EVENTS_RELAY_MAX_AGE", "PT24H")?,
+                duplicate_detection: p.boolean("EVENTS_BROKER_DUPLICATE_DETECTION", true)?,
             },
             artemis: ArtemisConfig {
-                broker_url: p.string("spring.artemis.broker-url", "tcp://localhost:61616")?,
-                user: p.string("spring.artemis.user", "admin")?,
-                password: p.string("spring.artemis.password", "admin")?.into(),
+                broker_url: p.string("SPRING_ARTEMIS_BROKER_URL", "tcp://localhost:61616")?,
+                user: p.string("SPRING_ARTEMIS_USER", "admin")?,
+                password: p.string("SPRING_ARTEMIS_PASSWORD", "admin")?.into(),
                 email_destination,
             },
             swagger_oauth2_redirect_url: p.string(
-                "springdoc.swagger-ui.oauth2-redirect-url",
+                "SWAGGER_UI_OAUTH2_REDIRECT_URL",
                 "http://localhost:8081/swagger-ui/oauth2-redirect.html",
             )?,
             password_reset: PasswordResetConfig {
                 frontend_base_url: p.string(
-                    "password-reset.frontend-base-url",
+                    "PASSWORD_RESET_FRONTEND_BASE_URL",
                     "http://localhost:8081/reset",
                 )?,
-                token_ttl: p.duration("password-reset.token-ttl", "30m")?,
-                token_byte_length: p.int("password-reset.token-byte-length", 32)?,
+                token_ttl: p.duration("PASSWORD_RESET_TOKEN_TTL", "30m")?,
+                token_byte_length: p.int("PASSWORD_RESET_TOKEN_BYTE_LENGTH", 32)?,
                 expose_token_in_response: p
-                    .boolean("password-reset.expose-token-in-response", false)?,
-                local_outbox_enabled: p.boolean("password-reset.local-outbox-enabled", true)?,
+                    .boolean("PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE", false)?,
+                local_outbox_enabled: p.boolean("PASSWORD_RESET_LOCAL_OUTBOX_ENABLED", true)?,
                 require_outbox_access_key: p
-                    .boolean("password-reset.require-outbox-access-key", false)?,
-                outbox_access_key: p.string("password-reset.outbox-access-key", "")?.into(),
+                    .boolean("PASSWORD_RESET_REQUIRE_OUTBOX_ACCESS_KEY", false)?,
+                outbox_access_key: p.string("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "")?.into(),
             },
             management: ManagementConfig {
-                exposure: p.list("management.endpoints.web.exposure.include", "health")?,
+                exposure: p.list("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "health")?,
                 tracing_sampling_probability: probability,
                 otlp_endpoint,
-                health_jms_enabled: p.boolean("management.health.jms.enabled", true)?,
+                health_jms_enabled: p.boolean("MANAGEMENT_HEALTH_JMS_ENABLED", true)?,
             },
         })
     }
@@ -1218,13 +1220,13 @@ mod tests {
     }
 
     #[test]
-    fn invalid_values_fail_like_spring_binding() {
+    fn invalid_values_name_the_variable() {
         let error = Config::from_vars(vars(&[
             ("SPRING_PROFILES_ACTIVE", "local"),
             ("ORDERS_RESERVATION_TTL", "soon"),
         ]))
         .unwrap_err();
-        assert!(error.0.contains("orders.reservation.ttl"), "{}", error.0);
+        assert!(error.0.contains("ORDERS_RESERVATION_TTL"), "{}", error.0);
         let error = Config::from_vars(vars(&[
             ("SPRING_PROFILES_ACTIVE", "local"),
             ("APP_TRAFFIC_PERSISTENCE_BATCH_SIZE", "0"),

@@ -1,14 +1,12 @@
-//! Spring-style property resolution: the packaged `application*.yml` values (one layer per
-//! active profile, the later profile winning), environment variables bound with Spring's
-//! relaxed names on top of them, and `${name:default}` placeholders resolved against the
-//! whole environment, as `PropertySourcesPlaceholderConfigurer` does.
+//! Settings lookup: an environment variable when it is set, otherwise the default of the last
+//! active profile that has one (`profiles`), otherwise the caller's default.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use super::profiles;
 
-/// A configuration problem that stops start-up, worded like Spring's binding failures.
+/// A configuration problem that stops start-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(pub String);
 
@@ -29,18 +27,18 @@ pub struct Properties {
     layers: Vec<&'static [(&'static str, &'static str)]>,
 }
 
-/// The profiles named by `SPRING_PROFILES_INCLUDE` and `SPRING_PROFILES_ACTIVE`, in Spring
-/// Boot's order: included profiles first, then the active ones, without duplicates. A later
-/// profile's properties win over an earlier one's.
+/// The profiles named by `SPRING_PROFILES_INCLUDE` and `SPRING_PROFILES_ACTIVE`, included ones
+/// first, without duplicates. A later profile's defaults win over an earlier one's.
 #[must_use]
 pub fn active_profiles<S: std::hash::BuildHasher>(env: &HashMap<String, String, S>) -> Vec<String> {
-    let list = |name: &str| -> Vec<String> {
-        lookup_env(env, name).map_or_else(Vec::new, |value| split_list(&value))
+    let list = |name: &str| {
+        env.get(name)
+            .map_or_else(Vec::new, |value| split_list(value))
     };
     let mut profiles: Vec<String> = Vec::new();
-    for profile in list("spring.profiles.include")
+    for profile in list("SPRING_PROFILES_INCLUDE")
         .into_iter()
-        .chain(list("spring.profiles.active"))
+        .chain(list("SPRING_PROFILES_ACTIVE"))
     {
         if !profiles.contains(&profile) {
             profiles.push(profile);
@@ -58,36 +56,6 @@ pub fn split_list(value: &str) -> Vec<String> {
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-/// The environment variable names Spring Boot's `SystemEnvironmentPropertyMapper` accepts for a
-/// property: dots become underscores and dashes are either removed or become underscores
-/// (`server.forward-headers-strategy` → `SERVER_FORWARDHEADERSSTRATEGY`,
-/// `SERVER_FORWARD_HEADERS_STRATEGY`), upper or lower case.
-fn env_candidates(name: &str) -> Vec<String> {
-    let no_dash = name.replace('-', "").replace('.', "_");
-    let underscore = name.replace(['-', '.'], "_");
-    let mut candidates = vec![name.to_owned()];
-    for candidate in [
-        no_dash.to_ascii_uppercase(),
-        underscore.to_ascii_uppercase(),
-        no_dash,
-        underscore,
-    ] {
-        if !candidates.contains(&candidate) {
-            candidates.push(candidate);
-        }
-    }
-    candidates
-}
-
-fn lookup_env<S: std::hash::BuildHasher>(
-    env: &HashMap<String, String, S>,
-    name: &str,
-) -> Option<String> {
-    env_candidates(name)
-        .iter()
-        .find_map(|candidate| env.get(candidate).cloned())
 }
 
 impl Properties {
@@ -120,60 +88,18 @@ impl Properties {
         self.profiles.iter().any(|active| active == profile)
     }
 
-    /// The raw value of a property: an environment variable under any relaxed name first, then
-    /// the last profile layer that sets it. Placeholders are resolved.
+    /// The raw value of a setting: the environment variable, then the last profile layer that
+    /// sets it.
     pub fn get(&self, name: &str) -> Result<Option<String>> {
-        self.get_depth(name, 0)
-    }
-
-    fn get_depth(&self, name: &str, depth: usize) -> Result<Option<String>> {
-        if depth > 32 {
-            return Err(ConfigError(format!(
-                "Circular placeholder reference '{name}' in property definitions"
-            )));
+        if let Some(value) = self.env.get(name) {
+            return Ok(Some(value.clone()));
         }
-        if let Some(value) = lookup_env(&self.env, name) {
-            // Environment values are taken literally except for placeholders, as Spring does.
-            return self.resolve(&value, depth + 1).map(Some);
-        }
-        for layer in self.layers.iter().rev() {
-            if let Some((_, value)) = layer.iter().find(|(key, _)| *key == name) {
-                return self.resolve(value, depth + 1).map(Some);
-            }
-        }
-        Ok(None)
-    }
-
-    /// Resolves `${name}` and `${name:default}` placeholders (nested defaults included).
-    fn resolve(&self, text: &str, depth: usize) -> Result<String> {
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(start) = rest.find("${") {
-            out.push_str(&rest[..start]);
-            let after = &rest[start + 2..];
-            let end = matching_brace(after).ok_or_else(|| {
-                ConfigError(format!("Unterminated placeholder in value \"{text}\""))
-            })?;
-            let inner = &after[..end];
-            let (name, default) = match split_default(inner) {
-                Some((name, default)) => (name, Some(default)),
-                None => (inner, None),
-            };
-            match self.get_depth(name, depth)? {
-                Some(value) => out.push_str(&value),
-                None => match default {
-                    Some(default) => out.push_str(&self.resolve(default, depth + 1)?),
-                    None => {
-                        return Err(ConfigError(format!(
-                            "Could not resolve placeholder '{name}' in value \"{text}\""
-                        )));
-                    }
-                },
-            }
-            rest = &after[end + 1..];
-        }
-        out.push_str(rest);
-        Ok(out)
+        Ok(self
+            .layers
+            .iter()
+            .rev()
+            .find_map(|layer| layer.iter().find(|(key, _)| *key == name))
+            .map(|(_, value)| (*value).to_owned()))
     }
 
     /// A string property, or `default` when it is not set anywhere.
@@ -239,52 +165,7 @@ impl Properties {
 }
 
 fn bind_error(name: &str, text: &str, target: &str) -> ConfigError {
-    ConfigError(format!(
-        "Failed to bind properties under '{name}' to {target}: invalid value '{text}'"
-    ))
-}
-
-/// The index of the `}` closing a placeholder that starts at the beginning of `text`.
-fn matching_brace(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
-            depth += 1;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'}' {
-            if depth == 0 {
-                return Some(i);
-            }
-            depth -= 1;
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Splits `name:default` at the first `:` outside a nested placeholder.
-fn split_default(inner: &str) -> Option<(&str, &str)> {
-    let bytes = inner.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'{') {
-            depth += 1;
-            i += 2;
-            continue;
-        }
-        match bytes[i] {
-            b'}' => depth = depth.saturating_sub(1),
-            b':' if depth == 0 => return Some((&inner[..i], &inner[i + 1..])),
-            _ => {}
-        }
-        i += 1;
-    }
-    None
+    ConfigError(format!("{name}={text}: not a valid {target}"))
 }
 
 /// Spring's boolean conversion: true/on/yes/1 and false/off/no/0, any case.
@@ -465,44 +346,27 @@ mod tests {
     }
 
     #[test]
-    fn relaxed_names_match_spring_boot() {
+    fn later_profiles_win_and_environment_wins_over_files() {
+        let props = Properties::new(env(&[("SPRING_PROFILES_ACTIVE", "local,docker")]));
+        assert_eq!(props.profiles(), ["local", "docker"]);
+        assert_eq!(
+            props.get("OLLAMA_BASE_URL").unwrap(),
+            Some("http://ollama:11434".into())
+        );
         let props = Properties::new(env(&[
-            ("SERVER_FORWARD_HEADERS_STRATEGY", "framework"),
-            ("OLLAMA_BASEURL", "http://a"),
-            ("PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE", "false"),
+            ("SPRING_PROFILES_ACTIVE", "local,docker"),
+            ("OLLAMA_BASE_URL", "http://a"),
         ]));
         assert_eq!(
-            props.get("server.forward-headers-strategy").unwrap(),
-            Some("framework".into())
-        );
-        assert_eq!(
-            props.get("ollama.base-url").unwrap(),
+            props.get("OLLAMA_BASE_URL").unwrap(),
             Some("http://a".into())
         );
+        assert!(props.get("ACTIVEMQ_DESTINATION").unwrap().is_some());
         assert!(
-            !props
-                .boolean("password-reset.expose-token-in-response", true)
+            Properties::new(env(&[]))
+                .get("ACTIVEMQ_DESTINATION")
                 .unwrap()
-        );
-    }
-
-    #[test]
-    fn later_profiles_win_and_environment_wins_over_files() {
-        let props = Properties::new(env(&[("SPRING_PROFILES_ACTIVE", "docker,aitesters")]));
-        assert_eq!(props.profiles(), ["docker", "aitesters"]);
-        assert!(
-            !props
-                .boolean("spring.jackson.serialization.indent-output", true)
-                .unwrap()
-        );
-        let props = Properties::new(env(&[
-            ("SPRING_PROFILES_ACTIVE", "aitesters,docker"),
-            ("SPRING_JACKSON_SERIALIZATION_INDENT_OUTPUT", "false"),
-        ]));
-        assert!(
-            !props
-                .boolean("spring.jackson.serialization.indent-output", true)
-                .unwrap()
+                .is_none()
         );
     }
 
@@ -513,39 +377,5 @@ mod tests {
             ("SPRING_PROFILES_INCLUDE", "graphql,grpc,docker"),
         ]));
         assert_eq!(profiles, ["graphql", "grpc", "docker", "server"]);
-    }
-
-    #[test]
-    fn placeholders_resolve_against_the_environment() {
-        let props = Properties::new(env(&[
-            ("SPRING_PROFILES_ACTIVE", "local"),
-            ("WAREHOUSE_SERVICE_TOKEN", "w"),
-        ]));
-        assert_eq!(
-            props.get("internal.service-tokens.warehouse").unwrap(),
-            Some("w".into())
-        );
-        let props = Properties::new(env(&[("SPRING_PROFILES_ACTIVE", "local")]));
-        assert_eq!(
-            props.get("internal.service-tokens.warehouse").unwrap(),
-            Some("local-warehouse-token".into())
-        );
-        let props = Properties::new(env(&[]));
-        assert_eq!(
-            props.get("internal.service-tokens.warehouse").unwrap(),
-            Some(String::new())
-        );
-        assert!(props.get("activemq.destination").unwrap().is_none());
-    }
-
-    #[test]
-    fn a_missing_placeholder_without_default_fails() {
-        let props = Properties::new(env(&[]));
-        let error = props.resolve("${nope.nothing}", 0).unwrap_err();
-        assert!(
-            error
-                .0
-                .contains("Could not resolve placeholder 'nope.nothing'")
-        );
     }
 }
