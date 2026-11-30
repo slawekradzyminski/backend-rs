@@ -230,7 +230,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 10 | Ollama proxy (**done**) | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
 | 11 | GraphQL (**done**) | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
 | 12 | gRPC (**done**) | `awesome.inventory.v1` on 9091, auth, health | Java's gRPC integration expectations; the e2e gRPC specs pass |
-| 13 | OpenAPI and metrics | static `/v3/api-docs` per profile, Swagger UI, `/actuator/prometheus` with the Micrometer names | Document identical to Java's; the dashboards' metric names are present |
+| 13 | OpenAPI and metrics (**done**) | static `/v3/api-docs` per profile, Swagger UI, `/actuator/prometheus` with the Micrometer names | Document identical to Java's; the dashboards' metric names are present |
 | 14 | Verification | `native-smoke.sh` and `verify-docker.sh` against the Rust image; course gate `--lessons l20` with `COMPAT_BACKEND_IMAGE`; full e2e suite on project `backend-rs-e2e`, ports in the 20000–20999 range; broker verification | 190/190, 827/827 and both scripts pass, recorded in §10 |
 
 Slices 2 to 6 come first because the gate and most of the e2e suite need them. Slices 7
@@ -273,13 +273,14 @@ Each difference is recorded here with a test.
 | Ollama streams | Spring writes each chunk as `data:` lines of Jackson's pretty-printed JSON under `local` (one `data:` per text line), and a tool result's `content` is pretty-printed JSON text | one compact `data:<json>` line per chunk; tool results compact; the error body of unreadable JSON (`Invalid JSON format: ...`) carries the Rust binder's detail instead of Jackson's exception text | SSE parsers join data lines to the same JSON, and the course parses tool results with `JSON.parse`; status, field names, values and the chunk sequence are the same (parity `ollama-*`). |
 | Item order inside an order | `order_items` rows in the order the database plan returns them: the fetch join (`orders LEFT JOIN order_items LEFT JOIN products`, no `ORDER BY`) for order reads, the lazy collection for orders loaded by id | the same two query shapes (one order bound as `o.id = $1`, several as `= ANY`), so a single order reads in Java's order; for a page of several orders the plan can still pick another join order | The list carries ids; no consumer depends on the position of an item. Parity compares pages with items sorted (`unordered_page`), single orders exactly. |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
+| Prometheus meters | everything Micrometer binds: JVM (memory, GC, threads, classes, buffers), Tomcat, executors, scheduled tasks, Spring Security and Spring Data observations, HikariCP timers, disk space, application start times, the long-task `*_active_seconds` timers | the meters with a meaning outside the JVM: `http_server_requests_seconds` (same labels; `exception` and `error` always `none`, as Java's handled errors), the GraphQL request and data-fetcher timers, process and system CPU, files and load (Linux), uptime and start time, `logback_events_total` (counted from the log events), the pool gauges (`hikaricp_connections*`, `jdbc_connections*` from sqlx), and every application meter (`events_relay_*`, `traffic_*`, `security_rate_limit_*_total`, `password_reset_*_total`) | The Grafana JVM panels have no Rust equivalent and stay empty; the HTTP, pool, process and application panels read the same names and labels. A request refused by Spring Security after the handler mapping is labelled with its pattern in Java and `UNKNOWN` in Rust. |
+| Swagger UI under `/webjars/swagger-ui/` | the raw webjar (petstore initializer) | not served (404) | Nothing links to it; `/swagger-ui/index.html` is the documented entry. |
 | gRPC server | grpc-java under Spring gRPC: interceptors (traffic, then authentication) run before the message is read; `spring.grpc.server.reflection.enabled` could turn on reflection behind the same authentication (the image fixes it off) | tonic: authentication and the 64 KiB check run in the handler after tonic decodes the message (its own limit raised to 4 MiB so the check answers with grpc-java's `RESOURCE_EXHAUSTED` text); no reflection service (`UNIMPLEMENTED`, as with Java's setting) | Same status codes and descriptions for every case in `95-grpc.json`, including the oversized message with and without a token; only a message over 4 MiB is refused by tonic before authentication (`OUT_OF_RANGE`). |
 | GraphQL engine | graphql-java under Spring for GraphQL | async-graphql's dynamic schema behind the same transport; parse, validation, coercion, selection and limit errors are rewritten into graphql-java's texts, classifications and locations (`graphql::errors`), and `__schema`/`__type` are answered from Java's captured introspection (`graphql/introspection.json`) | The consumer-visible results are the same for every case in `90-graphql.json` (263 checks). Validation messages of rules no case exercises fall back to async-graphql's wording with the `ValidationError` classification; when one document breaks several rules, graphql-java may list more errors than async-graphql (which stops at the first failing rule group). |
 | GraphQL traffic summary | `ProtocolDetails` written by the indenting mapper | the same text (`json::to_jackson_pretty`), lengths included | The stored `responseBody` and its length match (parity `gql-traffic-db`). |
 | `GraphQL` media types | Spring's content negotiation | the same answers for the cases observed (JSON by default and for wildcards, `application/graphql-response+json` by quality, 415 with `Accept: application/json` for anything else, 406 for an unparseable `Accept`, Spring's 415 page for an unparseable `Content-Type`) | Rarer `Accept` combinations (several entries with equal quality and parameters) may pick the other JSON type (parity `gql-accept-*`, `gql-ct-*`). |
 
-Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
-(slice 13); the Logbook request/response log lines.
+Not ported: the Logbook request/response log lines.
 
 **List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
 return the table's physical order, and both only rewrite a row when a value changes
@@ -709,6 +710,22 @@ What the Java image showed (all now in tests or parity cases):
   for every RPC; defaults and every validation rule; replays and conflicts; insufficient stock;
   the 64 KiB limit with and without a token; movements paging; health (server, named and unknown
   services); the stored `GRPC` rows and the traffic API.
+
+### Slice 13 (2026-11-30)
+
+- `src/openapi.rs`: `/v3/api-docs`, `/v3/api-docs.yaml` and `/v3/api-docs/swagger-config` from
+  the Java image's documents (captured under `local` with rate limiting on, `resources/openapi`),
+  adjusted per configuration as the Java customizers do (429 responses, the outbox path, legacy
+  traffic access, the outbox access key) with the request's base URL as the generated server;
+  Swagger UI's files under `/swagger-ui/` and the authenticated `/swagger-ui.html` redirect.
+  The YAML is adjusted as text: every captured variant (`local`, `local` with rate limiting,
+  `docker`, `local,server`, `aitesters`) is reproduced byte for byte
+  (`openapi::tests::variants_match_the_captured_documents`, run against the captures).
+- `src/metrics.rs`: `/actuator/prometheus` (see §9 for the meters published). With the same
+  request mix on both sides the HTTP timer's label sets are identical.
+- Parity harness, `97-openapi.json` (generated by `scripts/parity/gen/openapi_cases.py`),
+  profiles `local`, `local:ratelimit`, `docker`, `local+server` and `aitesters`: **all identical**
+  (64 checks in the five-profile run, 28 in `local` after the Swagger UI header fixes).
 
 ## 11. Notes from the survey
 

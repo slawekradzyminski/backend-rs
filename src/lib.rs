@@ -27,10 +27,12 @@ pub(crate) mod internal;
 pub(crate) mod json;
 pub mod jwt;
 pub mod logging;
+pub(crate) mod metrics;
 pub(crate) mod mfa;
 pub(crate) mod money;
 pub(crate) mod notifications;
 pub(crate) mod ollama;
+pub(crate) mod openapi;
 pub(crate) mod orders;
 pub(crate) mod params;
 pub(crate) mod password_reset;
@@ -79,6 +81,7 @@ pub struct Inner {
     pub(crate) stock: Arc<Stock>,
     pub(crate) relay: Arc<Relay>,
     pub(crate) traffic: Arc<Traffic>,
+    pub(crate) metrics: Arc<crate::metrics::Metrics>,
 }
 
 #[derive(Clone)]
@@ -131,6 +134,7 @@ impl AppState {
                 pool_for_emails.clone(),
             )),
             emails: Arc::new(Emails::new(&config_for_emails, pool_for_emails)),
+            metrics: Arc::new(crate::metrics::Metrics::default()),
         }))
     }
 
@@ -149,6 +153,7 @@ impl AppState {
             stock: Arc::clone(&self.stock),
             relay: Arc::clone(&self.relay),
             traffic: Arc::clone(&self.traffic),
+            metrics: Arc::clone(&self.metrics),
         }))
     }
 

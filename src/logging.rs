@@ -265,6 +265,7 @@ pub fn init(config: &LoggingConfig) {
         .with(filter)
         .with(console_layer)
         .with(file_layer)
+        .with(crate::metrics::LogEvents)
         .try_init();
 }
 

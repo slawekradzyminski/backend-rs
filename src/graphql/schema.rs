@@ -458,9 +458,36 @@ fn resolver(name: &'static str, ty: TypeRef, resolve: Resolve) -> Field {
             .path_node
             .map_or_else(Vec::new, async_graphql::QueryPathNode::to_string_vec);
         let sink = ctx.data_opt::<ErrorSink>().cloned();
+        let started = std::time::Instant::now();
         match resolve(ctx) {
             FieldFuture::Future(future) => FieldFuture::Future(Box::pin(async move {
-                match (future.await, sink) {
+                let result = future.await;
+                // `graphql.datafetcher`: Spring for GraphQL observes the non-trivial fetchers.
+                let error_type = result.as_ref().err().map_or_else(
+                    || "NONE".to_owned(),
+                    |error| {
+                        error
+                            .extensions
+                            .as_ref()
+                            .and_then(|extensions| extensions.get("classification"))
+                            .map_or_else(
+                                || "INTERNAL_ERROR".to_owned(),
+                                |value| value.to_string().trim_matches('"').to_owned(),
+                            )
+                    },
+                );
+                let outcome = if result.is_ok() { "SUCCESS" } else { "ERROR" };
+                crate::metrics::time(
+                    "graphql_datafetcher",
+                    &[
+                        ("error", "none"),
+                        ("graphql_error_type", &error_type),
+                        ("graphql_field_name", name),
+                        ("graphql_outcome", outcome),
+                    ],
+                    started.elapsed(),
+                );
+                match (result, sink) {
                     (Err(error), Some(sink)) => {
                         sink.push(path, error);
                         Ok(None)

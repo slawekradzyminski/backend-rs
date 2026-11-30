@@ -114,9 +114,17 @@ pub(crate) async fn pipeline(
     request: Request,
     next: Next,
 ) -> Response {
-    let mut response = match firewall::tomcat(request.method(), request.uri()) {
-        Some(rejected) => rejected,
-        None => correlated(state, request, next).await,
+    let mut response = if let Some(rejected) = firewall::tomcat(request.method(), request.uri()) {
+        rejected
+    } else {
+        // `http.server.requests` observes everything Tomcat hands to the filter chain.
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        let started = std::time::Instant::now();
+        let metrics = std::sync::Arc::clone(&state.metrics);
+        let response = correlated(state, request, next).await;
+        metrics.record(&method, &path, &response, started.elapsed());
+        response
     };
     if closes_connection(response.status()) {
         response
@@ -298,12 +306,19 @@ async fn authenticated(
         .extensions()
         .get::<crate::traffic::Unmatched>()
         .is_some();
+    let template = response
+        .extensions()
+        .get::<crate::metrics::RouteTemplate>()
+        .cloned();
     let mut response = match response.extensions().get::<Pending>() {
         // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
         Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
         Some(Pending(failure)) => failure.render(path),
         None => response,
     };
+    if let Some(template) = template {
+        response.extensions_mut().insert(template);
+    }
     if !unmatched {
         // `TrafficOwner`: a handler ran; the capture after the response needs the user (the
         // handler's own choice first, as the sign-in assigns the verified user).
@@ -336,6 +351,7 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::webhooks::routes(&mut routes);
     crate::ollama::routes(&mut routes);
     crate::graphql::routes(&mut routes);
+    crate::openapi::routes(&mut routes);
     crate::traffic::routes(&mut routes, config.traffic.legacy_public_access);
     crate::qr::routes(&mut routes);
     internal::routes(&mut routes);

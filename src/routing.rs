@@ -194,14 +194,27 @@ impl Routes {
         T: 'static,
     {
         let filter = MethodFilter::try_from(method.clone()).expect("a standard HTTP method");
+        // The declared pattern travels with the response, as Spring's best-matching pattern
+        // does, for the `uri` label of the HTTP server metrics.
+        let template: std::sync::Arc<str> = spring_pattern(path).into();
         self.table.mappings.push(Mapping {
             pattern: spring_pattern(path),
             method: Some(method.clone()),
             access,
             mounted: true,
         });
-        self.handlers
-            .push((path.to_owned(), method, axum::routing::on(filter, handler)));
+        let tagged = axum::routing::on(filter, handler).layer(axum::middleware::map_response(
+            move |mut response: axum::response::Response| {
+                let template = std::sync::Arc::clone(&template);
+                async move {
+                    response
+                        .extensions_mut()
+                        .insert(crate::metrics::RouteTemplate(template));
+                    response
+                }
+            },
+        ));
+        self.handlers.push((path.to_owned(), method, tagged));
         self
     }
 

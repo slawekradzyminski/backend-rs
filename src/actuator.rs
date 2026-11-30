@@ -13,7 +13,7 @@
 //! * `GET /actuator` (administrators only, by the URL rules): the discovery document, links to
 //!   the exposed endpoints in Spring's order, absolute URLs from the request.
 //!
-//! `/actuator/prometheus` (slice 13) is not ported yet. The other administrator endpoints (`env`,
+//! `/actuator/prometheus` is `crate::metrics`. The other administrator endpoints (`env`,
 //! `beans`, `conditions`, `configprops`, `loggers`, `mappings`, `metrics`, `scheduledtasks`,
 //! `threaddump`, `sbom`, `flyway`, `logfile`) describe the Java runtime itself and are not
 //! ported: they answer 404 (`PORTING.md` section 9).
@@ -76,8 +76,16 @@ pub(crate) fn routes(config: &Config, routes: &mut Routes) {
     } else {
         routes.rule(&[], "/actuator/info", Access::Public);
     }
-    // Slice 13.
-    routes.rule(&[], "/actuator/prometheus", Access::Public);
+    if management.exposes("prometheus") {
+        routes.route(
+            Method::GET,
+            "/actuator/prometheus",
+            Access::Public,
+            crate::metrics::prometheus,
+        );
+    } else {
+        routes.rule(&[], "/actuator/prometheus", Access::Public);
+    }
     routes.route(Method::GET, "/actuator", Access::Admin, discovery);
     // Every other actuator path, mapped or not.
     routes.rule(&[], "/actuator/{*rest}", Access::Admin);

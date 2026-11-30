@@ -1,0 +1,291 @@
+[
+ {
+  "name": "openapi-json",
+  "method": "GET",
+  "path": "/v3/api-docs",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ },
+ {
+  "name": "openapi-yaml",
+  "method": "GET",
+  "path": "/v3/api-docs.yaml",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-yaml-host",
+  "method": "GET",
+  "path": "/v3/api-docs.yaml",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ],
+  "headers": {
+   "Host": "example.com:8443"
+  },
+  "exact": true
+ },
+ {
+  "name": "openapi-json-host",
+  "method": "GET",
+  "path": "/v3/api-docs",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ],
+  "headers": {
+   "Host": "example.com"
+  }
+ },
+ {
+  "name": "openapi-config",
+  "method": "GET",
+  "path": "/v3/api-docs/swagger-config",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ },
+ {
+  "name": "openapi-unknown-group",
+  "method": "GET",
+  "path": "/v3/api-docs/other",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ },
+ {
+  "name": "openapi-post",
+  "method": "POST",
+  "path": "/v3/api-docs",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ },
+ {
+  "name": "openapi-head",
+  "method": "HEAD",
+  "path": "/v3/api-docs",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ },
+ {
+  "name": "openapi-ui-index.html",
+  "method": "GET",
+  "path": "/swagger-ui/index.html",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui.css",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui.css",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-index.css",
+  "method": "GET",
+  "path": "/swagger-ui/index.css",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-favicon-32x32.png",
+  "method": "GET",
+  "path": "/swagger-ui/favicon-32x32.png",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-favicon-16x16.png",
+  "method": "GET",
+  "path": "/swagger-ui/favicon-16x16.png",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui-bundle.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui-bundle.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui-standalone-preset.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui-standalone-preset.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-initializer.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-initializer.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-oauth2-redirect.html",
+  "method": "GET",
+  "path": "/swagger-ui/oauth2-redirect.html",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-oauth2-redirect.js",
+  "method": "GET",
+  "path": "/swagger-ui/oauth2-redirect.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui-es-bundle.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui-es-bundle.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-swagger-ui-es-bundle-core.js",
+  "method": "GET",
+  "path": "/swagger-ui/swagger-ui-es-bundle-core.js",
+  "profiles": [
+   "local"
+  ],
+  "exact": true
+ },
+ {
+  "name": "openapi-ui-missing",
+  "method": "GET",
+  "path": "/swagger-ui/missing.js",
+  "profiles": [
+   "local"
+  ]
+ },
+ {
+  "name": "openapi-ui-root",
+  "method": "GET",
+  "path": "/swagger-ui/",
+  "profiles": [
+   "local"
+  ]
+ },
+ {
+  "name": "openapi-ui-bare",
+  "method": "GET",
+  "path": "/swagger-ui",
+  "profiles": [
+   "local"
+  ]
+ },
+ {
+  "name": "openapi-ui-html-anonymous",
+  "method": "GET",
+  "path": "/swagger-ui.html",
+  "profiles": [
+   "local"
+  ]
+ },
+ {
+  "name": "openapi-signin",
+  "method": "POST",
+  "path": "/api/v1/users/signin",
+  "profiles": [
+   "local"
+  ],
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"username\": \"admin\", \"password\": \"LocalDemoAdmin123!\"}",
+  "save": {
+   "oadm": "token"
+  }
+ },
+ {
+  "name": "openapi-ui-html-admin",
+  "method": "GET",
+  "path": "/swagger-ui.html",
+  "profiles": [
+   "local"
+  ],
+  "auth": "oadm"
+ },
+ {
+  "name": "openapi-prometheus-anonymous-status",
+  "method": "HEAD",
+  "path": "/actuator/prometheus",
+  "profiles": [
+   "local",
+   "local:ratelimit",
+   "docker",
+   "local+server",
+   "aitesters"
+  ]
+ }
+]

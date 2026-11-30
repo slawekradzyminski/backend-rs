@@ -149,6 +149,18 @@ pub(crate) struct Traffic {
     flush_lock: tokio::sync::Mutex<()>,
     pool: PgPool,
     pub(crate) feed: stomp::Hub,
+    events_dropped: std::sync::atomic::AtomicU64,
+    persistence_dropped: std::sync::atomic::AtomicU64,
+    persistence_failed: std::sync::atomic::AtomicU64,
+}
+
+/// The traffic buffers' meters (`traffic.events.*`, `traffic.persistence.*`).
+pub(crate) struct TrafficMeters {
+    pub events_dropped: u64,
+    pub events_pending: u64,
+    pub persistence_dropped: u64,
+    pub persistence_failed: u64,
+    pub persistence_pending: u64,
 }
 
 impl Traffic {
@@ -166,6 +178,9 @@ impl Traffic {
             flush_lock: tokio::sync::Mutex::new(()),
             pool,
             feed: stomp::Hub::default(),
+            events_dropped: std::sync::atomic::AtomicU64::new(0),
+            persistence_dropped: std::sync::atomic::AtomicU64::new(0),
+            persistence_failed: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -279,6 +294,37 @@ impl Traffic {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if events.len() < usize::try_from(self.config.event_queue_capacity).unwrap_or(1000) {
             events.push_back(event);
+        } else {
+            self.events_dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The current values of the buffers' meters.
+    pub(crate) fn meters(&self) -> TrafficMeters {
+        let length = |queue: usize| u64::try_from(queue).unwrap_or(u64::MAX);
+        TrafficMeters {
+            events_dropped: self
+                .events_dropped
+                .load(std::sync::atomic::Ordering::Relaxed),
+            events_pending: length(
+                self.events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len(),
+            ),
+            persistence_dropped: self
+                .persistence_dropped
+                .load(std::sync::atomic::Ordering::Relaxed),
+            persistence_failed: self
+                .persistence_failed
+                .load(std::sync::atomic::Ordering::Relaxed),
+            persistence_pending: length(
+                self.pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .len(),
+            ),
         }
     }
 
@@ -325,6 +371,9 @@ impl Traffic {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.len() < usize::try_from(self.config.persistence_queue_capacity).unwrap_or(1000) {
             pending.push_back(record);
+        } else {
+            self.persistence_dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -349,6 +398,10 @@ impl Traffic {
             return 0;
         }
         if let Err(error) = self.insert(&batch).await {
+            self.persistence_failed.fetch_add(
+                u64::try_from(batch.len()).unwrap_or(0),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             tracing::warn!(
                 "Could not persist {} traffic records; batch discarded: {error}",
                 batch.len()

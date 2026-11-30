@@ -239,6 +239,7 @@ async fn forgot(
             .emails
             .schedule(id, email, state.config.artemis.email_destination.clone());
     }
+    crate::metrics::increment("password_reset_requested_total", &[]);
     let body = ForgotResponse {
         message: FORGOT_MESSAGE,
         token: token.filter(|_| config.expose_token_in_response),
@@ -320,6 +321,7 @@ async fn reset(
             .emails
             .schedule(id, email, state.config.artemis.email_destination.clone());
     }
+    crate::metrics::increment("password_reset_completed_total", &[]);
     Ok(StatusCode::OK.into_response())
 }
 

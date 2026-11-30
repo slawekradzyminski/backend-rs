@@ -101,6 +101,8 @@ HEADERS = ["Content-Type", "Allow", "Accept-Patch", "Connection", "Content-Langu
 
 # Nondeterministic parts of bodies, replaced on both sides before the diff.
 NORMALISE = [
+    # Absolute URLs naming the side's own port (springdoc's generated server entry).
+    (re.compile(rb"127\.0\.0\.1:2010[12]\b"), b"127.0.0.1:<port>"),
     (re.compile(rb'"timestamp" ?: ?"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"'), b'"timestamp":"<date>"'),
     (re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), b"<uuid>"),
     # JWTs (each side signs with its own key), opaque 43-character tokens and JWK members.

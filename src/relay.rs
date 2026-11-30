@@ -87,6 +87,11 @@ pub(crate) struct Relay {
     backoff: Mutex<Backoff>,
     /// `events.relay.pending`: events not yet published (broker transport).
     pub(crate) pending: AtomicI64,
+    /// `events.relay.published`, `.skipped`, `.failures` and `.duplicates`.
+    pub(crate) published: std::sync::atomic::AtomicU64,
+    pub(crate) skipped: std::sync::atomic::AtomicU64,
+    pub(crate) failures: std::sync::atomic::AtomicU64,
+    pub(crate) duplicates: std::sync::atomic::AtomicU64,
 }
 
 impl Relay {
@@ -108,6 +113,10 @@ impl Relay {
             link: Mutex::new(None),
             backoff: Mutex::new(Backoff::default()),
             pending: AtomicI64::new(0),
+            published: std::sync::atomic::AtomicU64::new(0),
+            skipped: std::sync::atomic::AtomicU64::new(0),
+            failures: std::sync::atomic::AtomicU64::new(0),
+            duplicates: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -225,6 +234,8 @@ impl Relay {
             self.mark_published(&sequences)
                 .await
                 .map_err(|e| ("database", e))?;
+            self.skipped
+                .fetch_add(stale.len() as u64, Ordering::Relaxed);
             tracing::warn!(
                 "Marked {} event(s) recorded before {cutoff} as published without sending them \
                  (events.broker.max-age {:?}); consumers recover them from the feed",
@@ -244,6 +255,8 @@ impl Relay {
         self.mark_published(&sequences)
             .await
             .map_err(|e| ("database", e))?;
+        self.published
+            .fetch_add(fresh.len() as u64, Ordering::Relaxed);
         tracing::debug!(
             "Published {} event(s) up to #{} to {}",
             fresh.len(),
@@ -379,6 +392,7 @@ impl Relay {
     }
 
     async fn fail(&self, what: &str, error: &str) {
+        self.failures.fetch_add(1, Ordering::Relaxed);
         let mut backoff = self.backoff.lock().await;
         backoff.delay = if backoff.delay.is_zero() {
             Duration::from_secs(1)

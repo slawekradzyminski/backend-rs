@@ -361,7 +361,30 @@ async fn execute(
         Err(response) => return response,
     };
     let operation = summary_operation(&request);
+    let operation_type = operation
+        .split(' ')
+        .next()
+        .filter(|kind| ["query", "mutation", "subscription"].contains(kind))
+        .unwrap_or("operation")
+        .to_owned();
+    let started = std::time::Instant::now();
     let outcome = run(&state, principal, request).await;
+    crate::metrics::time(
+        "graphql_request",
+        &[
+            ("error", "none"),
+            ("graphql_operation_type", &operation_type),
+            (
+                "graphql_outcome",
+                if outcome.errors.is_empty() {
+                    "SUCCESS"
+                } else {
+                    "REQUEST_ERROR"
+                },
+            ),
+        ],
+        started.elapsed(),
+    );
     let valid = outcome.data.is_some();
     let codes = summary_codes(&outcome.errors);
     let summary = Summary {

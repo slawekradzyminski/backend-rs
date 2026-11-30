@@ -132,9 +132,12 @@ impl RateLimiter {
             state.count
         };
         let capacity = u64::try_from(policy.capacity).unwrap_or(0);
+        let labels = [("endpoint", endpoint), ("key_type", key_type)];
         if count > capacity {
+            crate::metrics::increment("security_rate_limit_blocked_total", &labels);
             return Err(DomainError::RateLimited(RATE_LIMIT_MESSAGE.to_owned()));
         }
+        crate::metrics::increment("security_rate_limit_allowed_total", &labels);
         Ok(())
     }
 
