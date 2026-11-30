@@ -16,6 +16,7 @@ pub(crate) mod decimal;
 pub(crate) mod domain;
 pub(crate) mod email;
 pub(crate) mod error;
+pub(crate) mod events;
 pub(crate) mod firewall;
 pub mod flyway;
 pub(crate) mod internal;
@@ -26,12 +27,15 @@ pub mod jwt;
 pub mod logging;
 pub(crate) mod mfa;
 pub(crate) mod money;
+pub(crate) mod notifications;
+pub(crate) mod orders;
 pub(crate) mod params;
 pub(crate) mod password_reset;
 pub(crate) mod qr;
 // The guards of the endpoints of slices 3 to 10 are ported with the limiter.
 #[allow(dead_code)]
 pub(crate) mod ratelimit;
+pub(crate) mod relay;
 pub mod routes;
 pub(crate) mod routing;
 pub(crate) mod security;
@@ -40,6 +44,7 @@ pub(crate) mod stock;
 pub mod telemetry;
 pub(crate) mod users;
 pub(crate) mod validation;
+pub(crate) mod webhooks;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -52,6 +57,7 @@ use crate::internal::ServiceTokenGuard;
 use crate::jwt::JwtKeys;
 use crate::mfa::crypto::MfaEncryptor;
 use crate::ratelimit::RateLimiter;
+use crate::relay::Relay;
 use crate::routing::RouteTable;
 use crate::stock::Stock;
 
@@ -66,6 +72,7 @@ pub struct Inner {
     pub(crate) mfa_encryptor: Arc<MfaEncryptor>,
     pub(crate) emails: Arc<Emails>,
     pub(crate) stock: Arc<Stock>,
+    pub(crate) relay: Arc<Relay>,
 }
 
 #[derive(Clone)]
@@ -112,6 +119,7 @@ impl AppState {
                 .expect("a hexadecimal MFA salt (checked at start-up)"),
             ),
             stock: Arc::new(Stock::new(&config_for_emails, pool_for_emails.clone())),
+            relay: Arc::new(Relay::new(&config_for_emails, pool_for_emails.clone())),
             emails: Arc::new(Emails::new(&config_for_emails, pool_for_emails)),
         }))
     }
@@ -129,6 +137,7 @@ impl AppState {
             mfa_encryptor: Arc::clone(&self.mfa_encryptor),
             emails: Arc::clone(&self.emails),
             stock: Arc::clone(&self.stock),
+            relay: Arc::clone(&self.relay),
         }))
     }
 
@@ -141,5 +150,9 @@ impl AppState {
         // `initialStockAfterCommit` asks; then the scheduled retry.
         self.stock.dispatch_soon();
         self.stock.start();
+        crate::orders::lifecycle::start_expiry_job(self);
+        crate::events::start_retention_job(self);
+        crate::relay::start(self);
+        crate::webhooks::delivery::start_retry_job(self);
     }
 }

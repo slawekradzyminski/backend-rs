@@ -256,6 +256,15 @@ struct TaxPreview {
     total_amount: Decimal,
 }
 
+/// `VatCalculator.breakdown`: the rate, the tax contained in `gross` and the net amount.
+#[must_use]
+pub(crate) fn vat_breakdown(gross: Decimal, rate: Decimal) -> (Decimal, Decimal, Decimal) {
+    let gross = money::set_scale(gross, 2);
+    let rate = money::set_scale(rate, 2);
+    let tax = tax_in(gross, rate);
+    (rate, tax, gross - tax)
+}
+
 fn breakdown(country: String, gross: Decimal, rate: Decimal) -> TaxPreview {
     let gross = money::set_scale(gross, 2);
     let rate = money::set_scale(rate, 2);

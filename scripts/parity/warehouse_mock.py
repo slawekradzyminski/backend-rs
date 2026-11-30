@@ -27,6 +27,7 @@ class Ledger:
             self.movements = []
             self.clock = 0
             self.next_id = 1
+            self.reservations = {}
             self.mode = "ok"
             self.log = []
             self.logged = set()
@@ -49,7 +50,10 @@ class Ledger:
         masked = dict(body) if isinstance(body, dict) else body
         if isinstance(masked, dict) and "requestId" in masked and masked.get("requestId"):
             masked["requestId"] = "<uuid>"
-        entry = {"method": method, "path": path, "query": query, "body": masked,
+        if isinstance(masked, dict) and masked.get("reservationId"):
+            masked["reservationId"] = "<uuid>"
+        path_for_log = "/".join("<uuid>" if len(p) == 36 and p.count("-") == 4 else p for p in path.split("/"))
+        entry = {"method": method, "path": path_for_log, "query": query, "body": masked,
                  "bearer": headers.get("Authorization", "").startswith("Bearer "),
                  "requestId": bool(headers.get("X-Request-Id")),
                  "traceparent": bool(headers.get("traceparent"))}
@@ -110,6 +114,42 @@ class Ledger:
                                      body.get("actor"), body.get("reason"), request_id)
             item["requests"][request_id] = movement
             return 201, dict(movement, ledgerVersion=item["version"])
+        if rest == ["reservations"] and method == "POST":
+            # All or nothing; 404 for an unknown product, 409 for the first short one.
+            lines = body.get("lines") or []
+            for line in lines:
+                item = self.items.get(line.get("productId"))
+                if item is None:
+                    return 404, {"message": "Stock item not found", "productId": line.get("productId")}
+                if item["quantity"] < line.get("quantity", 0):
+                    return 409, {"message": "Insufficient stock", "productId": line.get("productId")}
+            reserved = []
+            for line in lines:
+                item = self.items[line["productId"]]
+                item["quantity"] -= line["quantity"]
+                item["version"] += 1
+                self.movement(line["productId"], "ORDER_DEDUCTED", -line["quantity"], item["quantity"],
+                              body.get("username"), "Reservation", None)
+                reserved.append({"productId": line["productId"], "quantity": line["quantity"],
+                                 "quantityAfter": item["quantity"], "ledgerVersion": item["version"]})
+            self.reservations[body.get("reservationId")] = {"lines": reserved, "status": "RESERVED"}
+            return 201, {"reservationId": body.get("reservationId"), "status": "RESERVED", "lines": reserved}
+        if rest[:1] == ["reservations"] and len(rest) == 3 and method == "POST":
+            reservation = self.reservations.get(rest[1])
+            if rest[2] == "confirm":
+                if reservation is None:
+                    return 404, {"message": "Reservation not found"}
+                reservation["status"] = "CONFIRMED"
+                return 200, {"reservationId": rest[1], "status": "CONFIRMED", "lines": reservation["lines"]}
+            if rest[2] == "release":
+                if reservation is not None and reservation["status"] == "RESERVED":
+                    for line in reservation["lines"]:
+                        item = self.items.get(line["productId"])
+                        if item is not None:
+                            item["quantity"] += line["quantity"]
+                            item["version"] += 1
+                    reservation["status"] = "RELEASED"
+                return 200, {"reservationId": rest[1], "status": "RELEASED"}
         if rest == ["movements"] and method == "GET":
             product_id = int(query["productId"][0])
             page, size = int(query.get("page", ["0"])[0]), int(query.get("size", ["20"])[0])

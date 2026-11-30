@@ -477,16 +477,14 @@ async fn forget(state: &AppState, username: &str) -> ApiResult<()> {
 /// the orders, then the user row, as Java does.
 async fn forget_once(state: &AppState, username: &str) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT id FROM cart_items WHERE username = $1 FOR UPDATE")
+    sqlx::query("SELECT id FROM cart_items WHERE username = $1 FOR NO KEY UPDATE")
         .bind(username)
         .fetch_all(&mut *tx)
         .await?;
-    // Slice 6: open orders are cancelled first (stock released, card payments refunded through
-    // the event feed). Until then they are locked and deleted with the others.
-    sqlx::query("SELECT id FROM orders WHERE username = $1 FOR UPDATE")
-        .bind(username)
-        .fetch_all(&mut *tx)
-        .await?;
+    // Open orders are cancelled first, so their stock goes back and card payments are refunded
+    // (through the event feed, whose rows outlive the orders deleted below).
+    let mut effects = crate::events::Effects::default();
+    crate::orders::lifecycle::cancel_open_for_erasure(&mut tx, &mut effects, username).await?;
     let user = store::find_by_username_for_update(&mut tx, username)
         .await?
         .ok_or_else(user_not_found)?;
@@ -560,6 +558,7 @@ async fn forget_once(state: &AppState, username: &str) -> ApiResult<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    effects.run(state).await;
     Ok(())
 }
 

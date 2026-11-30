@@ -260,7 +260,7 @@ impl From<DomainError> for ApiError {
             DomainError::NotFound(message) => ApiError::Custom(StatusCode::NOT_FOUND, message),
             DomainError::Conflict(message) => ApiError::Custom(StatusCode::CONFLICT, message),
             DomainError::Gone(message) => ApiError::Custom(StatusCode::GONE, message),
-            DomainError::BadCredentials(message) => {
+            DomainError::BadCredentials(message) | DomainError::Unprocessable(message) => {
                 ApiError::Custom(StatusCode::UNPROCESSABLE_ENTITY, message)
             }
             DomainError::RateLimited(message) => {

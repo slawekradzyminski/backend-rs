@@ -1,7 +1,8 @@
 //! Loyalty points (`LoyaltyController`, `CartLoyaltyController`, `LoyaltyService`,
 //! `LoyaltyPoints`): the account, its ledger and redeeming points in the cart. One point is
-//! earned per full 1.00 of a paid order and 100 points are worth 1.00. Earning, restoring and
-//! revoking points come with orders (slice 6).
+//! earned per full 1.00 of a paid order and 100 points are worth 1.00. Paid orders earn points
+//! after commit ([`earn_for_order`]); cancellations and refunds restore redeemed points and
+//! revoke earned ones.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -14,8 +15,8 @@ use sqlx::{PgConnection, Row};
 
 use crate::AppState;
 use crate::body;
-use crate::catalog::{PageDto, local_date_time};
-use crate::domain::DomainResult;
+use crate::catalog::{PageDto, local_date_time, local_now};
+use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::params::Query;
 use crate::routing::{Access, Routes};
@@ -74,6 +75,330 @@ pub(crate) async fn balance_of(conn: &mut PgConnection, username: &str) -> Domai
             .fetch_optional(&mut *conn)
             .await?;
     Ok(balance.unwrap_or(0))
+}
+
+/// `LoyaltyPoints.earnedFor`: one point per full 1.00.
+#[must_use]
+pub(crate) fn earned_for(total: Decimal) -> i64 {
+    if total <= Decimal::ZERO {
+        return 0;
+    }
+    i64::try_from(total.floor().mantissa() / 10_i128.pow(total.floor().scale())).unwrap_or(i64::MAX)
+}
+
+/// `LoyaltyPoints.revocableFor`: the share of `earned` that `refunded_so_far` is of `total`,
+/// rounded down.
+#[must_use]
+pub(crate) fn revocable_for(earned: i64, total: Decimal, refunded_so_far: Decimal) -> i64 {
+    if earned <= 0 || total <= Decimal::ZERO || refunded_so_far <= Decimal::ZERO {
+        return 0;
+    }
+    if refunded_so_far >= total {
+        return earned;
+    }
+    let share = (Decimal::from(earned) * refunded_so_far / total).floor();
+    i64::try_from(share.mantissa() / 10_i128.pow(share.scale())).unwrap_or(0)
+}
+
+/// `LoyaltyService.orderReference`.
+#[must_use]
+pub(crate) fn order_reference(order_id: i64) -> String {
+    format!("order:{order_id}")
+}
+
+/// The account's balance, locked (`findByUsernameForUpdate`).
+async fn lock_account(conn: &mut PgConnection, username: &str) -> DomainResult<Option<(i64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT balance, lifetime_earned FROM loyalty_accounts WHERE username = $1 FOR NO KEY UPDATE",
+    )
+    .bind(username)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+async fn set_account(
+    conn: &mut PgConnection,
+    username: &str,
+    balance: i64,
+    lifetime: i64,
+) -> DomainResult<()> {
+    sqlx::query(
+        "UPDATE loyalty_accounts SET balance = $2, lifetime_earned = $3, updated_at = $4 \
+         WHERE username = $1",
+    )
+    .bind(username)
+    .bind(balance)
+    .bind(lifetime)
+    .bind(local_now())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn record(
+    conn: &mut PgConnection,
+    username: &str,
+    kind: &str,
+    points: i64,
+    balance_after: i64,
+    order_id: i64,
+    reference: &str,
+) -> DomainResult<()> {
+    sqlx::query(
+        "INSERT INTO loyalty_transactions (username, type, points, balance_after, order_id, \
+         reference, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(username)
+    .bind(kind)
+    .bind(points)
+    .bind(balance_after)
+    .bind(order_id)
+    .bind(reference)
+    .bind(local_now())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn transaction_points(
+    conn: &mut PgConnection,
+    username: &str,
+    kind: &str,
+    reference: &str,
+) -> DomainResult<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT points FROM loyalty_transactions \
+         WHERE username = $1 AND type = $2 AND reference = $3 LIMIT 1",
+    )
+    .bind(username)
+    .bind(kind)
+    .bind(reference)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+async fn sum_for_order(
+    conn: &mut PgConnection,
+    username: &str,
+    order_id: i64,
+    kind: &str,
+) -> DomainResult<i64> {
+    let sum: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(points), 0)::numeric FROM loyalty_transactions \
+         WHERE username = $1 AND order_id = $2 AND type = $3",
+    )
+    .bind(username)
+    .bind(order_id)
+    .bind(kind)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(i64::try_from(sum.mantissa()).unwrap_or(0))
+}
+
+const CHECKOUT_FAILURE: &str = "Applied loyalty points are no longer available: ";
+
+/// `LoyaltyService.debitForCheckout`: 409 when the balance is too small.
+pub(crate) async fn debit_for_checkout(
+    conn: &mut PgConnection,
+    username: &str,
+    points: i64,
+) -> DomainResult<()> {
+    match lock_account(conn, username).await? {
+        Some((balance, lifetime)) if balance >= points => {
+            set_account(conn, username, balance - points, lifetime).await
+        }
+        _ => Err(DomainError::Conflict(format!(
+            "{CHECKOUT_FAILURE}Insufficient loyalty points"
+        ))),
+    }
+}
+
+/// `LoyaltyService.recordRedemption`: the REDEEMED row of a saved order, once.
+pub(crate) async fn record_redemption(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+) -> DomainResult<()> {
+    let reference = order_reference(order.id);
+    if transaction_points(conn, &order.username, "REDEEMED", &reference)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let balance = balance_of(conn, &order.username).await?;
+    let points = order.points_redeemed.unwrap_or(0);
+    record(
+        conn,
+        &order.username,
+        "REDEEMED",
+        -points,
+        balance,
+        order.id,
+        &reference,
+    )
+    .await
+}
+
+/// `LoyaltyService.restoreRedeemed`: up to `max_points` of what the order redeemed minus
+/// earlier restores; a repeated reference returns the first amount.
+pub(crate) async fn restore_redeemed(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+    max_points: i64,
+    reference: &str,
+) -> DomainResult<i64> {
+    let Some(redeemed) = order.points_redeemed else {
+        return Ok(0);
+    };
+    if max_points <= 0 {
+        return Ok(0);
+    }
+    let Some((balance, lifetime)) = lock_account(conn, &order.username).await? else {
+        return Ok(0);
+    };
+    if let Some(previous) = transaction_points(conn, &order.username, "RESTORED", reference).await?
+    {
+        return Ok(previous);
+    }
+    let restored_before = sum_for_order(conn, &order.username, order.id, "RESTORED").await?;
+    let points = (redeemed - restored_before).min(max_points);
+    if points <= 0 {
+        return Ok(0);
+    }
+    set_account(conn, &order.username, balance + points, lifetime).await?;
+    record(
+        conn,
+        &order.username,
+        "RESTORED",
+        points,
+        balance + points,
+        order.id,
+        reference,
+    )
+    .await?;
+    Ok(points)
+}
+
+/// `LoyaltyService.restorablePoints`.
+pub(crate) async fn restorable_points(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+) -> DomainResult<i64> {
+    let Some(redeemed) = order.points_redeemed else {
+        return Ok(0);
+    };
+    let restored = sum_for_order(conn, &order.username, order.id, "RESTORED").await?;
+    Ok((redeemed - restored).max(0))
+}
+
+/// `LoyaltyService.revokeEarned`: takes back the share of the earned points that matches the
+/// share of the total refunded so far; never below a zero balance.
+pub(crate) async fn revoke_earned(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+    reference: &str,
+    refunded_so_far: Decimal,
+) -> DomainResult<i64> {
+    let username = &order.username;
+    let earned = sum_for_order(conn, username, order.id, "EARNED").await?;
+    if earned <= 0 {
+        return Ok(0);
+    }
+    let Some((balance, lifetime)) = lock_account(conn, username).await? else {
+        return Ok(0);
+    };
+    if let Some(previous) = transaction_points(conn, username, "REVOKED", reference).await? {
+        return Ok(-previous);
+    }
+    let revoked_before = -sum_for_order(conn, username, order.id, "REVOKED").await?;
+    let due = revocable_for(earned, order.total_amount, refunded_so_far) - revoked_before;
+    let points = due.min(balance);
+    if points <= 0 {
+        return Ok(0);
+    }
+    set_account(conn, username, balance - points, lifetime).await?;
+    record(
+        conn,
+        username,
+        "REVOKED",
+        -points,
+        balance - points,
+        order.id,
+        reference,
+    )
+    .await?;
+    Ok(points)
+}
+
+/// `LoyaltyAccountCreator.ensureExists`: in its own transaction, a concurrent creation is fine.
+async fn ensure_exists(state: &AppState, username: &str) -> DomainResult<()> {
+    let now = local_now();
+    sqlx::query(
+        "INSERT INTO loyalty_accounts (username, balance, lifetime_earned, created_at, updated_at) \
+         VALUES ($1, 0, 0, $2, $2) ON CONFLICT (username) DO NOTHING",
+    )
+    .bind(username)
+    .bind(now)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// `LoyaltyService.earnForOrder` (after the paying transaction committed, in its own): one point
+/// per full 1.00 of the part not paid with points, once per order, then the
+/// `LOYALTY_POINTS_EARNED` email.
+pub(crate) async fn earn_for_order(state: &AppState, order_id: i64) -> DomainResult<i64> {
+    let mut tx = state.pool.begin().await?;
+    let Some(order) = crate::orders::find(&mut tx, order_id, true).await? else {
+        return Ok(0);
+    };
+    if order.status == "CANCELLED" || order.status == "PENDING" {
+        return Ok(0);
+    }
+    let points = earned_for(order.total_amount - order.points_amount.unwrap_or(Decimal::ZERO));
+    if points == 0 {
+        return Ok(0);
+    }
+    let username = order.username.clone();
+    let reference = order_reference(order_id);
+    ensure_exists(state, &username).await?;
+    let (balance, lifetime) = lock_account(&mut tx, &username)
+        .await?
+        .ok_or_else(|| DomainError::Internal(format!("loyalty account of {username} vanished")))?;
+    if transaction_points(&mut tx, &username, "EARNED", &reference)
+        .await?
+        .is_some()
+    {
+        return Ok(0);
+    }
+    let balance = balance + points;
+    set_account(&mut tx, &username, balance, lifetime + points).await?;
+    record(
+        &mut tx, &username, "EARNED", points, balance, order_id, &reference,
+    )
+    .await?;
+    let mut effects = crate::events::Effects::default();
+    crate::notifications::request(
+        state,
+        &mut tx,
+        &mut effects,
+        crate::notifications::Request::new(
+            Some(crate::json::name_uuid_from_bytes(
+                format!("loyalty-earned:{reference}").as_bytes(),
+            )),
+            &username,
+            "LOYALTY_POINTS_EARNED",
+            &[
+                ("points", points.to_string()),
+                ("balance", balance.to_string()),
+                ("orderId", order_id.to_string()),
+            ],
+        ),
+    )
+    .await?;
+    tx.commit().await?;
+    effects.run(state).await;
+    Ok(points)
 }
 
 #[derive(Debug, Serialize)]

@@ -7,9 +7,6 @@
 //! * 404 and 409: [`LedgerError::Rejected`] with warehouse-service's `message` and `productId`;
 //! * anything else (5xx, other statuses, timeouts, connection errors, unreadable bodies):
 //!   [`LedgerError::Unavailable`], which callers answer with 503 `Inventory service unavailable`.
-//!
-//! The reservation calls of checkout (`reserve`, `confirm`, `release`) come with the orders
-//! (slice 6).
 
 use chrono::NaiveDateTime;
 use serde::Serialize;
@@ -70,6 +67,14 @@ impl From<LedgerError> for DomainError {
             }
         }
     }
+}
+
+/// `ReservedLineDto`: a product's level after the reservation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReservedLine {
+    pub product_id: i64,
+    pub quantity_after: i32,
+    pub ledger_version: i64,
 }
 
 /// `AdjustStockRequestDto`.
@@ -182,6 +187,73 @@ impl LedgerClient {
             base_url: config.url.trim_end_matches('/').to_owned(),
             bearer_token,
         }
+    }
+
+    /// 2.1: deducts every line or nothing; 409 for the first short product, 404 for an unknown
+    /// one. The reply's lines carry the levels the projection takes.
+    pub(crate) async fn reserve(
+        &self,
+        reservation_id: Uuid,
+        username: &str,
+        lines: &[(i64, i32)],
+    ) -> Result<Vec<ReservedLine>, LedgerError> {
+        let request = serde_json::json!({
+            "reservationId": reservation_id,
+            "username": username,
+            "lines": lines
+                .iter()
+                .map(|(product_id, quantity)| serde_json::json!({
+                    "productId": product_id,
+                    "quantity": quantity,
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let body = self
+            .call(
+                reqwest::Method::POST,
+                &format!("{BASE_PATH}/reservations"),
+                Some(request.to_string()),
+            )
+            .await?;
+        let Some(lines) = body["lines"].as_array() else {
+            return Ok(Vec::new());
+        };
+        Ok(lines
+            .iter()
+            .filter_map(|line| {
+                Some(ReservedLine {
+                    product_id: long(&line["productId"])?,
+                    quantity_after: int(&line["quantityAfter"])?,
+                    ledger_version: long(&line["ledgerVersion"])?,
+                })
+            })
+            .collect())
+    }
+
+    /// 2.2: ties the reservation to the order; idempotent.
+    pub(crate) async fn confirm(
+        &self,
+        reservation_id: Uuid,
+        order_id: i64,
+    ) -> Result<(), LedgerError> {
+        self.call(
+            reqwest::Method::POST,
+            &format!("{BASE_PATH}/reservations/{reservation_id}/confirm"),
+            Some(serde_json::json!({ "orderId": order_id }).to_string()),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 2.3: puts back the stock of an unconfirmed reservation; idempotent.
+    pub(crate) async fn release(&self, reservation_id: Uuid) -> Result<(), LedgerError> {
+        self.call(
+            reqwest::Method::POST,
+            &format!("{BASE_PATH}/reservations/{reservation_id}/release"),
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// 2.4: an admin adjustment, with the ledger version after it.

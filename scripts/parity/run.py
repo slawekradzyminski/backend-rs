@@ -40,6 +40,7 @@ A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "a
              value: key order, layout and the text of equal numbers are not observed by any
              consumer, see PORTING.md section 9);
   "mask_delivery" email-event statuses and failure reasons masked (the random training delay);
+  "sign"     [secret, offsetSeconds]: an X-Payment-Signature for the body, signed now;
   "db"       instead of a request: a query run on both databases, its rows compared;
   "profiles" the runs the case belongs to ("local", "aitesters", "local+server" (profiles local
              and server), or a variant such as "local:ratelimit"). Without it a case runs in every run without a variant.
@@ -48,6 +49,8 @@ nothing differs.
 """
 
 import decimal
+import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -90,7 +93,7 @@ HEADERS = ["Content-Type", "Allow", "Accept-Patch", "Connection", "Content-Langu
            "X-Content-Type-Options", "X-XSS-Protection", "Cache-Control", "Pragma", "Expires",
            "X-Frame-Options", "WWW-Authenticate", "Location", "ETag", "Content-Disposition", "Access-Control-Allow-Origin",
            "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
-           "Access-Control-Allow-Credentials", "Access-Control-Max-Age"]
+           "Access-Control-Allow-Credentials", "Access-Control-Max-Age", "Idempotent-Replayed"]
 
 # Nondeterministic parts of bodies, replaced on both sides before the diff.
 NORMALISE = [
@@ -109,6 +112,17 @@ NORMALISE = [
     # Gift card codes are random on each side.
     (re.compile(rb"GC-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}"), b"GC-<code>"),
     (re.compile(rb"<div id='created'>[^<]*</div>"), b"<div id='created'><date></div>"),
+    # Webhooks: random signing secrets and inbox tokens, signatures, attempt durations, the
+    # instants inside signed payloads (escaped JSON) and the propagated trace context.
+    (re.compile(rb"whsec_[A-Za-z0-9_-]{43}"), b"whsec_<secret>"),
+    (re.compile(rb"(?i)inbox://[A-Za-z0-9_-]{32}"), b"inbox://<token>"),
+    (re.compile(rb'"token" ?: ?"[A-Za-z0-9_-]{32}"'), b'"token":"<token>"'),
+    (re.compile(rb"t=\d+,v1=[0-9a-f]{64}"), b"t=<t>,v1=<signature>"),
+    (re.compile(rb'"durationMs" ?: ?\d+'), b'"durationMs":0'),
+    (re.compile(rb'\\"\d{4}-\d\d-\d\dT[0-9:.]+Z\\"'), rb'\\"<instant>\\"'),
+    (re.compile(rb"00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]"), b"<traceparent>"),
+    # The trace and span ids of the request that wrote a feed event.
+    (re.compile(rb'"(traceId|spanId)" ?: ?"[0-9a-f]{16,32}"'), rb'"\1":"<id>"'),
     (re.compile(rb"data:image/png;base64,[A-Za-z0-9+/=]+"), b"data:image/png;base64,<png>"),
     (re.compile(rb"(?<![A-Z2-7])[A-Z2-7]{32}(?![A-Z2-7])"), b"<secret>"),
     (re.compile(rb"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){4}"), b"<recovery-code>"),
@@ -406,8 +420,13 @@ def run_db_case(profile, case):
         return
     failures.append(name)
     print(f"DIFF {name}: {case['db']}")
-    print(f"  java: {seen['java']!r}"[:3000])
-    print(f"  rust: {seen['rust']!r}"[:3000])
+    java_rows, rust_rows = seen["java"].splitlines(), seen["rust"].splitlines()
+    for index in range(max(len(java_rows), len(rust_rows))):
+        java_row = java_rows[index] if index < len(java_rows) else "<none>"
+        rust_row = rust_rows[index] if index < len(rust_rows) else "<none>"
+        if java_row != rust_row:
+            print(f"  row {index} java: {java_row}"[:1500])
+            print(f"  row {index} rust: {rust_row}"[:1500])
 
 
 def run_ledger_case(profile, case):
@@ -454,6 +473,12 @@ def run_case(profile, case):
         if "auth" in case:
             headers["Authorization"] = "Bearer " + str(VARS[side].get(case["auth"], ""))
         path, body = substitute(side, case["path"]), substitute(side, case.get("body"))
+        if "sign" in case:
+            # payment-service's X-Payment-Signature over "t.body" (secret, offset seconds).
+            secret, offset = case["sign"]
+            stamp = int(time.time()) + offset
+            digest = hmac.new(secret.encode(), f"{stamp}.{body or ''}".encode(), hashlib.sha256).hexdigest()
+            headers["X-Payment-Signature"] = f"t={stamp},v1={digest}"
         for _ in range(case.get("repeat", 1) - 1):
             send(side, case["method"], path, headers, body)
         status, raw_headers, content = send(side, case["method"], path, headers, body)
@@ -481,6 +506,20 @@ def run_case(profile, case):
             if isinstance(report.get("errors"), list):
                 report["errors"].sort(key=lambda e: (e.get("row", 0), e.get("field", ""), e.get("message", "")))
                 content = json.dumps(report).encode()
+        if case.get("sort_items") and status == 200:
+            # A list of orders: items inside each come in the join plan's order (PORTING.md section 9).
+            orders = json.loads(content)
+            for order in orders if isinstance(orders, list) else orders.get("content", []):
+                order.get("items", []).sort(key=lambda item: item.get("id") or item.get("productId"))
+            content = json.dumps(orders).encode()
+        if case.get("unordered_page") and status == 200:
+            # A page of orders: ids first, unsorted (physical order on each side).
+            page = json.loads(content)
+            page["content"].sort(key=lambda item: item["id"])
+            # Items inside an order come in the join plan's order (PORTING.md section 9).
+            for order in page["content"]:
+                order.get("items", []).sort(key=lambda item: item.get("id") or item.get("productId"))
+            content = json.dumps(page).encode()
         if case.get("unordered") and status == 200:
             # Physical row order (no ORDER BY in Java) depends on each server's page usage.
             content = json.dumps(sorted(json.loads(content), key=lambda item: item["id"])).encode()

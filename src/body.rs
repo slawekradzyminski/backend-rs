@@ -116,6 +116,42 @@ fn media_type(value: &str) -> Option<(String, String)> {
 
 /// Steps 1 to 3 of the module documentation: the body as a JSON object.
 pub(crate) fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, ApiError> {
+    let body = check_json(headers, body)?;
+    let root = match parse_root(body) {
+        Ok(root) => root,
+        // Jackson accepts escaped lone surrogates; Java then writes them as `?` (UTF-8 encoding
+        // of a Java string), which is what the rest of the backend sees.
+        Err(()) => match replace_lone_surrogates(body) {
+            Some(fixed) => parse_root(&fixed).map_err(|()| malformed())?,
+            None => return Err(malformed()),
+        },
+    };
+    match root {
+        Root::Null => Err(missing()),
+        Root::Object(object) => Ok(object),
+        Root::Other => Err(malformed()),
+    }
+}
+
+/// A body bound to a scalar type (`@RequestBody OrderStatus`): steps 1 and 2, then any JSON
+/// value; `null` is a missing body.
+pub(crate) fn read_root(headers: &HeaderMap, body: &[u8]) -> Result<Value, ApiError> {
+    let body = check_json(headers, body)?;
+    let value: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => match replace_lone_surrogates(body) {
+            Some(fixed) => serde_json::from_slice(&fixed).map_err(|_| malformed())?,
+            None => return Err(malformed()),
+        },
+    };
+    if value.is_null() {
+        return Err(missing());
+    }
+    Ok(value)
+}
+
+/// Steps 1 and 2: a JSON content type and a non-empty body (without a UTF-8 byte order mark).
+fn check_json<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<&'a [u8], ApiError> {
     match headers.get(header::CONTENT_TYPE) {
         None => {
             if body.is_empty() {
@@ -150,21 +186,7 @@ pub(crate) fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, Ap
     if body.is_empty() {
         return Err(missing());
     }
-    let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
-    let root = match parse_root(body) {
-        Ok(root) => root,
-        // Jackson accepts escaped lone surrogates; Java then writes them as `?` (UTF-8 encoding
-        // of a Java string), which is what the rest of the backend sees.
-        Err(()) => match replace_lone_surrogates(body) {
-            Some(fixed) => parse_root(&fixed).map_err(|()| malformed())?,
-            None => return Err(malformed()),
-        },
-    };
-    match root {
-        Root::Null => Err(missing()),
-        Root::Object(object) => Ok(object),
-        Root::Other => Err(malformed()),
-    }
+    Ok(body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body))
 }
 
 /// The root value: its raw text decides the type first, so that only objects go through the

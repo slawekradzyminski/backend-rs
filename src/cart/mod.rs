@@ -319,7 +319,7 @@ async fn add_item(
     };
     // Locked: two parallel adds to the same line both count.
     let line: Option<(i64, i32)> = sqlx::query_as(
-        "SELECT id, quantity FROM cart_items WHERE username = $1 AND product_id = $2 FOR UPDATE",
+        "SELECT id, quantity FROM cart_items WHERE username = $1 AND product_id = $2 FOR NO KEY UPDATE",
     )
     .bind(username)
     .bind(product_id)
@@ -408,7 +408,7 @@ async fn update_item(
     let line: Option<(i64, i32, Decimal, Decimal, i32)> = sqlx::query_as(
         "SELECT c.id, c.quantity, c.price, p.price, p.stock_quantity FROM cart_items c \
          JOIN products p ON p.id = c.product_id \
-         WHERE c.username = $1 AND c.product_id = $2 FOR UPDATE OF c",
+         WHERE c.username = $1 AND c.product_id = $2 FOR NO KEY UPDATE OF c",
     )
     .bind(username)
     .bind(product_id)

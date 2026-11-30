@@ -239,6 +239,9 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::email::routes(&mut routes);
     crate::catalog::routes(&mut routes);
     crate::cart::routes(&mut routes);
+    crate::orders::routes(&mut routes);
+    crate::events::routes(&mut routes);
+    crate::webhooks::routes(&mut routes);
     crate::qr::routes(&mut routes);
     internal::routes(&mut routes);
     chain_rules(config, &mut routes);

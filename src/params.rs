@@ -118,7 +118,7 @@ impl Query {
 }
 
 /// `ArgumentMismatchMessages.abbreviate`: at most 100 characters (UTF-16 units) echoed.
-fn abbreviate(value: &str) -> String {
+pub(crate) fn abbreviate(value: &str) -> String {
     let units: Vec<u16> = value.encode_utf16().collect();
     if units.len() <= 100 {
         value.to_owned()

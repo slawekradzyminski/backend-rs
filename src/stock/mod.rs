@@ -11,8 +11,8 @@
 //!   transaction open; the outcome is written in another short transaction.
 //! * The projection (`StockProjection`): applies a level only when its ledger version is newer.
 //!
-//! Back-in-stock notifications (`StockReplenishedEvent`) come with the notifications of slices
-//! 5 and 6; the projection logs where Java publishes the event.
+//! A level that takes a product from 0 to more is reported to the caller, which queues the
+//! back-in-stock notifications (`StockReplenishedEvent`) after its commit.
 
 pub(crate) mod ledger;
 
@@ -102,28 +102,29 @@ async fn record(
     Ok(id)
 }
 
-/// `StockProjection.apply` on a product the transaction locks: false for an unknown product or
-/// a level that is not newer. Only a changed quantity writes the row (version and `updated_at`
-/// move exactly when the stock does).
+/// `StockProjection.apply` on a product the transaction locks: `None` for an unknown product or
+/// a level that is not newer, otherwise whether the product came back in stock (0 to more,
+/// Java's `StockReplenishedEvent`, which the caller queues after commit). Only a changed
+/// quantity writes the row (version and `updated_at` move exactly when the stock does).
 pub(crate) async fn apply_level(
     conn: &mut PgConnection,
     product_id: i64,
     quantity: i32,
     ledger_version: i64,
-) -> DomainResult<bool> {
+) -> DomainResult<Option<bool>> {
     let row = sqlx::query(
-        "SELECT stock_quantity, stock_ledger_version FROM products WHERE id = $1 FOR UPDATE",
+        "SELECT stock_quantity, stock_ledger_version FROM products WHERE id = $1 FOR NO KEY UPDATE",
     )
     .bind(product_id)
     .fetch_optional(&mut *conn)
     .await?;
     let Some(row) = row else {
-        return Ok(false);
+        return Ok(None);
     };
     let previous: i32 = row.try_get("stock_quantity")?;
     let current_version: i64 = row.try_get("stock_ledger_version")?;
     if ledger_version <= current_version {
-        return Ok(false);
+        return Ok(None);
     }
     let advanced = sqlx::query(
         "UPDATE products SET stock_ledger_version = $2 WHERE id = $1 AND stock_ledger_version < $2",
@@ -134,10 +135,10 @@ pub(crate) async fn apply_level(
     .await?
     .rows_affected();
     if advanced == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     if previous == quantity {
-        return Ok(true);
+        return Ok(Some(false));
     }
     sqlx::query(
         "UPDATE products SET stock_quantity = $2, version = version + 1, updated_at = $3 \
@@ -148,11 +149,7 @@ pub(crate) async fn apply_level(
     .bind(crate::catalog::local_now())
     .execute(&mut *conn)
     .await?;
-    if previous == 0 && quantity > 0 {
-        // StockReplenishedEvent: back-in-stock emails arrive with the notifications (slices 5-6).
-        tracing::info!("Product {product_id} is back in stock");
-    }
-    Ok(true)
+    Ok(Some(previous == 0 && quantity > 0))
 }
 
 /// A claimed command, detached from its row.
@@ -176,6 +173,7 @@ pub(crate) struct Stock {
     enabled: bool,
     retry_interval: Duration,
     initial_delay: Duration,
+    abandoned_async: bool,
 }
 
 impl Stock {
@@ -187,6 +185,7 @@ impl Stock {
             enabled: config.warehouse.stock_commands_enabled,
             retry_interval: config.warehouse.stock_commands_retry_interval,
             initial_delay: config.warehouse.stock_commands_initial_delay,
+            abandoned_async: config.warehouse.abandoned_reservations_async,
         }
     }
 
@@ -252,6 +251,58 @@ impl Stock {
         match claimed {
             Some(command) => self.send(command).await,
             None => false,
+        }
+    }
+
+    /// `sendPendingInitialStock`: the oldest pending `INITIAL_STOCK` command of the product sent
+    /// now; false when there is none or the send failed.
+    pub(crate) async fn send_pending_initial_stock(&self, product_id: i64) -> bool {
+        let pending: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT id FROM stock_command_outbox WHERE product_id = $1 \
+             AND command = 'INITIAL_STOCK' AND status = 'PENDING' ORDER BY id ASC LIMIT 1",
+        )
+        .bind(product_id)
+        .fetch_optional(&self.pool)
+        .await;
+        match pending {
+            Ok(Some(id)) => self.send_now(id).await,
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(
+                    "Pending initial stock of product {product_id} not readable: {error}"
+                );
+                false
+            }
+        }
+    }
+
+    /// `AbandonedReservations.release`: gives back a reservation whose reserve call had an
+    /// unknown outcome, in the background (or at once with
+    /// `warehouse.abandoned-reservations.async=false`). Best effort: the reaper is the backstop.
+    pub(crate) async fn release_abandoned(self: &Arc<Self>, reservation_id: Uuid) {
+        let stock = Arc::clone(self);
+        let work = async move {
+            match stock.ledger.release(reservation_id).await {
+                Ok(()) => tracing::info!(
+                    "Released stock reservation {reservation_id} after its reserve call failed"
+                ),
+                Err(error) => tracing::warn!(
+                    "Could not release stock reservation {reservation_id} after its reserve call \
+                     failed; warehouse-service's reaper will: {}",
+                    error.message()
+                ),
+            }
+        };
+        if self.abandoned_async {
+            let scope = crate::correlation::current();
+            tokio::spawn(async move {
+                match scope {
+                    Some(scope) => crate::correlation::run(scope, work).await,
+                    None => work.await,
+                }
+            });
+        } else {
+            work.await;
         }
     }
 
@@ -367,6 +418,7 @@ impl Stock {
             .await
             .map_err(|error: LedgerError| error.message())?;
         let mut tx = self.pool.begin().await.map_err(|error| error.to_string())?;
+        // A new item starts at the product's own quantity, so it never comes back in stock here.
         apply_level(
             &mut tx,
             command.product_id,

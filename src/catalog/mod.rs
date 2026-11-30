@@ -323,7 +323,7 @@ pub(crate) async fn lock_product(
     id: i64,
 ) -> DomainResult<Option<Product>> {
     let row = sqlx::query(&format!(
-        "SELECT {PRODUCT_COLUMNS} FROM products WHERE id = $1 FOR UPDATE"
+        "SELECT {PRODUCT_COLUMNS} FROM products WHERE id = $1 FOR NO KEY UPDATE"
     ))
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -435,8 +435,13 @@ pub(crate) async fn adjust_stock(
         (movement.ledger_version, movement.movement.quantity_after)
     {
         let mut tx = state.pool.begin().await?;
-        stock::apply_level(&mut tx, product_id, quantity, version).await?;
+        let replenished = stock::apply_level(&mut tx, product_id, quantity, version).await?;
         tx.commit().await?;
+        if replenished == Some(true) {
+            let mut effects = crate::events::Effects::default();
+            effects.push(crate::events::AfterCommit::StockReplenished(product_id));
+            effects.run(state).await;
+        }
     }
     Ok(movement.movement)
 }

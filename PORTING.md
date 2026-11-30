@@ -223,9 +223,9 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 3 | MFA and password reset (**done**) | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox; the `email` queue producer (AMQP 1.0) and the email retry job | MFA parity cases; a secret encrypted by Java decrypts in Rust |
 | 4 | Catalog and inventory (**done**) | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
 | 5 | Cart and tenders (**done**) | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
-| 6 | Orders and fulfilment | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
-| 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
-| 8 | Webhooks | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
+| 6 | Orders and fulfilment (**done**) | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
+| 7 | Broker (**done**) | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
+| 8 | Webhooks (**done**) | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
 | 9 | Traffic | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
 | 10 | Ollama proxy | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
 | 11 | GraphQL | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
@@ -263,26 +263,17 @@ Each difference is recorded here with a test.
 | `LocalDateTime` request fields (coupon validity, gift card expiry) | Jackson's `LocalDateTimeDeserializer`: ISO strings, also arrays like `[2026,12,1,10,0]` and a few lenient forms | ISO-8601 local date-time strings only (`2026-12-01T10:00[:00[.f]]`); anything else is `Must be a valid ISO-8601 date-time` | The frontend and the e2e suite send ISO strings; the error text is Java's (`body::tests`, parity `cart-coupon-create-bad-date`). |
 | JSON text layout | Jackson's `DefaultPrettyPrinter` under `local`, `docker` and `server` (`"key" : value`, `[ 1 ]`, `{ }`), compact under `aitesters`; doubles as `Double.toString` (`1.0E7`); `\u001F` upper-case escapes | compact `serde_json` output in every profile (also the `email` queue payload and `email_event.payload`); doubles in `serde_json`'s form; decimals keep their scale | Every consumer parses JSON; the l20 course and e2e assert values, not layout (`json::tests`, parity compares by parsed value). |
 | Configuration sources | Spring's relaxed binding accepts any property under several names (`SPRING_GRPC_SERVER_ADDRESS` and `GRPC_HOST`, `SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_CAPACITY` and `SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY`), resolves `${...}` placeholders inside values and reports bad values as binding failures | one variable per setting: the `${VAR:default}` name the YAML documents, otherwise the property's upper-case name; values are taken literally; profile defaults are tables keyed by those names; errors read `NAME=value: ...` | Every name the compose files, Ansible and the scripts pass is still read (checked against awesome-localstack, the e2e and course repos); only the unused alternative spellings are gone (`config::tests`, `config::properties::tests`). |
+| Event broker transport | `JmsTemplate` (core protocol) sends each batch of up to 100 events in one transacted session; a duplicate id fails the transaction (`AMQ222059`) and the batch is resent one by one | AMQP 1.0 (`fe2o3-amqp`, as the sibling services) to the multicast address with the `topic` capability, each message settled by the broker before the next; the broker drops a duplicate id silently | Consumers see the same body, `type`, `eventId`, `sequence`, `orderId`, group (`_AMQ_GROUP_ID=order-N`), `_AMQ_DUPL_ID`, `JMSCorrelationID` and `traceparent`; the transport adds its own properties (`NATIVE_MESSAGE_ID`, `JMS_AMQP_*` instead of `__AMQ_CID`, `_AMQ_ROUTING_TYPE`) (`scripts/parity/event_broker.py`). |
+| Webhook URL parsing | `java.net.URI` | the WHATWG parser (`url`), with the host taken as written for the messages | Every URL a consumer sends parses the same; only exotic forms differ (numeric IPv4 shorthands such as `0x7f.1` are refused either way: unresolvable in Java, loopback in Rust) (`webhooks::policy::tests`, parity `wh-create-*`). |
+| Webhook HTTP client | a hand-written HTTP/1.1 client on a socket connected to the vetted address (8 KB header cap, SNI and host name verification by the JDK) | `reqwest` (rustls) pinned to the vetted addresses with `resolve_to_addrs`, no redirects, one deadline, 4 KB of the body read; `Request failed: <cause>` carries the client's text | Same targets and outcomes; only the wording of connection failures differs. Parity delivers to built-in inboxes only, so nothing leaves the machine. |
+| Item order inside an order | `order_items` rows in the order the database plan returns them: the fetch join (`orders LEFT JOIN order_items LEFT JOIN products`, no `ORDER BY`) for order reads, the lazy collection for orders loaded by id | the same two query shapes (one order bound as `o.id = $1`, several as `= ANY`), so a single order reads in Java's order; for a page of several orders the plan can still pick another join order | The list carries ids; no consumer depends on the position of an item. Parity compares pages with items sorted (`unordered_page`), single orders exactly. |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
 (slice 13); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`;
-the notification emails of `notifications.delivery=email` and back-in-stock emails (slices 5-6;
-the email service they use is in place); cancelling a deleted user's open orders
-before their rows go (slice 6: `UserService.forget` releases stock and refunds card payments
-through the event feed; until then right-to-be-forgotten and the admin delete remove the
-orders like the closed ones); re-masking stored traffic below masking rules version 1
-(slice 9; the version row is set to 1 when no traffic is stored);
-`TrafficOwner` on sign-in (slice 9); back-in-stock notifications (`StockReplenishedEvent` when
-the projection goes from 0 to more, so `wishlist_items.last_notified_at` stays null; slices 5-6;
-`stock::apply_level` logs where Java publishes the event); the warehouse reservation calls of
-checkout (`reserve`, `confirm`, `release`) and its `sendPendingInitialStock` safety net (slice 6);
-`/internal/v1/products` and the order endpoints of `/internal/v1` (slice 6); the
-`GIFT_CARD_ISSUED` notification of a gift card issued to a recipient (slice 6, with the other
-customer notifications; `cart::gift_cards::issue` logs instead); checkout's use of the cart's
-coupon, gift card and points, and the earning, restoring and revoking of points (slice 6); the catalog's
-GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call `catalog::create`, `update`,
-`delete` and `adjust_stock`).
+re-masking stored traffic below masking rules version 1 (slice 9; the version row is set to 1
+when no traffic is stored); `TrafficOwner` on sign-in (slice 9); the catalog's and orders' GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call
+`catalog::create`, `update`, `delete`, `adjust_stock` and the `orders` services).
 
 **List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
 return the table's physical order, and both only rewrite a row when a value changes
@@ -567,6 +558,82 @@ What the Java image showed (all now in tests or parity cases):
   same setup as slice 4: **142 passed, 1 failed**. The failure is still `product-id-movements`
   "records order deduction and cancellation restoration"; its fixture now gets past the cart
   and stops at `POST /api/v1/orders` (404, slice 6).
+
+### Slice 6 (2026-11-30)
+
+- Written in this session without a subagent. New modules: `orders` (checkout saga, lifecycle,
+  synchronous listeners, payments and refunds, the internal order API), `events` (recording,
+  feed positions, the internal feed and its retention job), `notifications` (renderer, feed
+  recorder, email delivery after commit, back-in-stock). Java's `AFTER_COMMIT` listeners are
+  `events::Effects`, run by the caller after its commit; the synchronous `@EventListener`s run
+  inside `events::publish` in Spring's component-scan order (payment before tender).
+- Seams closed: checkout spends the cart's coupon, gift card and points; cancellations and
+  refunds restore them and revoke earned points; paid orders earn points after commit and email
+  `LOYALTY_POINTS_EARNED`; `GIFT_CARD_ISSUED`, `PAYMENT_RECEIVED`, `PAYMENT_FAILED`, the
+  warehouse templates and back-in-stock notifications go out as emails or, with
+  `notifications.delivery=feed`, as `notification.requested` events; right-to-be-forgotten and
+  the admin delete cancel open orders first (stock restore and card refund events);
+  `GET /internal/v1/products`.
+- Found by the l20 run: Hibernate's `PESSIMISTIC_WRITE` on PostgreSQL is `FOR NO KEY UPDATE`.
+  With plain `FOR UPDATE`, concurrent checkouts of one product deadlocked (the `order_items`
+  insert takes `FOR KEY SHARE` on the product, the projection then locks it), and the saga
+  retried until `409 Cart changed during checkout`. Every lock Java takes through JPA now uses
+  `FOR NO KEY UPDATE`.
+- `cargo test`: unit tests for the payload format, feed parameters, the request hash and
+  patterns, status and fulfilment transitions, the signature verifier, payment result binding
+  and the email texts.
+- Parity harness, binary against `bc90224a5839`, case file `50-orders.json` (generated by
+  `scripts/parity/gen/order_cases.py`), profile `local` (the only one with service tokens and a
+  payment secret): **183/183 identical** before the four `/internal/v1/products` cases were
+  added. Covered: checkout validation, idempotency keys (replay with `Idempotent-Replayed`,
+  other address 409, bad keys), projection 409, ledger 503 with the abandoned release, the
+  ledger calls each side made, order reads and pages, status changes (root enum bodies,
+  forward-only rules, fulfilment block), coupon redemption and release, VAT, a fully tendered
+  order paid after commit, payment results (signature, malformed and invalid bodies, 422 amount,
+  capture, replay, failure), the internal order API (ids, pages, by-reservation, fulfilment
+  steps, warehouse cancel, refunds with replays and limits), reservation expiry through the admin
+  time control, warehouse notifications, the event feed (parameters, paging, type filters, each
+  caller) and the database rows behind them (`domain_events` sequence and payloads, orders, items,
+  idempotency keys, payments, notifications, card refunds, refunds, coupons, loyalty and gift
+  card ledgers, claims, emails, product projection), and erasure of a user with an open order.
+  The harness gained `sign` (an `X-Payment-Signature` per side), reservations in the warehouse
+  mock and row-level diffs for database cases.
+- AI Testers course l20 at the clean snapshot, every spec, same setup as slice 4: **178 passed,
+  12 failed**. All failures belong to later slices: `ollama` (7, slice 10), `openapi` (2, slice
+  13) and `traffic` (3, slice 9). The order specs and the inventory movements spec pass.
+
+### Slice 7 (2026-11-30)
+
+- `src/relay.rs`: the outbox relay of `events.transport=broker` (batches of 100 in sequence order,
+  at most 20 per run, stale rows past `events.broker.max-age` marked without sending, backoff from
+  1 s to 30 s with one log line per outage, a `publish <type>` producer span per event). The
+  pending count is kept for `events_relay_pending` (slice 13).
+- `scripts/parity/event_broker.py`: Artemis 2.55.0 with awesome-localstack's
+  `artemis/commerce-events.properties`, the Java image relaying to `awesome.commerce.events` and
+  the Rust binary to `aitesters.commerce.events`, the same story on both (checkout, signed
+  capture, cancel): **9/9**. Every event published; the three consumer queues of each address
+  hold the same messages (body, type, event id, sequence, order id, group, duplicate id,
+  correlation id, traceparent); with the broker stopped a checkout still answers 201 and its
+  events wait, then drain once the broker is back.
+
+### Slice 8 (2026-11-30)
+
+- `src/webhooks`: subscriptions (CRUD, rotation, limits, events normalised), inboxes, the SSRF
+  guard, signing, deliveries (claim with a lease, outcome, backoff, auto-disable), test pings,
+  redelivery, the delivery log, the admin list, the retry job, the notification-service export
+  and the after-commit fan-out of committed commerce events. Secrets are encrypted with the MFA
+  key like Java's, so either side reads the other's rows.
+- Parity harness, `60-webhooks.json` (generated by `scripts/parity/gen/webhook_cases.py`), profile
+  `local`: **96/96 identical**. Covered: every validation and SSRF refusal message (inboxes of
+  other users, schemes, credentials, internal names, single labels, private, loopback,
+  link-local, IPv4-mapped IPv6, ports, length), CRUD with ownership 403/404, rotation, test pings
+  into an inbox and the stored request, the delivery log (pages, status filter, bad UUIDs),
+  redelivery, an order's `order.created` and `order.cancelled` delivered after commit, disabled
+  subscriptions, a deleted inbox (refused for good), the subscription and inbox limits, the admin
+  list, the export and the rows behind them.
+- The full parity regression (all case files, every profile, `--seed --cross`) after slices 6-8:
+  3467/3475 before the multi-order item-order cases were compared by item id, the rest being the
+  6 recorded differences.
 
 ## 11. Notes from the survey
 

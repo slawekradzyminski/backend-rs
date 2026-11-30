@@ -47,6 +47,12 @@ pub(crate) fn routes(routes: &mut Routes) {
         )
         .route(
             Method::GET,
+            "/internal/v1/products",
+            Access::ServiceToken,
+            internal_products,
+        )
+        .route(
+            Method::GET,
             "/internal/v1/inventory/export",
             Access::ServiceToken,
             export,
@@ -57,6 +63,55 @@ pub(crate) fn routes(routes: &mut Routes) {
             Access::ServiceToken,
             levels,
         );
+}
+
+/// `InternalProductDto`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InternalProduct {
+    id: i64,
+    name: String,
+    category: String,
+    #[serde(serialize_with = "crate::money::number")]
+    price: rust_decimal::Decimal,
+    stock_quantity: i32,
+}
+
+/// `GET /internal/v1/products[?ids=]` (`InternalInventoryService.products`): the products by id,
+/// all of them without ids.
+async fn internal_products(
+    State(state): State<AppState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let ids = crate::orders::internal::parse_ids(&Query::of(&uri))?;
+    let mut conn = state.pool.acquire().await?;
+    let rows = if ids.is_empty() {
+        sqlx::query("SELECT id, name, category, price, stock_quantity FROM products ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await?
+    } else {
+        sqlx::query(
+            "SELECT id, name, category, price, stock_quantity FROM products WHERE id = ANY($1) \
+             ORDER BY id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await?
+    };
+    let products = rows
+        .iter()
+        .map(|row| {
+            Ok(InternalProduct {
+                id: row.try_get("id")?,
+                name: row.try_get("name")?,
+                category: row.try_get("category")?,
+                price: crate::money::set_scale(row.try_get("price")?, 2),
+                stock_quantity: row.try_get("stock_quantity")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    json(&headers, &products)
 }
 
 /// `InventoryExportDto` / `InventoryExportItemDto`.
@@ -225,12 +280,19 @@ async fn levels(
     ordered.sort_by_key(|(product, _, version)| (*product, *version));
     let mut tx = state.pool.begin().await?;
     let mut applied = 0;
+    let mut effects = crate::events::Effects::default();
     for (product, quantity, version) in ordered {
-        if crate::stock::apply_level(&mut tx, product, quantity, version).await? {
+        if let Some(replenished) =
+            crate::stock::apply_level(&mut tx, product, quantity, version).await?
+        {
             applied += 1;
+            if replenished {
+                effects.push(crate::events::AfterCommit::StockReplenished(product));
+            }
         }
     }
     tx.commit().await?;
+    effects.run(&state).await;
     json(
         &headers,
         &serde_json::json!({ "applied": applied, "ignored": total - applied }),

@@ -158,6 +158,109 @@ pub(crate) async fn evaluate(
     Ok(None)
 }
 
+/// `CouponQuote`: the coupon checkout redeems and its discount.
+#[derive(Debug, Clone)]
+pub(crate) struct Quote {
+    pub coupon: Coupon,
+    pub discount: Decimal,
+}
+
+/// `CouponService.quoteForCheckout`: the cart's coupon, locked and checked again; 409
+/// `Applied coupon is no longer valid: ...` when it no longer qualifies.
+pub(crate) async fn quote_for_checkout(
+    conn: &mut PgConnection,
+    username: &str,
+    subtotal: Decimal,
+) -> DomainResult<Option<Quote>> {
+    let coupon_id: Option<i64> =
+        sqlx::query_scalar("SELECT coupon_id FROM cart_coupons WHERE username = $1")
+            .bind(username)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(coupon_id) = coupon_id else {
+        return Ok(None);
+    };
+    let coupon = lock(conn, coupon_id).await?;
+    if let Some(failure) = evaluate(conn, &coupon, username, subtotal).await? {
+        return Err(DomainError::Conflict(format!(
+            "Applied coupon is no longer valid: {failure}"
+        )));
+    }
+    Ok(Some(Quote {
+        discount: discount(&coupon.kind, coupon.value, subtotal),
+        coupon,
+    }))
+}
+
+async fn lock(conn: &mut PgConnection, coupon_id: i64) -> DomainResult<Coupon> {
+    let row = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM coupons c WHERE c.id = $1 FOR NO KEY UPDATE"
+    ))
+    .bind(coupon_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| DomainError::NotFound("Coupon not found".into()))?;
+    Ok(Coupon::from_row(&row)?)
+}
+
+async fn set_redemption_count(conn: &mut PgConnection, id: i64, count: i32) -> DomainResult<()> {
+    sqlx::query("UPDATE coupons SET redemption_count = $2, updated_at = $3 WHERE id = $1")
+        .bind(id)
+        .bind(count)
+        .bind(local_now())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// `CouponService.recordRedemption`: one more use, the redemption row, the cart coupon gone.
+pub(crate) async fn record_redemption(
+    conn: &mut PgConnection,
+    quote: &Quote,
+    order_id: i64,
+    username: &str,
+) -> DomainResult<()> {
+    set_redemption_count(conn, quote.coupon.id, quote.coupon.redemption_count + 1).await?;
+    sqlx::query(
+        "INSERT INTO coupon_redemptions (coupon_id, order_id, username, discount_amount, \
+         created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(quote.coupon.id)
+    .bind(order_id)
+    .bind(username)
+    .bind(quote.discount)
+    .bind(local_now())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM cart_coupons WHERE username = $1")
+        .bind(username)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// `CouponService.releaseRedemption`: the order's redemption undone, if it had one.
+pub(crate) async fn release_redemption(conn: &mut PgConnection, order_id: i64) -> DomainResult<()> {
+    let redemption: Option<(i64, i64)> =
+        sqlx::query_as("SELECT id, coupon_id FROM coupon_redemptions WHERE order_id = $1")
+            .bind(order_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some((id, coupon_id)) = redemption else {
+        return Ok(());
+    };
+    let coupon = lock(conn, coupon_id).await?;
+    let count = (coupon.redemption_count - 1).max(0);
+    if count != coupon.redemption_count {
+        set_redemption_count(conn, coupon.id, count).await?;
+    }
+    sqlx::query("DELETE FROM coupon_redemptions WHERE id = $1")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// `CouponService.statusOf`: the effective status now.
 fn status_of(coupon: &Coupon) -> &'static str {
     let now = local_now();

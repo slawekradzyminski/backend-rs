@@ -1,7 +1,7 @@
 //! Gift cards (`GiftCardService`, `GiftCardCodes`, `GiftCardController`,
 //! `AdminGiftCardController`, `CartGiftCardController`): issuing, disabling, the customers'
 //! balance check and applying a card to the cart. Every balance change writes one
-//! `gift_card_transactions` row. Spending and restoring come with checkout (slice 6).
+//! `gift_card_transactions` row. Checkout spends cards ([`debit`]); cancellations and refunds restore them ([`restore`]).
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -178,6 +178,207 @@ pub(crate) async fn find_by_code(
         .fetch_optional(&mut *conn)
         .await?;
     Ok(row.as_ref().map(GiftCard::from_row).transpose()?)
+}
+
+/// `findByCodeForUpdate`.
+async fn lock_by_code(conn: &mut PgConnection, code: &str) -> DomainResult<Option<GiftCard>> {
+    let row = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM gift_cards WHERE code = $1 FOR NO KEY UPDATE"
+    ))
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.as_ref().map(GiftCard::from_row).transpose()?)
+}
+
+const CHECKOUT_FAILURE: &str = "Applied gift card is no longer valid: ";
+
+/// `GiftCardService.lockForCheckout`: the cart's card, locked and checked again (409).
+pub(crate) async fn lock_for_checkout(
+    conn: &mut PgConnection,
+    code: &str,
+) -> DomainResult<GiftCard> {
+    let card = lock_by_code(conn, code)
+        .await?
+        .ok_or_else(|| DomainError::Conflict(format!("{CHECKOUT_FAILURE}Gift card not found")))?;
+    if let Some(failure) = card.failure() {
+        return Err(DomainError::Conflict(format!(
+            "{CHECKOUT_FAILURE}{failure}"
+        )));
+    }
+    Ok(card)
+}
+
+async fn set_balance(
+    conn: &mut PgConnection,
+    card: &mut GiftCard,
+    balance: Decimal,
+) -> DomainResult<()> {
+    card.balance = balance;
+    sqlx::query("UPDATE gift_cards SET balance = $2, updated_at = $3 WHERE id = $1")
+        .bind(card.id)
+        .bind(balance)
+        .bind(local_now())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// `GiftCardService.debit`: takes `amount` from a card locked for checkout.
+pub(crate) async fn debit(
+    conn: &mut PgConnection,
+    card: &mut GiftCard,
+    amount: Decimal,
+) -> DomainResult<()> {
+    if amount <= Decimal::ZERO || amount > card.balance {
+        return Err(DomainError::IllegalArgument(format!(
+            "Cannot debit {amount} from a balance of {}",
+            card.balance
+        )));
+    }
+    let balance = card.balance - amount;
+    set_balance(conn, card, balance).await
+}
+
+/// `GiftCardService.orderReference`.
+fn order_reference(order_id: i64) -> String {
+    format!("order:{order_id}")
+}
+
+async fn record_for_order(
+    conn: &mut PgConnection,
+    card: &GiftCard,
+    kind: &str,
+    amount: Decimal,
+    order_id: i64,
+    reference: &str,
+    actor: Option<&str>,
+) -> DomainResult<()> {
+    sqlx::query(
+        "INSERT INTO gift_card_transactions (gift_card_id, type, amount, balance_after, order_id, \
+         reference, actor, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(card.id)
+    .bind(kind)
+    .bind(amount)
+    .bind(card.balance)
+    .bind(order_id)
+    .bind(reference)
+    .bind(actor)
+    .bind(local_now())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn transaction_amount(
+    conn: &mut PgConnection,
+    card_id: i64,
+    kind: &str,
+    reference: &str,
+) -> DomainResult<Option<Decimal>> {
+    Ok(sqlx::query_scalar(
+        "SELECT amount FROM gift_card_transactions \
+         WHERE gift_card_id = $1 AND type = $2 AND reference = $3 LIMIT 1",
+    )
+    .bind(card_id)
+    .bind(kind)
+    .bind(reference)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+async fn sum_for_order(
+    conn: &mut PgConnection,
+    card_id: i64,
+    order_id: i64,
+    kind: &str,
+) -> DomainResult<Decimal> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount), 0) FROM gift_card_transactions \
+         WHERE gift_card_id = $1 AND order_id = $2 AND type = $3",
+    )
+    .bind(card_id)
+    .bind(order_id)
+    .bind(kind)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// `GiftCardService.recordRedemption`: the REDEEMED ledger row of a saved order, once.
+pub(crate) async fn record_redemption(
+    conn: &mut PgConnection,
+    code: &str,
+    amount: Decimal,
+    order_id: i64,
+    username: &str,
+) -> DomainResult<()> {
+    let card = find_by_code(conn, code)
+        .await?
+        .ok_or_else(|| DomainError::Internal(format!("gift card {code} vanished")))?;
+    let reference = order_reference(order_id);
+    if transaction_amount(conn, card.id, "REDEEMED", &reference)
+        .await?
+        .is_none()
+    {
+        record_for_order(
+            conn,
+            &card,
+            "REDEEMED",
+            -amount,
+            order_id,
+            &reference,
+            Some(username),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// `GiftCardService.restore`: gives back up to `max_amount` of what the order paid with its
+/// card, never more than was redeemed minus earlier restores; a repeated reference returns the
+/// first amount without changing anything.
+pub(crate) async fn restore(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+    max_amount: Decimal,
+    reference: &str,
+) -> DomainResult<Decimal> {
+    let (Some(code), Some(paid)) = (&order.gift_card_code, order.gift_card_amount) else {
+        return Ok(money::zero_cents());
+    };
+    let Some(mut card) = lock_by_code(conn, code).await? else {
+        return Ok(money::zero_cents());
+    };
+    if let Some(previous) = transaction_amount(conn, card.id, "RESTORED", reference).await? {
+        return Ok(previous);
+    }
+    let restored_before = sum_for_order(conn, card.id, order.id, "RESTORED").await?;
+    let amount = money::set_scale((paid - restored_before).min(max_amount), 2);
+    if amount <= Decimal::ZERO {
+        return Ok(money::zero_cents());
+    }
+    let balance = card.balance + amount;
+    set_balance(conn, &mut card, balance).await?;
+    record_for_order(conn, &card, "RESTORED", amount, order.id, reference, None).await?;
+    Ok(amount)
+}
+
+/// `GiftCardService.restorable`: what the order paid with its card minus earlier restores.
+pub(crate) async fn restorable(
+    conn: &mut PgConnection,
+    order: &crate::orders::Order,
+) -> DomainResult<Decimal> {
+    let (Some(code), Some(paid)) = (&order.gift_card_code, order.gift_card_amount) else {
+        return Ok(money::zero_cents());
+    };
+    match find_by_code(conn, code).await? {
+        Some(card) => {
+            let restored = sum_for_order(conn, card.id, order.id, "RESTORED").await?;
+            Ok((paid - restored).max(Decimal::ZERO))
+        }
+        None => Ok(money::zero_cents()),
+    }
 }
 
 /// `find`: a card by customer input; 400 when malformed, 404 when unknown.
@@ -391,14 +592,28 @@ async fn issue(
     .await?;
     let card = GiftCard::from_row(&row)?;
     record(&mut tx, &card, "ISSUED", request.amount, &admin).await?;
-    tx.commit().await?;
+    let mut effects = crate::events::Effects::default();
     if let Some(recipient) = &request.recipient {
-        // Not ported yet (slice 6): the GIFT_CARD_ISSUED customer notification.
-        tracing::info!(
-            "Gift card {} issued to {recipient}; the GIFT_CARD_ISSUED notification is not sent yet",
-            card.code
-        );
+        let request_id =
+            crate::json::name_uuid_from_bytes(format!("gift-card-issued:{}", card.code).as_bytes());
+        crate::notifications::request(
+            &state,
+            &mut tx,
+            &mut effects,
+            crate::notifications::Request::new(
+                Some(request_id),
+                recipient,
+                "GIFT_CARD_ISSUED",
+                &[
+                    ("code", card.code.clone()),
+                    ("amount", request.amount.to_string()),
+                ],
+            ),
+        )
+        .await?;
     }
+    tx.commit().await?;
+    effects.run(&state).await;
     json_status(&headers, StatusCode::CREATED, &GiftCardDto::new(card, None))
 }
 
@@ -502,7 +717,7 @@ async fn disable(
     let code = well_formed(&code_of(&uri))?;
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM gift_cards WHERE code = $1 FOR UPDATE"
+        "SELECT {COLUMNS} FROM gift_cards WHERE code = $1 FOR NO KEY UPDATE"
     ))
     .bind(&code)
     .fetch_optional(&mut *tx)

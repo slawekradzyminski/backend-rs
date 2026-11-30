@@ -32,6 +32,9 @@ pub(crate) enum DomainError {
     /// Wrong credentials (`BadCredentialsException`, 422 in REST).
     #[error("{0}")]
     BadCredentials(String),
+    /// The request is well formed but cannot be processed (422, `UNPROCESSABLE_CONTENT`).
+    #[error("{0}")]
+    Unprocessable(String),
     /// A rate limit was exceeded (429).
     #[error("{0}")]
     RateLimited(String),
