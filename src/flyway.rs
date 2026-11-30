@@ -7,7 +7,8 @@
 //! (observed on the v3.25.2 image):
 //!
 //! 1. take the advisory lock Flyway takes for the history table (`77431708279161` plus the Java
-//!    hash of `"public"."flyway_schema_history"`: the two can never migrate at once);
+//!    hash of `"public"."flyway_schema_history"`: the two can never migrate at once), retried
+//!    like Flyway's `RetryStrategy` (50 retries, one second apart) before the start fails;
 //! 2. validate the applied migrations against the scripts: a failed row, a checksum,
 //!    description or type mismatch, an applied version without a script, or a script whose
 //!    version is below the highest applied one but was never applied all refuse to start;
@@ -138,6 +139,39 @@ struct Applied {
     success: bool,
 }
 
+/// Flyway's `RetryStrategy`: 50 retries (`flyway.lockRetryCount`), one second apart.
+pub const LOCK_RETRIES: u32 = 50;
+pub const LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `PostgreSQLAdvisoryLockTemplate.lock`: `pg_try_advisory_lock` until it succeeds, sleeping
+/// `interval` between attempts, at most `retries` retries; then Flyway's error.
+pub async fn acquire_lock(
+    connection: &mut PgConnection,
+    lock: i64,
+    retries: u32,
+    interval: std::time::Duration,
+) -> Result<(), String> {
+    let mut remaining = retries;
+    loop {
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(lock)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(sql_error("Unable to acquire PostgreSQL advisory lock"))?;
+        if locked {
+            return Ok(());
+        }
+        if remaining == 0 {
+            return Err(
+                "Number of retries exceeded while attempting to acquire PostgreSQL advisory lock"
+                    .into(),
+            );
+        }
+        remaining -= 1;
+        tokio::time::sleep(interval).await;
+    }
+}
+
 fn sql_error(context: &str) -> impl Fn(sqlx::Error) -> String + '_ {
     move |error| format!("{context}: {error}")
 }
@@ -155,11 +189,7 @@ pub async fn migrate(
         .await
         .map_err(sql_error("Unable to read the current schema"))?;
     let lock = lock_number(&schema);
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(lock)
-        .execute(&mut connection)
-        .await
-        .map_err(sql_error("Unable to obtain the Flyway lock"))?;
+    acquire_lock(&mut connection, lock, LOCK_RETRIES, LOCK_RETRY_INTERVAL).await?;
     let result = migrate_locked(&mut connection, &schema, flyway).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(lock)

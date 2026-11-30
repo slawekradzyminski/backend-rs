@@ -6,7 +6,7 @@ mod common;
 
 use backend_rs::config::Config;
 use backend_rs::flyway::{self, MIGRATIONS};
-use sqlx::{PgPool, Row};
+use sqlx::{Connection, PgPool, Row};
 
 async fn setup() -> Option<(Config, PgPool)> {
     let (_, url) = common::fresh_database().await?;
@@ -255,4 +255,36 @@ async fn concurrent_starts_migrate_once() {
     applied.sort_unstable();
     assert_eq!(applied, [0, 29]);
     assert_eq!(history(&pool).await.len(), 29);
+}
+
+#[tokio::test]
+async fn a_held_lock_is_retried_then_refused() {
+    let Some((config, pool)) = setup().await else {
+        return;
+    };
+    let lock = flyway::lock_number("public");
+    let mut holder = pool.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(lock)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let options = backend_rs::db::connect_options(&config.datasource);
+    let mut waiter = sqlx::PgConnection::connect_with(&options).await.unwrap();
+    let pause = std::time::Duration::from_millis(50);
+    let started = std::time::Instant::now();
+    let refused = flyway::acquire_lock(&mut waiter, lock, 3, pause).await;
+    assert_eq!(
+        refused.unwrap_err(),
+        "Number of retries exceeded while attempting to acquire PostgreSQL advisory lock"
+    );
+    assert!(started.elapsed() >= pause * 3);
+    sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(lock)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    flyway::acquire_lock(&mut waiter, lock, 3, pause)
+        .await
+        .unwrap();
 }
