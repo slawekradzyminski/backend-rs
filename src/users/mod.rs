@@ -615,7 +615,7 @@ struct ToolSystemPrompt {
 
 /// `getChatSystemPrompt` / `getToolSystemPrompt`: the stored prompt, or the default when it is
 /// null or blank.
-async fn effective_prompt(
+pub(crate) async fn effective_prompt(
     conn: &mut PgConnection,
     user: &User,
     prompt: Prompt,

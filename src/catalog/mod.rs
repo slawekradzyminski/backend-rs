@@ -317,6 +317,20 @@ pub(crate) async fn find_product(
     Ok(row.map(|row| Product::from_row(&row)).transpose()?)
 }
 
+/// `findFirstByNameIgnoreCaseOrderByIdAsc`.
+pub(crate) async fn find_product_by_name(
+    pool: &sqlx::PgPool,
+    name: &str,
+) -> DomainResult<Option<Product>> {
+    let row = sqlx::query(&format!(
+        "SELECT {PRODUCT_COLUMNS} FROM products WHERE lower(name) = lower($1) ORDER BY id ASC LIMIT 1"
+    ))
+    .bind(name)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| Product::from_row(&row)).transpose()?)
+}
+
 /// `findByIdForUpdate`.
 pub(crate) async fn lock_product(
     conn: &mut PgConnection,

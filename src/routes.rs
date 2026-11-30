@@ -322,6 +322,7 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::orders::routes(&mut routes);
     crate::events::routes(&mut routes);
     crate::webhooks::routes(&mut routes);
+    crate::ollama::routes(&mut routes);
     crate::traffic::routes(&mut routes, config.traffic.legacy_public_access);
     crate::qr::routes(&mut routes);
     internal::routes(&mut routes);

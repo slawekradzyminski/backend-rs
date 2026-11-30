@@ -28,6 +28,7 @@ pub mod logging;
 pub(crate) mod mfa;
 pub(crate) mod money;
 pub(crate) mod notifications;
+pub(crate) mod ollama;
 pub(crate) mod orders;
 pub(crate) mod params;
 pub(crate) mod password_reset;

@@ -184,6 +184,7 @@ dependencies = [
  "crc32fast",
  "fe2o3-amqp",
  "flate2",
+ "futures-util",
  "hmac",
  "http-body-util",
  "libz-sys",

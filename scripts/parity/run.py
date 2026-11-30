@@ -83,7 +83,9 @@ CASE_FILES = [f for f in os.environ.get("CASE_FILES", "").split(",") if f]
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
 PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104,
-         "java-ledger": 20105, "rust-ledger": 20106}
+         "java-ledger": 20105, "rust-ledger": 20106, "ollama": 20107}
+# The Ollama mock both backends stream from (slice 10).
+OLLAMA_IMAGE = os.environ.get("OLLAMA_IMAGE", "ee7f04672ea8")
 # One deterministic warehouse-service stock ledger per side (warehouse_mock.py).
 LEDGERS = {"java": warehouse_mock.Ledger(""), "rust": warehouse_mock.Ledger("")}
 POSTGRES_IMAGE = "postgres:16.14-bookworm"
@@ -243,6 +245,7 @@ def start_java(profile, db_alias):
     require_free_port(PORTS["java"])
     env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
     env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['java-ledger']}"
+    env["OLLAMA_BASE_URL"] = "http://ollama-mock:11434"
     args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
             "-p", f"127.0.0.1:{PORTS['java']}:4001"]
     for key, value in env.items():
@@ -269,6 +272,7 @@ def start_rust(profile, db_alias, db_host_port):
     if RUST_IMAGE:
         env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
         env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['rust-ledger']}"
+        env["OLLAMA_BASE_URL"] = "http://ollama-mock:11434"
         args = ["run", "-d", "--name", f"{PREFIX}-rust", "--network", NETWORK,
                 "-p", f"127.0.0.1:{PORTS['rust']}:4001"]
         for key, value in env.items():
@@ -278,6 +282,7 @@ def start_rust(profile, db_alias, db_host_port):
     env = dict(os.environ)
     env.update(profile_env(profile, f"jdbc:postgresql://127.0.0.1:{db_host_port}/testdb"))
     env["WAREHOUSE_URL"] = f"http://127.0.0.1:{PORTS['rust-ledger']}"
+    env["OLLAMA_BASE_URL"] = f"http://127.0.0.1:{PORTS['ollama']}"
     env["SERVER_PORT"] = str(PORTS["rust"])
     workdir = tempfile.mkdtemp(prefix="backend-rs-parity-")
     RustProcess.log = open(os.path.join(workdir, "rust.log"), "w")
@@ -356,7 +361,29 @@ def comparable(body, exact):
     try:
         return ("json", json.loads(body, parse_float=decimal.Decimal))
     except ValueError:
-        return body
+        pass
+    if body.startswith(b"data:"):
+        # Server-sent events: each event's data lines joined, then parsed (Java pretty-prints
+        # them under local, Rust writes one compact line; PORTING.md section 9).
+        events = []
+        for block in re.split(rb"\r?\n\r?\n", body):
+            lines = [line[5:] for line in re.split(rb"\r?\n", block) if line.startswith(b"data:")]
+            if lines:
+                try:
+                    event = json.loads(b"\n".join(lines), parse_float=decimal.Decimal)
+                except ValueError:
+                    events.append(b"\n".join(lines))
+                    continue
+                # A tool result is JSON text the model reads; compare it by value too.
+                message = event.get("message") if isinstance(event, dict) else None
+                if isinstance(message, dict) and isinstance(message.get("content"), str):
+                    try:
+                        message["content"] = json.loads(message["content"], parse_float=decimal.Decimal)
+                    except ValueError:
+                        pass
+                events.append(event)
+        return ("sse", events)
+    return body
 
 
 def normalise(body):
@@ -879,6 +906,8 @@ def main():
                 LEDGERS[side].token = profile_env(profile, "").get("BACKEND_SERVICE_TOKEN",
                                                                     "local-backend-token" if profile.startswith("local") else "")
             docker("network", "create", NETWORK)
+            docker("run", "-d", "--name", f"{PREFIX}-ollama", "--network", NETWORK, "--network-alias", "ollama-mock",
+                   "-p", f"127.0.0.1:{PORTS['ollama']}:11434", OLLAMA_IMAGE)
             start_postgres("java-db", PORTS["java-db"])
             start_postgres("rust-db", PORTS["rust-db"])
             start_java(profile, "java-db")
