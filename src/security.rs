@@ -2,11 +2,16 @@
 //! the caller ([`Principal`]), the URL authorization rules evaluated before any body is read,
 //! and the headers Spring Security and the CORS filter add to every response.
 
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+
+use sqlx::PgPool;
 
 use crate::config::Config;
-use crate::error::{self, ACCESS_DENIED, INVALID_TOKEN, UNAUTHORIZED};
+use crate::error::{
+    self, ACCESS_DENIED, DATABASE_UNAVAILABLE, INTERNAL_ERROR, INVALID_TOKEN, UNAUTHORIZED,
+};
+use crate::jwt::JwtKeys;
 
 /// `com.awesome.testing.dto.user.Role`. The discriminants are the ordinals stored in
 /// `user_entity_roles.roles` and must never change.
@@ -77,19 +82,57 @@ impl Principal {
     }
 }
 
-/// `JwtTokenFilter`: a `Bearer` token authenticates the request; any other scheme is ignored
-/// and the request stays anonymous; an invalid token answers 401 even on public endpoints.
-///
-/// Slice 0 has no signing key and no users yet, so every presented token is invalid; slice 2
-/// verifies RS256 tokens and loads the user (and keeps the 500 for a deleted user).
-pub fn authenticate(headers: &HeaderMap) -> Result<Principal, AuthFailure> {
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
+/// The token of `Authorization: Bearer <token>` (exact, case-sensitive prefix); any other
+/// scheme leaves the request anonymous.
+#[must_use]
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?;
+    let token = value.as_bytes().strip_prefix(b"Bearer ")?;
+    // Tomcat decodes header bytes as ISO-8859-1; a token is ASCII when it is valid at all.
+    Some(std::str::from_utf8(token).unwrap_or("\u{FFFD}"))
+}
+
+/// `JwtTokenFilter` with `JwtTokenProvider.getAuthentication`: no token stays anonymous; an
+/// invalid, expired or revoked (`ver` differs from the user's `token_version`) token is 401
+/// `Invalid or expired token`, even on public endpoints. A valid signature whose subject no
+/// longer exists throws `UsernameNotFoundException`, which is not a `CustomException`: the
+/// catch-all answers 500 `Internal server error` (the course's stale-JWT bug, kept). Roles come
+/// from the database.
+pub async fn authenticate(
+    jwt: &JwtKeys,
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Result<Principal, AuthFailure> {
+    let Some(token) = bearer_token(headers) else {
         return Ok(Principal::Anonymous);
     };
-    let Some(_token) = value.as_bytes().strip_prefix(b"Bearer ") else {
-        return Ok(Principal::Anonymous);
+    let claims = jwt.verify(token).ok_or(AuthFailure::InvalidToken)?;
+    // `getSubject` throws RequiredTypeException; no subject is a user that is not found.
+    let Some(Ok(subject)) = claims.subject else {
+        return Err(AuthFailure::Internal);
     };
-    Err(AuthFailure::InvalidToken)
+    let user = match crate::users::store::find_by_sign_in_name(pool, &subject).await {
+        Ok(Some(user)) => user,
+        Ok(None) => {
+            tracing::error!("Unexpected error while authenticating: User '{subject}' not found");
+            return Err(AuthFailure::Internal);
+        }
+        Err(error) if crate::db::is_unavailable(&error) => {
+            tracing::warn!("Database unavailable while authenticating: {error}");
+            return Err(AuthFailure::DatabaseUnavailable);
+        }
+        Err(error) => {
+            tracing::error!("Unexpected error while authenticating: {error}");
+            return Err(AuthFailure::Internal);
+        }
+    };
+    if user.token_version != claims.version {
+        return Err(AuthFailure::InvalidToken);
+    }
+    Ok(Principal::User(User {
+        username: subject,
+        roles: user.roles,
+    }))
 }
 
 /// Why `JwtTokenFilter` stopped a request.
@@ -97,6 +140,10 @@ pub fn authenticate(headers: &HeaderMap) -> Result<Principal, AuthFailure> {
 pub enum AuthFailure {
     /// A bad signature, a malformed or expired token, or a stale token version: 401.
     InvalidToken,
+    /// The catch-all: 500 `Internal server error`.
+    Internal,
+    /// `DatabaseUnavailable.isCause`: 503 `Database unavailable`.
+    DatabaseUnavailable,
 }
 
 impl AuthFailure {
@@ -106,6 +153,12 @@ impl AuthFailure {
         match self {
             AuthFailure::InvalidToken => {
                 error::filter_error(StatusCode::UNAUTHORIZED, INVALID_TOKEN)
+            }
+            AuthFailure::Internal => {
+                error::filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR)
+            }
+            AuthFailure::DatabaseUnavailable => {
+                error::filter_error(StatusCode::SERVICE_UNAVAILABLE, DATABASE_UNAVAILABLE)
             }
         }
     }
@@ -186,7 +239,7 @@ pub fn path_variables<'a>(pattern: &'a str, path: &'a str) -> Option<Vec<(&'a st
 }
 
 fn is_internal_path(path: &str) -> bool {
-    path == "/internal" || path.starts_with("/internal/")
+    crate::internal::is_internal_path(path)
 }
 
 fn is_api_docs(path: &str) -> bool {
@@ -309,6 +362,304 @@ pub fn add_headers(response: &mut Response, path: &str) {
         headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
     }
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+}
+
+/// `scheme://host[:port]` of the request as Tomcat rebuilds it for absolute URLs (the port only
+/// when it is not the scheme's default).
+#[must_use]
+pub fn request_base_url(config: &Config, headers: &HeaderMap) -> String {
+    let (scheme, host, port) = request_origin(headers, config.trusts_forwarded_headers());
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    if default_port(&scheme, None) == Some(port) {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
+
+/// Spring Security's default `LogoutFilter` (left enabled by `WebSecurityConfig`): with CSRF
+/// disabled, GET, POST, PUT and DELETE `/logout` redirect to `/login?logout` before any token is
+/// read. Tomcat makes the location absolute.
+#[must_use]
+pub fn logout_filter(
+    config: &Config,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if path != "/logout"
+        || ![Method::GET, Method::POST, Method::PUT, Method::DELETE].contains(method)
+    {
+        return None;
+    }
+    let location = format!("{}/login?logout", request_base_url(config, headers));
+    let mut response = error::empty(StatusCode::FOUND);
+    if let Ok(value) = HeaderValue::from_str(&location) {
+        response.headers_mut().insert(header::LOCATION, value);
+    }
+    Some(response)
+}
+
+/// What Spring's `CorsFilter` decided before the rest of the chain runs.
+#[derive(Debug)]
+pub enum Cors {
+    /// Go on; these headers go on whatever the request ends with.
+    Continue(Vec<(HeaderName, HeaderValue)>),
+    /// The filter answers itself: a preflight (200, empty) or `Invalid CORS request` (403).
+    Respond(Response),
+}
+
+const CORS_METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const CORS_ALLOWED_HEADERS: [&str; 13] = [
+    "Authorization",
+    "Content-Type",
+    "X-Requested-With",
+    "X-Client-Session-Id",
+    "Accept",
+    "Cache-Control",
+    "Last-Event-ID",
+    "x-requested-with",
+    "Idempotency-Key",
+    "If-Match",
+    "If-None-Match",
+    "X-Request-Id",
+    "traceparent",
+];
+const CORS_EXPOSED_HEADERS: &str = "Content-Type, X-Client-Session-Id, X-Requested-With, Cache-Control, Last-Event-ID, ETag, Idempotent-Replayed, Content-Disposition, X-Request-Id";
+
+/// `CorsConfiguration.OriginPattern`: `*` matches anything, `:[*]` or `:[p1,p2]` a port list,
+/// case-sensitive, trailing `/` ignored.
+fn origin_matches(pattern: &str, origin: &str) -> bool {
+    let pattern = pattern.trim();
+    let pattern = pattern.strip_suffix('/').unwrap_or(pattern);
+    if pattern == "*" {
+        return true;
+    }
+    let (base, ports) = match pattern.rfind(":[") {
+        Some(at) if pattern.ends_with(']') => {
+            let list = &pattern[at + 2..pattern.len() - 1];
+            let valid = list == "*"
+                || (!list.is_empty()
+                    && list
+                        .split(',')
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
+            if valid {
+                (&pattern[..at], Some(list))
+            } else {
+                (pattern, None)
+            }
+        }
+        _ => (pattern, None),
+    };
+    let mut regex = String::from("^");
+    for (index, piece) in base.split('*').enumerate() {
+        if index > 0 {
+            regex.push_str(".*");
+        }
+        regex.push_str(&regex::escape(piece));
+    }
+    match ports {
+        Some("*") => regex.push_str(r"(:\d+)?"),
+        Some(list) => {
+            regex.push_str(":(");
+            regex.push_str(&list.replace(',', "|"));
+            regex.push(')');
+        }
+        None => {}
+    }
+    regex.push('$');
+    regex::Regex::new(&regex).is_ok_and(|regex| regex.is_match(origin))
+}
+
+/// `scheme`, host and port of an `Origin` value (`UriComponentsBuilder.fromUriString`).
+fn origin_parts(origin: &str) -> Option<(String, String, Option<u16>)> {
+    let (scheme, rest) = origin.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = if let Some(end) = authority.strip_prefix('[').and_then(|a| a.find(']')) {
+        let host = &authority[..end + 2];
+        let port = authority[end + 2..].strip_prefix(':');
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    let port = match port {
+        Some(port) => Some(port.parse().ok()?),
+        None => None,
+    };
+    Some((scheme.to_owned(), host.to_owned(), port))
+}
+
+fn default_port(scheme: &str, port: Option<u16>) -> Option<u16> {
+    port.or(match scheme.to_ascii_lowercase().as_str() {
+        "http" | "ws" => Some(80),
+        "https" | "wss" => Some(443),
+        _ => None,
+    })
+}
+
+/// The request's own scheme, host and port (`getScheme`, `getServerName`, `getServerPort`),
+/// honouring `X-Forwarded-*` when the server trusts them.
+#[must_use]
+pub fn request_origin(headers: &HeaderMap, trust_forwarded: bool) -> (String, String, u16) {
+    let first = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let mut scheme = "http".to_owned();
+    let mut host_header = first("host").unwrap_or_default();
+    let mut forwarded_port = None;
+    if trust_forwarded {
+        if let Some(proto) = first("x-forwarded-proto") {
+            scheme = proto.to_ascii_lowercase();
+        }
+        if let Some(host) = first("x-forwarded-host") {
+            host_header = host;
+        }
+        forwarded_port = first("x-forwarded-port").and_then(|port| port.parse().ok());
+    }
+    let (host, port) = match origin_parts(&format!("{scheme}://{host_header}")) {
+        Some((_, host, port)) => (host, port),
+        None => (host_header.clone(), None),
+    };
+    let port = forwarded_port
+        .or(port)
+        .or_else(|| default_port(&scheme, None))
+        .unwrap_or(80);
+    (scheme, host, port)
+}
+
+fn invalid_cors() -> Response {
+    let mut response = (StatusCode::FORBIDDEN, "Invalid CORS request").into_response();
+    response.headers_mut().remove(header::CONTENT_TYPE);
+    response
+}
+
+/// `CorsFilter` with `DefaultCorsProcessor` and the backend's configuration (none for
+/// `/internal/**`).
+#[must_use]
+pub fn cors(config: &Config, method: &Method, path: &str, headers: &HeaderMap) -> Cors {
+    let text = |name: &HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
+    let origin = text(&header::ORIGIN);
+    let preflight = method == Method::OPTIONS
+        && origin.is_some()
+        && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    let empty = || error::empty(StatusCode::OK);
+    if is_internal_path(path) {
+        return if preflight {
+            Cors::Respond(empty())
+        } else {
+            Cors::Continue(Vec::new())
+        };
+    }
+    let Some(origin) = origin else {
+        return Cors::Continue(Vec::new());
+    };
+    let (scheme, host, port) = request_origin(headers, config.trusts_forwarded_headers());
+    if let Some((o_scheme, o_host, o_port)) = origin_parts(origin)
+        && o_scheme == scheme
+        && o_host == host
+        && default_port(&o_scheme, o_port) == Some(port)
+    {
+        // Same origin: not a CORS request.
+        return if preflight {
+            Cors::Respond(empty())
+        } else {
+            Cors::Continue(Vec::new())
+        };
+    }
+    if !crate::validation::has_text(origin) {
+        return Cors::Respond(invalid_cors());
+    }
+    let trimmed = origin.strip_suffix('/').unwrap_or(origin);
+    if !config
+        .cors_allowed_origin_patterns
+        .iter()
+        .flat_map(|patterns| patterns.split(','))
+        .any(|pattern| origin_matches(pattern, trimmed))
+    {
+        return Cors::Respond(invalid_cors());
+    }
+    let requested_method = if preflight {
+        text(&header::ACCESS_CONTROL_REQUEST_METHOD)
+            .unwrap_or("")
+            .to_owned()
+    } else {
+        method.as_str().to_owned()
+    };
+    if !CORS_METHODS.contains(&requested_method.as_str()) {
+        return Cors::Respond(invalid_cors());
+    }
+    let mut allowed_headers: Vec<String> = Vec::new();
+    if preflight {
+        let requested: Vec<String> = headers
+            .get_all(header::ACCESS_CONTROL_REQUEST_HEADERS)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !requested.is_empty() {
+            let max = requested.len().min(CORS_ALLOWED_HEADERS.len());
+            for name in &requested {
+                if CORS_ALLOWED_HEADERS
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                {
+                    allowed_headers.push(name.clone());
+                }
+                if allowed_headers.len() == max {
+                    break;
+                }
+            }
+            if allowed_headers.is_empty() {
+                return Cors::Respond(invalid_cors());
+            }
+        }
+    }
+    let mut out: Vec<(HeaderName, HeaderValue)> = Vec::new();
+    let mut push = |name: HeaderName, value: &str| {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            out.push((name, value));
+        }
+    };
+    push(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    if preflight {
+        push(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            &CORS_METHODS.join(","),
+        );
+        if !allowed_headers.is_empty() {
+            push(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                &allowed_headers.join(", "),
+            );
+        }
+    }
+    push(header::ACCESS_CONTROL_EXPOSE_HEADERS, CORS_EXPOSED_HEADERS);
+    push(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+    if preflight {
+        push(header::ACCESS_CONTROL_MAX_AGE, "3600");
+        let mut response = empty();
+        for (name, value) in out {
+            response.headers_mut().append(name, value);
+        }
+        return Cors::Respond(response);
+    }
+    Cors::Continue(out)
 }
 
 #[cfg(test)]
@@ -449,21 +800,50 @@ mod tests {
     }
 
     #[test]
-    fn bearer_tokens_are_checked_and_other_schemes_ignored() {
+    fn only_bearer_tokens_are_read() {
         let mut headers = HeaderMap::new();
-        assert_eq!(authenticate(&headers).unwrap(), Principal::Anonymous);
+        assert_eq!(bearer_token(&headers), None);
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
-        assert_eq!(authenticate(&headers).unwrap(), Principal::Anonymous);
+        assert_eq!(bearer_token(&headers), None);
         headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("bearer abc"),
         );
-        assert_eq!(authenticate(&headers).unwrap(), Principal::Anonymous);
+        assert_eq!(bearer_token(&headers), None);
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert_eq!(bearer_token(&headers), Some(""));
         headers.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer abc"),
         );
-        assert_eq!(authenticate(&headers).unwrap_err().response().status(), 401);
+        assert_eq!(bearer_token(&headers), Some("abc"));
+    }
+
+    #[test]
+    fn origin_patterns_follow_spring() {
+        assert!(origin_matches(
+            "http://localhost:8081",
+            "http://localhost:8081"
+        ));
+        assert!(!origin_matches(
+            "http://localhost:8081",
+            "http://LOCALHOST:8081"
+        ));
+        assert!(origin_matches(
+            "https://*.byst.re",
+            "https://awesome.byst.re"
+        ));
+        assert!(origin_matches("http://localhost:[*]", "http://localhost:1"));
+        assert!(origin_matches("http://localhost:[*]", "http://localhost"));
+        assert!(origin_matches(
+            "http://localhost:[80,81]",
+            "http://localhost:81"
+        ));
+        assert!(!origin_matches(
+            "http://localhost:[80,81]",
+            "http://localhost:82"
+        ));
+        assert!(origin_matches("*", "null"));
     }
 
     #[test]

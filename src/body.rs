@@ -1,0 +1,398 @@
+//! `@RequestBody` reading as Spring MVC and the backend's strict Jackson mapper do it
+//! (`StrictRequestJsonConfig`, `RequestFormatExceptionHandler`, `UnreadableBodyMessages`):
+//!
+//! 1. The content type must be `application/json` or `application/*+json`, else 415
+//!    `Content type <type/subtype> is not supported`. Without a content type an empty body is
+//!    a missing body and a non-empty one is `application/octet-stream`.
+//! 2. An empty body or the literal `null`: 400 `{"error":"Request body is required"}`.
+//! 3. Anything that is not one JSON object (syntax errors, trailing tokens, other root types,
+//!    whitespace only): 400 `{"error":"Malformed JSON request body"}`.
+//! 4. Fields are bound in document order; the first value of the wrong JSON type stops binding
+//!    with `{"<path>":"Must be a string"}` (and the other expected-type texts). No scalar
+//!    coercion: numbers and booleans are not strings, strings and decimals are not integers.
+//!    Unknown fields are ignored; for a repeated field the last value wins.
+//!
+//! [`accepts_json`] is the content negotiation of a JSON success response (406 otherwise).
+
+use std::fmt;
+
+use axum::http::{HeaderMap, StatusCode, header};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde_json::Value;
+
+use crate::error::ApiError;
+
+/// A JSON object's members in document order, duplicates kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Object {
+    pub fields: Vec<(String, Value)>,
+}
+
+enum Root {
+    Null,
+    Object(Object),
+    Other,
+}
+
+struct RootVisitor;
+
+impl<'de> Visitor<'de> for RootVisitor {
+    type Value = Root;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Root, E> {
+        Ok(Root::Null)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Root, A::Error> {
+        let mut fields = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, Value>()? {
+            // With `arbitrary_precision` a root number arrives as a map with serde_json's
+            // private marker key.
+            if fields.is_empty() && key.starts_with("$serde_json::private::") {
+                return Ok(Root::Other);
+            }
+            fields.push((key, value));
+        }
+        Ok(Root::Object(Object { fields }))
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Root, E> {
+        Ok(Root::Other)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Root, E> {
+        Ok(Root::Other)
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Root, E> {
+        Ok(Root::Other)
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Root, E> {
+        Ok(Root::Other)
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Root, E> {
+        Ok(Root::Other)
+    }
+
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Root, A::Error> {
+        while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+        Ok(Root::Other)
+    }
+}
+
+impl<'de> de::Deserialize<'de> for Root {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Root, D::Error> {
+        deserializer.deserialize_any(RootVisitor)
+    }
+}
+
+pub const MALFORMED: &str = "Malformed JSON request body";
+pub const MISSING: &str = "Request body is required";
+
+fn malformed() -> ApiError {
+    ApiError::Unreadable("error".into(), MALFORMED.into())
+}
+
+fn missing() -> ApiError {
+    ApiError::Unreadable("error".into(), MISSING.into())
+}
+
+/// The media type of a header value as Spring parses it: `type/subtype`, lower-cased; `None`
+/// when it does not parse.
+fn media_type(value: &str) -> Option<(String, String)> {
+    let essence = value.split(';').next()?.trim();
+    let (kind, subtype) = essence.split_once('/')?;
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?={}".contains(&b))
+    };
+    if !token(kind) || !token(subtype) {
+        return None;
+    }
+    Some((kind.to_ascii_lowercase(), subtype.to_ascii_lowercase()))
+}
+
+/// Steps 1 to 3 of the module documentation: the body as a JSON object.
+pub fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, ApiError> {
+    match headers.get(header::CONTENT_TYPE) {
+        None => {
+            if body.is_empty() {
+                return Err(missing());
+            }
+            return Err(unsupported("application/octet-stream"));
+        }
+        Some(value) => {
+            let parsed = value.to_str().ok().and_then(media_type);
+            match parsed {
+                None => return Err(unsupported("(none)")),
+                Some((kind, _)) if kind == "*" => {
+                    return Err(ApiError::Argument(
+                        "Content-Type cannot contain wildcard type '*'".into(),
+                    ));
+                }
+                Some((_, subtype)) if subtype == "*" => {
+                    return Err(ApiError::Argument(
+                        "Content-Type cannot contain wildcard subtype '*'".into(),
+                    ));
+                }
+                Some((kind, subtype)) => {
+                    let json =
+                        kind == "application" && (subtype == "json" || subtype.ends_with("+json"));
+                    if !json {
+                        return Err(unsupported(&format!("{kind}/{subtype}")));
+                    }
+                }
+            }
+        }
+    }
+    if body.is_empty() {
+        return Err(missing());
+    }
+    let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    let root = match parse_root(body) {
+        Ok(root) => root,
+        // Jackson accepts escaped lone surrogates; Java then writes them as `?` (UTF-8 encoding
+        // of a Java string), which is what the rest of the backend sees.
+        Err(()) => match replace_lone_surrogates(body) {
+            Some(fixed) => parse_root(&fixed).map_err(|()| malformed())?,
+            None => return Err(malformed()),
+        },
+    };
+    match root {
+        Root::Null => Err(missing()),
+        Root::Object(object) => Ok(object),
+        Root::Other => Err(malformed()),
+    }
+}
+
+fn parse_root(body: &[u8]) -> Result<Root, ()> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let root = de::Deserialize::deserialize(&mut deserializer).map_err(|_| ())?;
+    deserializer.end().map_err(|_| ())?;
+    Ok(root)
+}
+
+/// The body with every `\uXXXX` escape of an unpaired surrogate replaced by `?`; `None` when
+/// there is none.
+fn replace_lone_surrogates(body: &[u8]) -> Option<Vec<u8>> {
+    let unit = |at: usize| -> Option<u16> {
+        let hex = body.get(at..at + 4)?;
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    };
+    let escape_at = |at: usize| body.get(at) == Some(&b'\\') && body.get(at + 1) == Some(&b'u');
+    let mut out = Vec::with_capacity(body.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == b'\\' && i + 1 < body.len() {
+            if body[i + 1] == b'u'
+                && let Some(code) = unit(i + 2)
+            {
+                let high = (0xD800..0xDC00).contains(&code);
+                let low = (0xDC00..0xE000).contains(&code);
+                let paired = high
+                    && escape_at(i + 6)
+                    && unit(i + 8).is_some_and(|next| (0xDC00..0xE000).contains(&next));
+                if paired {
+                    out.extend_from_slice(&body[i..i + 12]);
+                    i += 12;
+                    continue;
+                }
+                if high || low {
+                    out.push(b'?');
+                    changed = true;
+                    i += 6;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&body[i..i + 2]);
+            i += 2;
+            continue;
+        }
+        out.push(body[i]);
+        i += 1;
+    }
+    changed.then_some(out)
+}
+
+fn unsupported(content_type: &str) -> ApiError {
+    ApiError::Custom(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        format!("Content type {content_type} is not supported"),
+    )
+}
+
+/// The field error of a value of the wrong JSON type.
+#[must_use]
+pub fn mismatch(path: &str, expected: &str) -> ApiError {
+    ApiError::Unreadable(path.to_owned(), expected.to_owned())
+}
+
+/// A `String` field: a JSON string or `null`.
+pub fn string(value: &Value, path: &str) -> Result<Option<String>, ApiError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(mismatch(path, "Must be a string")),
+    }
+}
+
+/// The content type of a JSON success response under this `Accept` header (Spring's content
+/// negotiation with Jackson's `application/json` and `application/*+json`): `None` when the
+/// caller accepts neither (406). A concrete JSON type the caller names is used with its
+/// parameters (`application/problem+json`, `application/json;charset=UTF-8`); wildcards give
+/// `application/json`.
+#[must_use]
+pub fn negotiate_json(headers: &HeaderMap) -> Option<String> {
+    // (quality, specificity, content type)
+    let mut entries: Vec<(f32, u8, String)> = Vec::new();
+    let mut any = false;
+    for value in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for item in value.split(',') {
+            let mut parts = item.split(';');
+            let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            if essence.is_empty() {
+                continue;
+            }
+            any = true;
+            let mut quality = 1.0_f32;
+            let mut params = Vec::new();
+            for param in parts {
+                let param = param.trim();
+                match param.split_once('=') {
+                    Some((name, value)) if name.trim().eq_ignore_ascii_case("q") => {
+                        quality = value.trim().parse().unwrap_or(1.0);
+                    }
+                    _ if !param.is_empty() => params.push(param.to_owned()),
+                    _ => {}
+                }
+            }
+            let Some((kind, subtype)) = essence.split_once('/') else {
+                continue;
+            };
+            let compatible = (kind == "*" && subtype == "*")
+                || (kind == "application"
+                    && (subtype == "*" || subtype == "json" || subtype.ends_with("+json")));
+            if !compatible {
+                continue;
+            }
+            let (specificity, content_type) = if subtype == "*" {
+                (u8::from(kind != "*"), "application/json".to_owned())
+            } else {
+                let mut text = essence.clone();
+                for param in &params {
+                    text.push(';');
+                    text.push_str(param);
+                }
+                (2, text)
+            };
+            entries.push((quality, specificity, content_type));
+        }
+    }
+    if !any {
+        return Some("application/json".to_owned());
+    }
+    entries.retain(|entry| entry.0 > 0.0);
+    // The most specific, then the preferred type wins (`MimeTypeUtils.sortBySpecificity`).
+    entries.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    entries.into_iter().next().map(|entry| entry.2)
+}
+
+/// Whether a JSON success response may be sent for this `Accept` header.
+#[must_use]
+pub fn accepts_json(headers: &HeaderMap) -> bool {
+    negotiate_json(headers).is_some()
+}
+
+/// The 406 of a JSON success response that the caller does not accept.
+#[must_use]
+pub fn not_acceptable() -> ApiError {
+    ApiError::custom(
+        StatusCode::NOT_ACCEPTABLE,
+        "The requested response media type is not available",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    fn error(headers: &HeaderMap, body: &str) -> ApiError {
+        read_object(headers, body.as_bytes()).unwrap_err()
+    }
+
+    #[test]
+    fn bodies_fail_like_spring() {
+        let headers = json_headers();
+        assert_eq!(error(&headers, ""), missing());
+        assert_eq!(error(&headers, "null"), missing());
+        assert_eq!(error(&headers, " "), malformed());
+        assert_eq!(error(&headers, "[]"), malformed());
+        assert_eq!(error(&headers, "12"), malformed());
+        assert_eq!(error(&headers, "\"x\""), malformed());
+        assert_eq!(error(&headers, "{} x"), malformed());
+        assert_eq!(error(&headers, "{bad"), malformed());
+        assert_eq!(error(&HeaderMap::new(), ""), missing());
+        assert_eq!(
+            error(&HeaderMap::new(), "{}"),
+            unsupported("application/octet-stream")
+        );
+        let mut text = HeaderMap::new();
+        text.insert(header::CONTENT_TYPE, HeaderValue::from_static("Text/Plain"));
+        assert_eq!(error(&text, "{}"), unsupported("text/plain"));
+        let object = read_object(&headers, br#"{"a":1,"a":"x","b":null}"#).unwrap();
+        assert_eq!(object.fields.len(), 3);
+        assert_eq!(
+            string(&object.fields[1].1, "a").unwrap().as_deref(),
+            Some("x")
+        );
+        assert!(string(&object.fields[0].1, "a").is_err());
+        let object = read_object(&headers, br#"{"a":"x\ud800y\ud83d\ude00\\ud800"}"#).unwrap();
+        assert_eq!(
+            string(&object.fields[0].1, "a").unwrap().as_deref(),
+            Some("x?y\u{1F600}\\ud800")
+        );
+    }
+
+    #[test]
+    fn negotiation_accepts_json_and_wildcards() {
+        let mut headers = HeaderMap::new();
+        assert!(accepts_json(&headers));
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html, */*;q=0.8"),
+        );
+        assert!(accepts_json(&headers));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+        assert!(!accepts_json(&headers));
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("application/vnd.x+json"),
+        );
+        assert!(accepts_json(&headers));
+    }
+}

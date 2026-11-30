@@ -186,3 +186,38 @@ pub async fn request(
     }
     send(app, builder.body(Body::empty()).unwrap()).await
 }
+
+/// A migrated and seeded database (Flyway and the start-up data of `vars`' profile) and the
+/// application on it; `None` without Docker.
+pub async fn seeded_app(extra: &[(&str, &str)]) -> Option<axum::Router> {
+    let (_, url) = fresh_database().await?;
+    let config = Config::from_vars(local_env(&url, extra)).unwrap();
+    backend_rs::flyway::migrate(&config.datasource, &config.flyway)
+        .await
+        .unwrap();
+    let pool = db::pool(&config.datasource);
+    backend_rs::seed::run(&config, &pool).await.unwrap();
+    Some(routes::router(&AppState::new(config, pool)))
+}
+
+pub async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> Reply {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    send(app, builder.body(Body::from(body.to_owned())).unwrap()).await
+}
+
+pub fn json_field(reply: &Reply, field: &str) -> String {
+    let value: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    value[field].as_str().unwrap_or_default().to_owned()
+}

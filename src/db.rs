@@ -50,3 +50,20 @@ pub async fn is_up(pool: &PgPool) -> bool {
     let limit = pool.options().get_acquire_timeout() + Duration::from_secs(5);
     matches!(tokio::time::timeout(limit, check).await, Ok(Ok(_)))
 }
+
+/// `DatabaseUnavailable.isCause` for sqlx: no pooled connection in time, a refused or broken
+/// connection, or `SQLState` class 08.
+#[must_use]
+pub fn is_unavailable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(database) => database
+            .code()
+            .is_some_and(|code| code.starts_with("08") || code == "57P01" || code == "57P03"),
+        _ => false,
+    }
+}

@@ -27,6 +27,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 opentelemetry = "0.31"
 opentelemetry_sdk = { version = "0.31", features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
+rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }
+sha2 = "0.10.9"
+base64 = "0.22.1"
+bcrypt = "0.19.3"
+regex = "1"
+unicode-general-category = "1.1.0"
+subtle = "2"
+rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

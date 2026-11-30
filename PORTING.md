@@ -219,7 +219,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | --- | --- | --- | --- |
 | 0 | Skeleton (**done**) | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
 | 1 | Database (**done**) | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
-| 2 | Identity | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
+| 2 | Identity (**done**) | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
 | 3 | MFA and password reset | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox | MFA parity cases; a secret encrypted by Java decrypts in Rust |
 | 4 | Catalog and inventory | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
 | 5 | Cart and tenders | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
@@ -247,13 +247,28 @@ Each difference is recorded here with a test.
 | Connection opening | Hikari waits 5 s for a pooled connection, the driver 30 s to open one | sqlx counts opening a connection against the same 5 s | sqlx has no separate login timeout; only a very slow database link behaves differently (`db::pool`). |
 | Flyway lock | `pg_try_advisory_xact_lock` polled per transaction | one session-level `pg_advisory_lock` around the whole run | Same key (77433833903597, observed in `pg_locks` during a Java start), so a Java and a Rust start still exclude each other (`concurrent_starts_migrate_once`). |
 | Flyway messages | Flyway's log lines and exception texts | the same first lines (`Successfully validated 29 migrations`, `Migration checksum mismatch for migration version N`, `Detected failed migration to version N`, ...) without Flyway's trailing help links | Only people read them (`tests/migrations.rs`). |
+| JWT algorithms | jjwt verifies whatever RSA algorithm the header names (RS256/384/512, PS*) with the backend's public key | only `RS256` headers verify; anything else is 401 | Only the holder of the private key could sign another algorithm, and nobody does (`jwt::tests`). |
+| Administrator actuator endpoints | `env`, `beans`, `conditions`, `configprops` (500 in 3.25.2), `loggers`, `mappings`, `metrics`, `scheduledtasks`, `threaddump`, `sbom`, `flyway`, `logfile` describe the JVM and the Spring context | 404 `Resource not found` for an administrator (anonymous 401 and non-admin 403 are unchanged); `GET /actuator` lists the same links as Java | They describe the Java runtime; no consumer reads them (parity `actuator-*`). |
+| Lone surrogates in request JSON | Jackson keeps an escaped unpaired surrogate (`"\ud800"`); writing it as UTF-8 (database, bcrypt) turns it into `?` | the escape becomes `?` before binding | Same stored and compared values; only `@VisibleText` on a value made solely of lone surrogates differs (Java: invisible, Rust: `?`) (`body::tests`, parity `*-lone-surrogate*`). |
+| Rate-limit keys | the remote address as Java prints it (`0:0:0:0:0:0:0:1`) | Rust's form (`::1`) | Only the name of a bucket; the counting is the same (parity `rl-*`). |
+| Email domains | `IDN.toASCII` checks each label after punycode | labels are checked for length (63) as written; non-ASCII labels are not punycode-encoded first | Only a non-ASCII label close to 63 characters differs (`validation::tests`, parity `signup-email-*`). |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
-(slice 13) and the admin-only actuator endpoints (`/actuator`, `env`, `beans`, ...); the
-`/internal/**` service-token filter (slice 2, Java answers `/internal/nope` with 401
-`Invalid service token`); CORS preflight and `Invalid CORS request` (slice 2; the `Vary`
-headers are already sent); JWT verification (slice 2: until then every `Bearer` token is
-invalid); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`.
+(slice 13); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`;
+the MFA endpoints, password reset and the email events they write (slice 3; sign-in already
+answers the MFA challenge for an enabled credential); cancelling a deleted user's open orders
+before their rows go (slice 6: `UserService.forget` releases stock and refunds card payments
+through the event feed; until then right-to-be-forgotten and the admin delete remove the
+orders like the closed ones); re-masking stored traffic below masking rules version 1
+(slice 9; the version row is set to 1 when no traffic is stored); sending the seeded
+`INITIAL_STOCK` commands to warehouse-service (slice 4; the rows are written `PENDING`);
+`TrafficOwner` on sign-in (slice 9).
+
+**List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
+return the table's physical order, and both only rewrite a row when a value changes
+(Hibernate's dirty checking). Physical order still depends on each server's page usage (free
+space, pruning on reads), so the parity harness compares these lists sorted by id
+(`"unordered"`).
 
 ## 10. Verification results
 
@@ -321,6 +336,71 @@ What the Java image showed (all now in tests):
   it needs slice 2; it also names its containers `native-smoke-*`, outside this repo's prefix).
 - Fixed on the way: a per-layer `EnvFilter` on both log outputs dropped random lines; one global
   filter now (seen as missing Flyway lines in the parity logs).
+
+### Slice 2 (2026-11-30)
+
+- `cargo test`: 72 unit, 7 HTTP, 5 identity (`tests/auth.rs`: seeded sign-in, rotation and
+  replay, logout revocation, stale token on a public endpoint, the deleted-user 500 on three
+  paths, validation order and both 403 printers, the 429 after validation, the service-token
+  guard) and 7 migration tests.
+- Parity harness (`scripts/parity/cases/10-users.json`, 360 cases, plus `--seed` and
+  `--cross`), binary against `bc90224a5839`: **1258/1258 identical** over five runs (with
+  the image, `RUST_IMAGE=backend-rs:local`, local: 401/401):
+  - `local` 401, `aitesters` 401 and `local+server` 412 (the compatibility stack's
+    profiles: UUID refresh tokens, legacy public traffic): every endpoint of the slice
+    anonymous, as client, admin and warehouse, with garbage, unsigned, HS256, empty, stale
+    (after logout) and deleted-user tokens; malformed, empty, `null`, whitespace, array,
+    number, string, trailing-garbage and BOM bodies; wrong JSON types and duplicate keys;
+    explicit nulls; unknown fields; every content-type and `Accept` variant; the 405 `Allow`
+    of each users path; CORS preflights and simple requests (allowed, refused, same origin,
+    trailing slash, method and header lists, `/internal`); the service-token guard
+    (missing, wrong, empty, other caller, `//`, `;`, dot segments, `TRACE`); the logout
+    filter; the actuator discovery document; refresh-token rows after rotation and replay;
+  - `local:ratelimit` 27 (low capacities: invalid bodies not counted, the per-ip,
+    per-username and ip+username order, case-insensitive username buckets, untrusted
+    `X-Forwarded-For`, 429 without headers);
+  - seeding (`--seed`, 10 tables per run): `app_user` (bcrypt `$2a$12$`), roles, the 8
+    products, 6 orders, order items, the cart, the 4 coupons with their relative validity,
+    the 8 `INITIAL_STOCK` commands, `traffic_masking_state` and every sequence;
+  - cross-checks (`--cross`, a `local:sharedkey` run with one `JWT_SIGNING_KEY` with MIME
+    line breaks on both sides, its 10 seed checks plus 7): identical JWK
+    sets; a Java token accepted by Rust and a Rust token by Java; a Java bcrypt hash signs in
+    on Rust; a Java refresh-token row rotates on Rust, and its replay revokes the family.
+- AI Testers course l20 (`641551c`, unchanged snapshot without `.env`), `tests/api/users`
+  and `tests/api/admin/users` against two Rust backends (`local,server`, the compatibility
+  stack's environment and rate-limit capacities) on 20301/20302: **54 passed, 29 failed**.
+  Every failure is slice 3: the 23 `2fa/*` specs that need the MFA endpoints, the 5
+  password forgot/reset specs and the email-events 200 (it waits for a password-reset email).
+  All sign-up, sign-in, refresh, logout, me, directory, profile edit, admin delete,
+  right-to-be-forgotten and prompt specs pass, as do the 2FA 401-without-JWT specs.
+- `native-smoke.sh`'s production-profile auth checks, run by hand against the image
+  (`docker,server`, bootstrap admin and products): admin sign-in with a UUID refresh token,
+  signup validation, strict JSON types, the identity report, logout revoking the access token;
+  8 products and 8 pending stock commands; RSS 10 MiB. The script itself needs slices 4-10
+  (Ollama, GraphQL, QR, checkout).
+
+What the Java image showed (all now in tests or parity cases):
+
+- **Filter order.** `ServiceTokenFilter` runs before Spring Security's firewall, but only when
+  both the decoded, dot-segment-free path (servlet mapping) and the raw path are internal:
+  `/internal//x` is 401 without a token, `/internal/../api/x` is the firewall's 400. Its
+  early answers carry no security headers. Then CORS (before any token), then Spring
+  Security's default `LogoutFilter`, still enabled: GET, POST, PUT and DELETE `/logout`
+  redirect 302 to `http://<host>/login?logout`, even with a stale token.
+- **CORS.** A refused origin, method or preflight header list is 403 `Invalid CORS request`
+  without a content type; the allowed subset of requested headers is echoed; a same-origin
+  preflight is an empty 200; `HEAD` with an allowed origin is refused (not in the method
+  list).
+- **Bodies.** No content type with an empty body is "required", with a body 415
+  `application/octet-stream`; an unparsable content type 415 `(none)`; `*/*` and
+  `application/*` are 400 `{"error":"Content-Type cannot contain wildcard type '*'"}`
+  (`subtype`); a UTF-8 BOM is skipped; binding stops at the first mistyped field in document
+  order. Success bodies follow `Accept` (`application/problem+json`,
+  `application/json;charset=UTF-8` are echoed as the content type; `text/html` is 406);
+  error bodies ignore it.
+- **Tokens.** A valid signature whose subject is gone is the 500 on every path, including
+  `/actuator/health` and `/internal/**` behind a valid service token. Sign-in matches the
+  username case-insensitively when unambiguous and returns the stored one.
 
 ## 11. Notes from the survey
 

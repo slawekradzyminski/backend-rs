@@ -7,29 +7,35 @@
 //! 2. `CorrelationFilter` keeps or generates `X-Request-Id` and returns it on every response
 //!    from here on.
 //! 3. Tomcat refuses `TRACE` (405 `/error` body, no security headers).
-//! 4. `StrictHttpFirewall` rejects odd methods and unnormalised or suspiciously encoded paths
+//! 4. `ServiceTokenFilter` guards `/internal/**` (401 or 404 text block, no security headers).
+//! 5. `StrictHttpFirewall` rejects odd methods and unnormalised or suspiciously encoded paths
 //!    (400 `/error` body, no security headers).
-//! 5. Spring Security adds its headers to everything below; `JwtTokenFilter` authenticates a
-//!    `Bearer` token (401 text block when invalid, even on public endpoints); the URL rules
-//!    answer 401 or 403 before any body is read.
-//! 6. Tomcat's lazy parameter parsing fails on an invalid query escape: the filter's catch-all
+//! 6. Spring Security adds its headers to everything below; `CorsFilter` answers preflights and
+//!    refuses foreign origins; the default `LogoutFilter` redirects `/logout`; `JwtTokenFilter`
+//!    authenticates a `Bearer` token (401 text block when invalid, even on public endpoints;
+//!    500 for a deleted user); the URL rules answer 401 or 403 before any body is read.
+//! 7. Tomcat's lazy parameter parsing fails on an invalid query escape: the filter's catch-all
 //!    500 text block.
-//! 7. Spring MVC: a handler; `OPTIONS` answered from the mappings; a known path with another
+//! 8. Spring MVC: a handler; `OPTIONS` answered from the mappings; a known path with another
 //!    method 405 with `Allow`; anything else 404 `Resource not found`.
 //!
 //! Tomcat closes the connection after 400, 408, 411, 413, 414, 500, 501 and 503
 //! (`Connection: close`).
 
+use std::net::SocketAddr;
+
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 
 use crate::AppState;
 use crate::correlation::{self, REQUEST_ID_HEADER, TRACEPARENT_HEADER};
-use crate::error::{self, INTERNAL_ERROR, RESOURCE_NOT_FOUND};
+use crate::error::{self, INTERNAL_ERROR, Pending, RESOURCE_NOT_FOUND};
 use crate::firewall;
+use crate::internal;
+use crate::ratelimit::Client;
 use crate::security::{self, Principal};
 
 /// One Spring MVC mapping: a path pattern (Spring syntax: `{var}`, trailing `/**`) and its
@@ -190,42 +196,88 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     response
 }
 
-async fn secured(state: AppState, mut request: Request, next: Next) -> Response {
+async fn secured(state: AppState, request: Request, next: Next) -> Response {
     let style = state.json_style();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     if let Some(rejected) = firewall::trace(&method, style, &path) {
         return rejected;
     }
+    // ServiceTokenFilter sits in front of Spring Security (and its firewall).
+    if let Some(rejected) = internal::filter(&state.service_tokens, &path, request.headers()) {
+        return rejected;
+    }
     if let Some(rejected) = firewall::strict(&method, &path, style) {
         return rejected;
     }
-    let mut response = match security::authenticate(request.headers()) {
-        Err(failure) => failure.response(),
-        Ok(principal) => {
-            if let Some(denied) = security::authorize(&state.config, &method, &path, &principal) {
-                denied
-            } else if request
-                .uri()
-                .query()
-                .is_some_and(|query| !firewall::query_decodes(query))
-            {
-                tracing::error!("Unexpected error while processing {method} {path}");
-                error::filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR)
-            } else {
-                request.extensions_mut().insert::<Principal>(principal);
-                next.run(request).await
+    let mut response = match security::cors(&state.config, &method, &path, request.headers()) {
+        security::Cors::Respond(response) => response,
+        security::Cors::Continue(cors_headers) => {
+            let mut response = authenticated(&state, request, next, &method, &path).await;
+            for (name, value) in cors_headers {
+                response.headers_mut().insert(name, value);
             }
+            response
         }
     };
     security::add_headers(&mut response, &path);
     response
 }
 
-/// The whole application: actuator and (in later slices) the API, behind [`pipeline`].
+/// From Spring Security's `LogoutFilter` to the handler.
+async fn authenticated(
+    state: &AppState,
+    mut request: Request,
+    next: Next,
+    method: &Method,
+    path: &str,
+) -> Response {
+    let style = state.json_style();
+    if let Some(redirect) = security::logout_filter(&state.config, method, path, request.headers())
+    {
+        return redirect;
+    }
+    let principal = match security::authenticate(&state.jwt, &state.pool, request.headers()).await {
+        Err(failure) => return failure.response(),
+        Ok(principal) => principal,
+    };
+    if let Some(denied) = security::authorize(&state.config, method, path, &principal) {
+        return denied;
+    }
+    if request
+        .uri()
+        .query()
+        .is_some_and(|query| !firewall::query_decodes(query))
+    {
+        tracing::error!("Unexpected error while processing {method} {path}");
+        return error::filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR);
+    }
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    let client = Client::from_request(
+        request.headers(),
+        peer,
+        state.config.trusts_forwarded_headers(),
+    );
+    request.extensions_mut().insert::<Principal>(principal);
+    request.extensions_mut().insert::<Client>(client);
+    let response = next.run(request).await;
+    match response.extensions().get::<Pending>() {
+        Some(Pending(failure)) => failure.render(style, path),
+        None => response,
+    }
+}
+
+/// The whole application: actuator, users and auth, the internal JWKS and (in later slices)
+/// the rest of the API, behind [`pipeline`]. Handler errors ([`crate::error::ApiError`]) are
+/// rendered in the profile's JSON style by the pipeline.
 pub fn router(state: &AppState) -> Router {
     let mut table = RouteTable::default();
-    let routes = crate::actuator::router(state, &mut table);
+    let routes = crate::actuator::router(state, &mut table)
+        .merge(crate::users::router(&mut table))
+        .merge(internal::router(&mut table));
     let state = state.with_routes(table);
     let inner = routes
         .fallback(fallback)

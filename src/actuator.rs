@@ -10,8 +10,13 @@
 //! * `GET /actuator/info`: `{}` (no info contributors).
 //! * An endpoint left out of `management.endpoints.web.exposure.include` is not mapped.
 //!
-//! `/actuator/prometheus` (slice 13) and the admin-only endpoints (`/actuator`, `env`, `beans`,
-//! ...) are not ported yet.
+//! * `GET /actuator` (administrators only, by the URL rules): the discovery document, links to
+//!   the exposed endpoints in Spring's order, absolute URLs from the request.
+//!
+//! `/actuator/prometheus` (slice 13) is not ported yet. The other administrator endpoints (`env`,
+//! `beans`, `conditions`, `configprops`, `loggers`, `mappings`, `metrics`, `scheduledtasks`,
+//! `threaddump`, `sbom`, `flyway`, `logfile`) describe the Java runtime itself and are not
+//! ported: they answer 404 (`PORTING.md` section 9).
 
 use axum::Router;
 use axum::extract::State;
@@ -65,7 +70,64 @@ pub fn router(state: &AppState, table: &mut RouteTable) -> Router<AppState> {
         router = router.route("/actuator/info", get(info));
         table.add("/actuator/info", &[Method::GET]);
     }
+    router = router.route("/actuator", get(discovery));
+    table.add("/actuator", &[Method::GET]);
     router
+}
+
+/// The links of `GET /actuator`: (endpoint id, link name, path), in Spring Boot's order.
+const LINKS: [(&str, &str, &str); 21] = [
+    ("beans", "beans", "/beans"),
+    ("conditions", "conditions", "/conditions"),
+    ("configprops", "configprops-prefix", "/configprops/{prefix}"),
+    ("configprops", "configprops", "/configprops"),
+    ("env", "env-toMatch", "/env/{toMatch}"),
+    ("env", "env", "/env"),
+    ("info", "info", "/info"),
+    ("logfile", "logfile", "/logfile"),
+    ("loggers", "loggers-name", "/loggers/{name}"),
+    ("loggers", "loggers", "/loggers"),
+    ("threaddump", "threaddump", "/threaddump"),
+    ("sbom", "sbom-id", "/sbom/{id}"),
+    ("sbom", "sbom", "/sbom"),
+    ("scheduledtasks", "scheduledtasks", "/scheduledtasks"),
+    ("mappings", "mappings", "/mappings"),
+    ("prometheus", "prometheus", "/prometheus"),
+    ("flyway", "flyway", "/flyway"),
+    ("health", "health", "/health"),
+    ("health", "health-path", "/health/{*path}"),
+    (
+        "metrics",
+        "metrics-requiredMetricName",
+        "/metrics/{requiredMetricName}",
+    ),
+    ("metrics", "metrics", "/metrics"),
+];
+
+async fn discovery(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Response {
+    let base = format!(
+        "{}/actuator",
+        crate::security::request_base_url(&state.config, &headers)
+    );
+    let link = |href: String, templated: bool| {
+        let mut object = serde_json::Map::new();
+        object.insert("href".into(), href.into());
+        object.insert("templated".into(), templated.into());
+        serde_json::Value::Object(object)
+    };
+    let mut links = serde_json::Map::new();
+    links.insert("self".into(), link(base.clone(), false));
+    for (id, name, path) in LINKS {
+        if state.config.management.exposes(id) {
+            links.insert(
+                name.into(),
+                link(format!("{base}{path}"), path.contains('{')),
+            );
+        }
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("_links".into(), serde_json::Value::Object(links));
+    actuator(StatusCode::OK, &serde_json::Value::Object(body))
 }
 
 async fn health(State(state): State<AppState>) -> Response {

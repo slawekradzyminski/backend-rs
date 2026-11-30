@@ -137,6 +137,101 @@ pub fn tomcat_error(status: StatusCode) -> Response {
     response
 }
 
+/// What a handler can fail with, rendered by the pipeline in the profile's JSON style (the
+/// variants mirror the Java exception handlers of `rest.md` 1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    /// `CustomException(message, status)`: Jackson `ErrorDto`.
+    Custom(StatusCode, String),
+    /// `MethodArgumentNotValidException`: the validation map, already in output order.
+    Validation(Vec<(String, String)>),
+    /// `HttpMessageNotReadableException`: `{field: expected}` or `{"error": ...}`.
+    Unreadable(String, String),
+    /// `IllegalArgumentException` and argument conversion errors: `{"error": ...}`.
+    Argument(String),
+    /// `UserNotFoundException` outside the user controllers' advice: Spring's `/error` body.
+    BootError(StatusCode),
+    /// `DataIntegrityViolationException`: 409 `Operation conflicts with existing data`.
+    Conflict,
+    /// Optimistic or pessimistic locking failure: 409 `Resource was changed concurrently, please retry`.
+    Concurrent,
+    /// The database cannot be reached: 503 `Database unavailable` (Jackson, from the advice).
+    DatabaseUnavailable,
+    /// Anything unhandled: `JwtTokenFilter`'s catch-all 500 text block.
+    Internal,
+}
+
+/// Marks a response whose body the pipeline still has to render (see [`ApiError`]).
+#[derive(Debug, Clone)]
+pub struct Pending(pub ApiError);
+
+impl ApiError {
+    #[must_use]
+    pub fn custom(status: StatusCode, message: &str) -> Self {
+        ApiError::Custom(status, message.to_owned())
+    }
+
+    /// The response in `style`; `path` is used by the `/error` body.
+    #[must_use]
+    pub fn render(&self, style: JsonStyle, path: &str) -> Response {
+        match self {
+            ApiError::Custom(status, message) => style.message(*status, message),
+            ApiError::Validation(errors) => style.validation(errors),
+            ApiError::Unreadable(key, message) => {
+                let mut map = Map::new();
+                map.insert(key.clone(), Value::String(message.clone()));
+                style.response(StatusCode::BAD_REQUEST, &Value::Object(map))
+            }
+            ApiError::Argument(message) => style.argument(message),
+            ApiError::BootError(status) => style.boot_error(*status, path),
+            ApiError::Conflict => style.message(
+                StatusCode::CONFLICT,
+                "Operation conflicts with existing data",
+            ),
+            ApiError::Concurrent => style.message(
+                StatusCode::CONFLICT,
+                "Resource was changed concurrently, please retry",
+            ),
+            ApiError::DatabaseUnavailable => {
+                style.message(StatusCode::SERVICE_UNAVAILABLE, DATABASE_UNAVAILABLE)
+            }
+            ApiError::Internal => filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut response = StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        response.extensions_mut().insert(Pending(self));
+        response
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        if crate::db::is_unavailable(&error) {
+            tracing::warn!("Database unavailable: {error}");
+            return ApiError::DatabaseUnavailable;
+        }
+        if let Some(database) = error.as_database_error() {
+            // Spring's translation: classes 22 and 23 are data integrity violations; serialization
+            // failures, deadlocks and lock timeouts are pessimistic locking failures.
+            match database.code().as_deref() {
+                Some(code) if code.starts_with("22") || code.starts_with("23") => {
+                    return ApiError::Conflict;
+                }
+                Some("40001" | "40P01" | "55P03") => return ApiError::Concurrent,
+                _ => {}
+            }
+        }
+        tracing::error!("Unexpected database error: {error}");
+        ApiError::Internal
+    }
+}
+
+pub type ApiResult<T> = std::result::Result<T, ApiError>;
+
 /// An empty response without a content type (some 404s).
 #[must_use]
 pub fn empty(status: StatusCode) -> Response {

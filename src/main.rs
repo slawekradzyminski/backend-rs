@@ -2,10 +2,12 @@
 //! schema like Flyway, and serves the API on `server.port` (4001 in every profile) until
 //! SIGTERM or Ctrl-C.
 
+use std::net::SocketAddr;
 use std::process::ExitCode;
 
 use backend_rs::config::Config;
-use backend_rs::{AppState, db, flyway, logging, routes, telemetry};
+use backend_rs::jwt::JwtKeys;
+use backend_rs::{AppState, db, flyway, logging, routes, seed, telemetry};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -40,6 +42,13 @@ async fn main() -> ExitCode {
         tracing::error!("Application run failed: {error}");
         return ExitCode::FAILURE;
     }
+    let jwt = match JwtKeys::from_config(&config.jwt) {
+        Ok(jwt) => jwt,
+        Err(error) => {
+            tracing::error!("Application run failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     if config.flyway.enabled
         && let Err(error) = flyway::migrate(&config.datasource, &config.flyway).await
     {
@@ -47,8 +56,12 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let pool = db::pool(&config.datasource);
+    if let Err(error) = seed::run(&config, &pool).await {
+        tracing::error!("Application run failed: {error}");
+        return ExitCode::FAILURE;
+    }
     let port = config.server.port;
-    let state = AppState::new(config, pool);
+    let state = AppState::with_keys(config, pool, jwt);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -57,7 +70,8 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!("backend-rs started on port {port} (http)");
-    let served = axum::serve(listener, routes::router(&state))
+    let app = routes::router(&state).into_make_service_with_connect_info::<SocketAddr>();
+    let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await;
     state.pool.close().await;

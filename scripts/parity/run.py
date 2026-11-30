@@ -15,8 +15,23 @@ listed in HEADERS and the body bytes are diffed after the allow-listed normalisa
              start cleanly with unchanged history, then baseline a legacy database (V1 tables,
              no history) on each side and compare again (slice 1).
 
-A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "auth"?, "profiles"?}.
-"body" is sent as UTF-8 text; "profiles" limits the case to some profiles. Exit status 0 when
+  --seed     also compare the rows the start-up seeding wrote (slice 2), per profile.
+  --cross    also run the slice 2 cross-checks: a shared JWT_SIGNING_KEY on both sides, tokens
+             issued by one side used on the other, a Java bcrypt hash and Java refresh token rows
+             used by Rust.
+
+A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "auth"?, "save"?,
+"repeat"?, "sql"?, "db"?, "profiles"?}:
+  "body"     sent as UTF-8 text;
+  "auth"     a saved variable holding a JWT, sent as "Authorization: Bearer <value>";
+  "save"     {"var": "jsonField"}: per side, the field of the JSON response saved as {{var}};
+  "repeat"   sends the request repeat-1 extra times first (rate limits), only the last is compared;
+  "sql"      statements run on both databases before the request ({{var}} substituted);
+  "unordered" a JSON array compared sorted by "id" (lists in physical row order);
+  "db"       instead of a request: a query run on both databases, its rows compared;
+  "profiles" the runs the case belongs to ("local", "aitesters", "local+server" (profiles local
+             and server), or a variant such as "local:ratelimit"). Without it a case runs in every run without a variant.
+{{var}} is substituted per side in the path, the headers, the body and "sql". Exit status 0 when
 nothing differs.
 """
 
@@ -34,9 +49,13 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 JAVA_IMAGE = os.environ.get("JAVA_IMAGE", "bc90224a5839")
 RUST_IMAGE = os.environ.get("RUST_IMAGE")
 RUST_BINARY = os.environ.get("RUST_BINARY", os.path.join(ROOT, "target", "release", "backend-rs"))
-PROFILES = [p for p in os.environ.get("PROFILES", "local,aitesters").split(",") if p]
+PROFILES = [p for p in os.environ.get("PROFILES", "local,aitesters,local+server,local:ratelimit").split(",") if p]
 KEEP = "--keep" in sys.argv
 SCHEMA = "--schema" in sys.argv
+SEED = "--seed" in sys.argv
+CROSS = "--cross" in sys.argv
+if CROSS and "local:sharedkey" not in PROFILES:
+    PROFILES.append("local:sharedkey")
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
@@ -46,13 +65,34 @@ POSTGRES_IMAGE = "postgres:16.14-bookworm"
 # Response headers compared as values. X-Request-Id is compared as "present / echoed".
 HEADERS = ["Content-Type", "Allow", "Accept-Patch", "Connection", "Content-Language", "Vary",
            "X-Content-Type-Options", "X-XSS-Protection", "Cache-Control", "Pragma", "Expires",
-           "X-Frame-Options", "WWW-Authenticate", "Location"]
+           "X-Frame-Options", "WWW-Authenticate", "Location", "Access-Control-Allow-Origin",
+           "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Expose-Headers",
+           "Access-Control-Allow-Credentials", "Access-Control-Max-Age"]
 
 # Nondeterministic parts of bodies, replaced on both sides before the diff.
 NORMALISE = [
     (re.compile(rb'"timestamp" ?: ?"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"'), b'"timestamp":"<date>"'),
     (re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), b"<uuid>"),
+    # JWTs (each side signs with its own key), opaque 43-character tokens and JWK members.
+    (re.compile(rb"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), b"<jwt>"),
+    (re.compile(rb'"[A-Za-z0-9_-]{43}"'), b'"<token43>"'),
+    (re.compile(rb'("n" ?: ?)"[A-Za-z0-9_-]{300,}"'), rb'\1"<modulus>"'),
+    (re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z"'), b'"<instant>"'),
 ]
+
+# Extra environment of the variant runs ("profile:variant").
+VARIANTS = {
+    "ratelimit": {
+        "SECURITY_RATE_LIMIT_ENABLED": "true",
+        "SECURITY_RATE_LIMIT_POLICIES_SIGNUP_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_CAPACITY": "6",
+        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_USERNAME_CAPACITY": "3",
+        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_USERNAME_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_POLICIES_REFRESH_IP_CAPACITY": "2",
+    },
+    "sharedkey": {},
+}
+SHARED_KEY = {}
 
 # Deliberate differences (PORTING.md section 9): case name -> reason.
 ALLOWED = {}
@@ -100,11 +140,29 @@ def start_postgres(name, host_port=None):
 
 
 def profile_env(profile, db_url):
+    profile, _, variant = profile.partition(":")
+    # "local+server" is SPRING_PROFILES_ACTIVE=local,server (the compatibility stack's backends).
+    profile = profile.replace("+", ",")
     env = {"SPRING_PROFILES_ACTIVE": profile, "SPRING_DATASOURCE_URL": db_url,
            "SPRING_DATASOURCE_USERNAME": "postgres", "SPRING_DATASOURCE_PASSWORD": "postgres"}
-    if profile == "aitesters":
+    if "server" in profile.split(","):
+        # As the compatibility stack runs local,server.
+        env["PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE"] = "false"
+    if "aitesters" in profile.split(","):
         env["LOCAL_EMAIL_OUTBOX_ACCESS_KEY"] = "parity-outbox-key"
+    env.update(VARIANTS.get(variant, {}))
+    if variant == "sharedkey":
+        env["JWT_SIGNING_KEY"] = shared_key()
     return env
+
+
+def shared_key():
+    """A throwaway RSA-2048 PKCS#8 key, base64 with line breaks (MIME), shared by both sides."""
+    if "key" not in SHARED_KEY:
+        pem = sh(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"])
+        body = "".join(line for line in pem.splitlines() if "PRIVATE KEY" not in line)
+        SHARED_KEY["key"] = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+    return SHARED_KEY["key"]
 
 
 def start_java(profile, db_alias):
@@ -151,7 +209,8 @@ def wait_healthy(side, seconds=120):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            status, _, _ = send(side, "GET", "/actuator/health", {}, None)
+            # Readiness turns UP after the command-line runners (the seed data) have finished.
+            status, _, _ = send(side, "GET", "/actuator/health/readiness", {}, None)
             if status == 200:
                 return
         except OSError:
@@ -163,7 +222,8 @@ def wait_healthy(side, seconds=120):
 def send(side, method, path, headers, body):
     connection = http.client.HTTPConnection("127.0.0.1", PORTS[side], timeout=30)
     try:
-        connection.putrequest(method, path, skip_accept_encoding=True)
+        skip_host = any(key.lower() == "host" for key in headers)
+        connection.putrequest(method, path, skip_host=skip_host, skip_accept_encoding=True)
         for key, value in headers.items():
             connection.putheader(key, value)
         data = body.encode() if body is not None else None
@@ -202,12 +262,57 @@ def normalise(body):
     return body
 
 
-def run_case(profile, case):
+VARS = {"java": {}, "rust": {}}
+
+
+def substitute(side, text):
+    if text is None:
+        return None
+    return re.sub(r"\{\{([A-Za-z0-9_.-]+)\}\}", lambda m: str(VARS[side].get(m.group(1), "")), text)
+
+
+def db_container(side):
+    return f"{PREFIX}-{side}-db"
+
+
+def run_db_case(profile, case):
     name = f"{profile}:{case['name']}"
-    headers = dict(case.get("headers", {}))
+    seen = {side: psql(db_container(side), substitute(side, case["db"])) for side in ("java", "rust")}
+    same = seen["java"] == seen["rust"]
+    results.append((name, same))
+    if same:
+        print(f"same {name}: {len(seen['java'].splitlines())} rows")
+        return
+    failures.append(name)
+    print(f"DIFF {name}: {case['db']}")
+    print(f"  java: {seen['java']!r}"[:3000])
+    print(f"  rust: {seen['rust']!r}"[:3000])
+
+
+def run_case(profile, case):
+    if "db" in case:
+        run_db_case(profile, case)
+        return
+    name = f"{profile}:{case['name']}"
     seen = {}
     for side in ("java", "rust"):
-        status, raw_headers, content = send(side, case["method"], case["path"], headers, case.get("body"))
+        for statement in case.get("sql", []):
+            psql(db_container(side), substitute(side, statement))
+        headers = {key: substitute(side, value) for key, value in case.get("headers", {}).items()}
+        if "auth" in case:
+            headers["Authorization"] = "Bearer " + str(VARS[side].get(case["auth"], ""))
+        path, body = substitute(side, case["path"]), substitute(side, case.get("body"))
+        for _ in range(case.get("repeat", 1) - 1):
+            send(side, case["method"], path, headers, body)
+        status, raw_headers, content = send(side, case["method"], path, headers, body)
+        for var, field in case.get("save", {}).items():
+            try:
+                VARS[side][var] = json.loads(content)[field]
+            except (ValueError, KeyError, TypeError):
+                VARS[side][var] = ""
+        if case.get("unordered") and status == 200:
+            # Physical row order (no ORDER BY in Java) depends on each server's page usage.
+            content = json.dumps(sorted(json.loads(content), key=lambda item: item["id"])).encode()
         seen[side] = {"status": status,
                       "headers": picked_headers(raw_headers, headers.get("X-Request-Id")),
                       "body": normalise(content)}
@@ -226,6 +331,44 @@ def run_case(profile, case):
         if java[key] != rust[key]:
             print(f"  java {key}: {java[key]!r}"[:2000])
             print(f"  rust {key}: {rust[key]!r}"[:2000])
+
+
+def case_runs_in(case, profile):
+    if "profiles" in case:
+        return profile in case["profiles"]
+    return ":" not in profile
+
+
+# The rows the start-up seeding writes, with the columns that differ by nature (hashes, times,
+# random ids, the stock dispatcher's attempts) reduced to their shape.
+SEED_QUERIES = {
+    "app_user": "SELECT id, username, email, first_name, last_name, left(password, 7), length(password), "
+                "chat_system_prompt IS NULL, tool_system_prompt IS NULL, auth_provider, email_verified, "
+                "provider_subject, token_version FROM app_user ORDER BY id",
+    "user_entity_roles": "SELECT * FROM user_entity_roles ORDER BY 1, 2",
+    "products": "SELECT id, category, description, image_url, name, price, stock_quantity, version, "
+                "stock_ledger_version, created_at <= updated_at FROM products ORDER BY id",
+    "orders": "SELECT id, city, country, state, street, zip_code, status, total_amount, username, "
+              "inventory_state, subtotal_amount, discount_amount, coupon_code, fulfilment_state, "
+              "refunded_amount, gift_card_code, gift_card_amount, points_redeemed, points_amount, "
+              "tax_country, tax_rate, tax_amount, net_amount, reservation_expires_at, stock_reservation_id, "
+              "created_at <= updated_at, updated_at > now() - interval '10 minutes' FROM orders ORDER BY id",
+    "order_items": "SELECT * FROM order_items ORDER BY id",
+    "cart_items": "SELECT * FROM cart_items ORDER BY id",
+    "coupons": "SELECT id, code, description, type, discount_value, min_order_amount, "
+               "valid_until - valid_from, date_trunc('minute', created_at - valid_from), max_redemptions, "
+               "per_user_limit, redemption_count, active, version FROM coupons ORDER BY id",
+    "stock_command_outbox": "SELECT id, command, product_id, initial_quantity, actor, status, "
+                            "correlation_request_id, traceparent, processed_at, length(request_id::text) "
+                            "FROM stock_command_outbox ORDER BY id",
+    "traffic_masking_state": "SELECT * FROM traffic_masking_state",
+    "sequences": "SELECT sequencename, last_value FROM pg_sequences ORDER BY 1",
+}
+
+
+def compare_seed(profile):
+    for table, query in SEED_QUERIES.items():
+        run_db_case(profile, {"name": f"seed:{table}", "db": query})
 
 
 def load_cases():
@@ -342,6 +485,59 @@ def legacy_baseline(profile):
     compare_schemas("legacy", "legacy-baseline:")
 
 
+def cross_checks():
+    """A JWT issued by one side works on the other with a shared key; Java's bcrypt hashes and
+    refresh-token rows work in Rust."""
+    def check(name, ok, detail=""):
+        results.append((f"cross:{name}", ok))
+        print(f"{'same' if ok else 'DIFF'} cross:{name} {detail}")
+        if not ok:
+            failures.append(f"cross:{name}")
+
+    jwks = {side: send(side, "GET", "/internal/v1/jwks.json",
+                       {"X-Service-Token": "local-warehouse-token"}, None)[2] for side in ("java", "rust")}
+    check("jwks identical with the shared key", jwks["java"] == jwks["rust"], jwks["java"][:80])
+    login = '{"username":"client","password":"client"}'
+    for issuer, verifier in (("java", "rust"), ("rust", "java")):
+        status, _, content = send(issuer, "POST", "/api/v1/users/signin",
+                                  {"Content-Type": "application/json"}, login)
+        token = json.loads(content)["token"]
+        me = {side: send(side, "GET", "/api/v1/users/me", {"Authorization": f"Bearer {token}"}, None)
+              for side in (issuer, verifier)}
+        check(f"{issuer} token accepted by {verifier}",
+              me[verifier][0] == 200 and me[verifier][2] == me[issuer][2], f"{me[verifier][0]}")
+    # A user signed up on Java: its row and bcrypt hash copied into Rust's database.
+    signup = ('{"username":"crossuser","email":"cross@example.com","password":"cross-password-1",'
+              '"firstName":"Cross","lastName":"Checker"}')
+    send("java", "POST", "/api/v1/users/signup", {"Content-Type": "application/json"}, signup)
+    hash_ = psql(f"{PREFIX}-java-db", "SELECT password FROM app_user WHERE username = 'crossuser'").strip()
+    check("java hash is $2a$12$", hash_.startswith("$2a$12$"), hash_[:7])
+    psql(f"{PREFIX}-rust-db",
+         "INSERT INTO app_user (email, first_name, last_name, password, username, token_version) "
+         f"VALUES ('cross@example.com', 'Cross', 'Checker', '{hash_}', 'crossuser', 0)")
+    psql(f"{PREFIX}-rust-db", "INSERT INTO user_entity_roles SELECT id, 1 FROM app_user WHERE username = 'crossuser'")
+    status, _, content = send("rust", "POST", "/api/v1/users/signin", {"Content-Type": "application/json"},
+                              '{"username":"crossuser","password":"cross-password-1"}')
+    check("rust signs in with a java bcrypt hash", status == 200, str(status))
+    # A refresh token issued by Java, its row copied into Rust's database.
+    status, _, content = send("java", "POST", "/api/v1/users/signin", {"Content-Type": "application/json"},
+                              '{"username":"crossuser","password":"cross-password-1"}')
+    refresh_token = json.loads(content)["refreshToken"]
+    row = psql(f"{PREFIX}-java-db", "SELECT token_hash, family_id, created_at, expires_at FROM refresh_token "
+               "WHERE user_id = (SELECT id FROM app_user WHERE username = 'crossuser') ORDER BY id DESC LIMIT 1")
+    token_hash, family, created, expires = row.strip().split("|")
+    psql(f"{PREFIX}-rust-db",
+         "INSERT INTO refresh_token (created_at, expires_at, family_id, revoked, token_hash, user_id) "
+         f"SELECT '{created}', '{expires}', '{family}', false, '{token_hash}', id FROM app_user WHERE username = 'crossuser'")
+    body = json.dumps({"refreshToken": refresh_token})
+    status, _, content = send("rust", "POST", "/api/v1/users/refresh", {"Content-Type": "application/json"}, body)
+    check("rust rotates a java refresh token", status == 200, str(status))
+    status, _, content = send("rust", "POST", "/api/v1/users/refresh", {"Content-Type": "application/json"}, body)
+    revoked = psql(f"{PREFIX}-rust-db", f"SELECT bool_and(revoked) FROM refresh_token WHERE family_id = '{family}'").strip()
+    check("rust replay of a java refresh token revokes the family", status == 401 and revoked == "t",
+          f"{status} {revoked}")
+
+
 def main():
     if not RUST_IMAGE and not os.path.exists(RUST_BINARY):
         raise SystemExit(f"build the binary first (cargo build --release) or set RUST_IMAGE: {RUST_BINARY}")
@@ -358,10 +554,15 @@ def main():
             for side in ("java", "rust"):
                 wait_healthy(side)
             print(f"== profile {profile}: both healthy after {time.time() - started:.0f}s")
+            VARS["java"].clear()
+            VARS["rust"].clear()
+            if SEED:
+                compare_seed(profile)
             for case in cases:
-                if "profiles" in case and profile not in case["profiles"]:
-                    continue
-                run_case(profile, case)
+                if case_runs_in(case, profile):
+                    run_case(profile, case)
+            if CROSS and profile == "local:sharedkey":
+                cross_checks()
             if SCHEMA and index == 0:
                 compare_schemas()
                 swap(profile)
