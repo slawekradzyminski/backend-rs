@@ -35,6 +35,16 @@ regex = "1"
 unicode-general-category = "1.1.0"
 subtle = "2"
 rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
+# MFA: TOTP (HMAC-SHA1) and the secret encryption (AES-256-GCM, PBKDF2 keys).
+hmac = "0.12"
+sha1 = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+aes-gcm = "0.10"
+# ZXing's QR encoder (the same module matrix as the Java image) and zlib's deflate (the same PNG
+# bytes as java.util.zip; built from the bundled source so every platform compresses alike).
+rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "encoders", "encoding_rs"] }
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+libz-sys = { version = "1", default-features = false, features = ["static", "libc"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
@@ -50,6 +60,20 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 # Configuration binding and the Flyway runner mirror long Java/Flyway routines one to one.
 too_many_lines = "allow"
+
+# 600 000 PBKDF2 rounds take seconds in an unoptimised build; the tests derive MFA keys.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.bcrypt]
+opt-level = 3
+[profile.dev.package.blowfish]
+opt-level = 3
 
 [profile.release]
 strip = true

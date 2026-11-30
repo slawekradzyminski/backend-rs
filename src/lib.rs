@@ -13,6 +13,8 @@ pub mod internal;
 pub mod json;
 pub mod jwt;
 pub mod logging;
+pub mod mfa;
+pub mod qr;
 pub mod ratelimit;
 pub mod routes;
 pub mod security;
