@@ -22,7 +22,7 @@ const TOMCAT_REJECTED: &[u8] = b"\"<>[\\]^`{|}";
 
 /// Step 1: what Tomcat's request-line parser and URI decoder reject.
 #[must_use]
-pub fn tomcat(method: &Method, uri: &Uri) -> Option<Response> {
+pub(crate) fn tomcat(method: &Method, uri: &Uri) -> Option<Response> {
     if method == Method::CONNECT {
         return Some(error::tomcat_error(StatusCode::NOT_IMPLEMENTED));
     }
@@ -44,7 +44,7 @@ pub fn tomcat(method: &Method, uri: &Uri) -> Option<Response> {
 
 /// Whether every `%` starts a two-digit hex escape.
 #[must_use]
-pub fn valid_escapes(text: &[u8]) -> bool {
+pub(crate) fn valid_escapes(text: &[u8]) -> bool {
     let mut i = 0;
     while i < text.len() {
         if text[i] == b'%' {
@@ -64,7 +64,7 @@ pub fn valid_escapes(text: &[u8]) -> bool {
 
 /// Step 2: `TRACE` (Tomcat's `allowTrace=false`).
 #[must_use]
-pub fn trace(method: &Method, style: JsonStyle, path: &str) -> Option<Response> {
+pub(crate) fn trace(method: &Method, style: JsonStyle, path: &str) -> Option<Response> {
     if method != Method::TRACE {
         return None;
     }
@@ -90,7 +90,7 @@ const ENCODED_BLOCKLIST: [&str; 7] = ["%2e", "%25", "%3b", "%0a", "%0d", "%e2%80
 
 /// Step 3: `StrictHttpFirewall.getFirewalledRequest`.
 #[must_use]
-pub fn strict(method: &Method, path: &str, style: JsonStyle) -> Option<Response> {
+pub(crate) fn strict(method: &Method, path: &str, style: JsonStyle) -> Option<Response> {
     if rejects(method, path) {
         Some(style.boot_error(StatusCode::BAD_REQUEST, path))
     } else {
@@ -129,7 +129,7 @@ fn is_normalized(path: &str) -> bool {
 /// Percent-decodes `text` as UTF-8; `None` for an invalid escape or invalid UTF-8 (what makes
 /// Tomcat's parameter parsing throw for a query string).
 #[must_use]
-pub fn percent_decode(text: &str, plus_as_space: bool) -> Option<String> {
+pub(crate) fn percent_decode(text: &str, plus_as_space: bool) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -157,7 +157,7 @@ pub fn percent_decode(text: &str, plus_as_space: bool) -> Option<String> {
 /// Whether every name and value of a query string decodes (Tomcat throws for the first one
 /// that does not, which the backend's filter turns into a 500).
 #[must_use]
-pub fn query_decodes(query: &str) -> bool {
+pub(crate) fn query_decodes(query: &str) -> bool {
     query
         .split('&')
         .filter(|pair| !pair.is_empty())

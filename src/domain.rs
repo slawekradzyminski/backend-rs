@@ -10,7 +10,7 @@ use thiserror::Error;
 
 /// What went wrong, in domain terms. The message is the one Java's exception carries.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum DomainError {
+pub(crate) enum DomainError {
     /// The input breaks a rule (`CustomException` with 400).
     #[error("{0}")]
     Invalid(String),
@@ -52,7 +52,7 @@ pub enum DomainError {
     Internal(String),
 }
 
-pub type DomainResult<T> = Result<T, DomainError>;
+pub(crate) type DomainResult<T> = Result<T, DomainError>;
 
 impl From<sqlx::Error> for DomainError {
     /// Spring's data-access translation: `SQLState` classes 22 and 23 are integrity violations;

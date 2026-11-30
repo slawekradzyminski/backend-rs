@@ -28,7 +28,7 @@ use crate::config::Config;
 use crate::db;
 use crate::routing::{Access, Routes};
 
-pub const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
+pub(crate) const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
 
 fn actuator<T: Serialize>(status: StatusCode, body: &T) -> Response {
     let mut response = (status, crate::json::to_bytes(body, false)).into_response();
@@ -55,7 +55,7 @@ struct Empty {}
 
 /// The actuator routes that the configuration exposes. The public ones keep their URL rule
 /// when they are not exposed (an anonymous caller then gets the 404, not a 401).
-pub fn routes(config: &Config, routes: &mut Routes) {
+pub(crate) fn routes(config: &Config, routes: &mut Routes) {
     let management = &config.management;
     if management.exposes("health") {
         for path in ["/actuator/health", "/actuator/health/"] {

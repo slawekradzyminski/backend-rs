@@ -48,7 +48,7 @@ pub fn pool(config: &DatasourceConfig) -> PgPool {
 
 /// Whether the database answers within the pool's connection timeout
 /// (`DataSourceHealthIndicator`).
-pub async fn is_up(pool: &PgPool) -> bool {
+pub(crate) async fn is_up(pool: &PgPool) -> bool {
     let check = async {
         let mut connection = pool.acquire().await?;
         sqlx::query("SELECT 1").execute(&mut *connection).await
@@ -60,7 +60,7 @@ pub async fn is_up(pool: &PgPool) -> bool {
 /// `DatabaseUnavailable.isCause` for sqlx: no pooled connection in time, a refused or broken
 /// connection, or `SQLState` class 08.
 #[must_use]
-pub fn is_unavailable(error: &sqlx::Error) -> bool {
+pub(crate) fn is_unavailable(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::PoolTimedOut
         | sqlx::Error::PoolClosed

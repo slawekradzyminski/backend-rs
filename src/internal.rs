@@ -21,11 +21,11 @@ use crate::config::ServiceTokens;
 use crate::error;
 use crate::routing::{Access, Routes};
 
-pub const TOKEN_HEADER: &str = "x-service-token";
+pub(crate) const TOKEN_HEADER: &str = "x-service-token";
 
 /// `ServiceCaller`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
+pub(crate) enum Caller {
     Warehouse,
     Payment,
     Notification,
@@ -60,13 +60,13 @@ static ROUTES: LazyLock<Vec<(Regex, &'static [Caller])>> = LazyLock::new(|| {
 
 /// `InternalApi.isInternalPath`.
 #[must_use]
-pub fn is_internal_path(path: &str) -> bool {
+pub(crate) fn is_internal_path(path: &str) -> bool {
     path == "/internal" || path.starts_with("/internal/")
 }
 
 /// The callers a path accepts.
 #[must_use]
-pub fn callers_for(path: &str) -> &'static [Caller] {
+pub(crate) fn callers_for(path: &str) -> &'static [Caller] {
     ROUTES
         .iter()
         .find(|(regex, _)| regex.is_match(path))
@@ -75,13 +75,13 @@ pub fn callers_for(path: &str) -> &'static [Caller] {
 
 /// `ServiceTokenGuard`: the SHA-256 of each configured (non-blank) token.
 #[derive(Debug, Clone)]
-pub struct ServiceTokenGuard {
+pub(crate) struct ServiceTokenGuard {
     digests: Vec<(Caller, [u8; 32])>,
 }
 
 /// The guard's decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
+pub(crate) enum Decision {
     Disabled,
     Rejected,
     Accepted,
@@ -89,7 +89,7 @@ pub enum Decision {
 
 impl ServiceTokenGuard {
     #[must_use]
-    pub fn new(tokens: &ServiceTokens) -> Self {
+    pub(crate) fn new(tokens: &ServiceTokens) -> Self {
         let mut digests = Vec::new();
         for (caller, token) in [
             (Warehouse, &tokens.warehouse),
@@ -105,7 +105,7 @@ impl ServiceTokenGuard {
 
     /// `check`: every enabled accepted caller is compared, in constant time.
     #[must_use]
-    pub fn check(&self, accepted: &[Caller], presented: Option<&[u8]>) -> Decision {
+    pub(crate) fn check(&self, accepted: &[Caller], presented: Option<&[u8]>) -> Decision {
         let presented: Option<[u8; 32]> = presented
             .filter(|token| !token.is_empty())
             .map(|token| Sha256::digest(token).into());
@@ -131,7 +131,7 @@ impl ServiceTokenGuard {
 
 /// The path Tomcat maps servlet filters with: decoded, dot segments removed.
 #[must_use]
-pub fn mapping_path(path: &str) -> String {
+pub(crate) fn mapping_path(path: &str) -> String {
     let decoded = crate::firewall::percent_decode(path, false).unwrap_or_else(|| path.to_owned());
     let mut segments: Vec<&str> = Vec::new();
     for segment in decoded.split('/').skip(1) {
@@ -150,7 +150,11 @@ pub fn mapping_path(path: &str) -> String {
 /// `/internal/*` (matched on the normalised path) and skips itself unless the raw path is
 /// internal too.
 #[must_use]
-pub fn filter(guard: &ServiceTokenGuard, path: &str, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn filter(
+    guard: &ServiceTokenGuard,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
     if !is_internal_path(path) || !is_internal_path(&mapping_path(path)) {
         return None;
     }
@@ -168,7 +172,7 @@ pub fn filter(guard: &ServiceTokenGuard, path: &str, headers: &HeaderMap) -> Opt
 }
 
 /// `InternalJwksController`.
-pub fn routes(routes: &mut Routes) {
+pub(crate) fn routes(routes: &mut Routes) {
     routes.route(
         Method::GET,
         "/internal/v1/jwks.json",

@@ -18,7 +18,7 @@ use crate::routing::{RouteTable, Rule};
 /// `user_entity_roles.roles` and must never change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i16)]
-pub enum Role {
+pub(crate) enum Role {
     Admin = 0,
     Client = 1,
     Warehouse = 2,
@@ -27,7 +27,7 @@ pub enum Role {
 impl Role {
     /// The authority name (`ROLE_ADMIN`, ...), as JSON and the JWT `auth` claim carry it.
     #[must_use]
-    pub fn authority(self) -> &'static str {
+    pub(crate) fn authority(self) -> &'static str {
         match self {
             Role::Admin => "ROLE_ADMIN",
             Role::Client => "ROLE_CLIENT",
@@ -36,7 +36,7 @@ impl Role {
     }
 
     #[must_use]
-    pub fn from_ordinal(ordinal: i16) -> Option<Self> {
+    pub(crate) fn from_ordinal(ordinal: i16) -> Option<Self> {
         match ordinal {
             0 => Some(Role::Admin),
             1 => Some(Role::Client),
@@ -48,21 +48,21 @@ impl Role {
 
 /// An authenticated user (`CustomPrincipal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct User {
+pub(crate) struct User {
     pub username: String,
     pub roles: Vec<Role>,
 }
 
 impl User {
     #[must_use]
-    pub fn is_admin(&self) -> bool {
+    pub(crate) fn is_admin(&self) -> bool {
         self.roles.contains(&Role::Admin)
     }
 }
 
 /// The caller of a request, stored in the request extensions by the pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Principal {
+pub(crate) enum Principal {
     #[default]
     Anonymous,
     User(User),
@@ -70,7 +70,7 @@ pub enum Principal {
 
 impl Principal {
     #[must_use]
-    pub fn user(&self) -> Option<&User> {
+    pub(crate) fn user(&self) -> Option<&User> {
         match self {
             Principal::Anonymous => None,
             Principal::User(user) => Some(user),
@@ -78,7 +78,7 @@ impl Principal {
     }
 
     #[must_use]
-    pub fn is_authenticated(&self) -> bool {
+    pub(crate) fn is_authenticated(&self) -> bool {
         matches!(self, Principal::User(_))
     }
 }
@@ -86,7 +86,7 @@ impl Principal {
 /// The token of `Authorization: Bearer <token>` (exact, case-sensitive prefix); any other
 /// scheme leaves the request anonymous.
 #[must_use]
-pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?;
     let token = value.as_bytes().strip_prefix(b"Bearer ")?;
     // Tomcat decodes header bytes as ISO-8859-1; a token is ASCII when it is valid at all.
@@ -99,7 +99,7 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 /// longer exists throws `UsernameNotFoundException`, which is not a `CustomException`: the
 /// catch-all answers 500 `Internal server error` (the course's stale-JWT bug, kept). Roles come
 /// from the database.
-pub async fn authenticate(
+pub(crate) async fn authenticate(
     jwt: &JwtKeys,
     pool: &PgPool,
     headers: &HeaderMap,
@@ -138,7 +138,7 @@ pub async fn authenticate(
 
 /// Why `JwtTokenFilter` stopped a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthFailure {
+pub(crate) enum AuthFailure {
     /// A bad signature, a malformed or expired token, or a stale token version: 401.
     InvalidToken,
     /// The catch-all: 500 `Internal server error`.
@@ -150,7 +150,7 @@ pub enum AuthFailure {
 impl AuthFailure {
     /// The filter's text-block response.
     #[must_use]
-    pub fn response(self) -> Response {
+    pub(crate) fn response(self) -> Response {
         match self {
             AuthFailure::InvalidToken => {
                 error::filter_error(StatusCode::UNAUTHORIZED, INVALID_TOKEN)
@@ -168,13 +168,16 @@ impl AuthFailure {
 /// Spring's `PathPattern` matching for the patterns the rules use: literal segments, `{var}`
 /// (one non-empty segment) and a trailing `/**` (zero or more segments).
 #[must_use]
-pub fn path_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {
     path_variables(pattern, path).is_some()
 }
 
 /// Like [`path_matches`], returning the `{var}` values.
 #[must_use]
-pub fn path_variables<'a>(pattern: &'a str, path: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+pub(crate) fn path_variables<'a>(
+    pattern: &'a str,
+    path: &'a str,
+) -> Option<Vec<(&'a str, &'a str)>> {
     let mut variables = Vec::new();
     let (pattern, rest_wildcard) = match pattern.strip_suffix("/**") {
         Some(prefix) => (prefix, true),
@@ -218,7 +221,7 @@ fn is_internal_path(path: &str) -> bool {
 /// entry point's 401 (anonymous caller) or the access-denied handler's 403, both as the filter
 /// text block.
 #[must_use]
-pub fn authorize(
+pub(crate) fn authorize(
     table: &RouteTable,
     method: &Method,
     path: &str,
@@ -247,7 +250,7 @@ pub fn authorize(
 /// The response headers of Spring Security's `HeaderWriterFilter` (cache headers only when the
 /// response has none) and the `Vary` headers of the CORS filter (not on `/internal/**`, which
 /// has no CORS configuration).
-pub fn add_headers(response: &mut Response, path: &str) {
+pub(crate) fn add_headers(response: &mut Response, path: &str) {
     let headers = response.headers_mut();
     if !is_internal_path(path) {
         for vary in [
@@ -280,7 +283,7 @@ pub fn add_headers(response: &mut Response, path: &str) {
 /// `scheme://host[:port]` of the request as Tomcat rebuilds it for absolute URLs (the port only
 /// when it is not the scheme's default).
 #[must_use]
-pub fn request_base_url(config: &Config, headers: &HeaderMap) -> String {
+pub(crate) fn request_base_url(config: &Config, headers: &HeaderMap) -> String {
     let (scheme, host, port) = request_origin(headers, config.trusts_forwarded_headers());
     let host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
@@ -298,7 +301,7 @@ pub fn request_base_url(config: &Config, headers: &HeaderMap) -> String {
 /// disabled, GET, POST, PUT and DELETE `/logout` redirect to `/login?logout` before any token is
 /// read. Tomcat makes the location absolute.
 #[must_use]
-pub fn logout_filter(
+pub(crate) fn logout_filter(
     config: &Config,
     method: &Method,
     path: &str,
@@ -319,7 +322,7 @@ pub fn logout_filter(
 
 /// What Spring's `CorsFilter` decided before the rest of the chain runs.
 #[derive(Debug)]
-pub enum Cors {
+pub(crate) enum Cors {
     /// Go on; these headers go on whatever the request ends with.
     Continue(Vec<(HeaderName, HeaderValue)>),
     /// The filter answers itself: a preflight (200, empty) or `Invalid CORS request` (403).
@@ -421,7 +424,7 @@ fn default_port(scheme: &str, port: Option<u16>) -> Option<u16> {
 /// The request's own scheme, host and port (`getScheme`, `getServerName`, `getServerPort`),
 /// honouring `X-Forwarded-*` when the server trusts them.
 #[must_use]
-pub fn request_origin(headers: &HeaderMap, trust_forwarded: bool) -> (String, String, u16) {
+pub(crate) fn request_origin(headers: &HeaderMap, trust_forwarded: bool) -> (String, String, u16) {
     let first = |name: &str| {
         headers
             .get(name)
@@ -462,7 +465,7 @@ fn invalid_cors() -> Response {
 /// `CorsFilter` with `DefaultCorsProcessor` and the backend's configuration (none for
 /// `/internal/**`).
 #[must_use]
-pub fn cors(config: &Config, method: &Method, path: &str, headers: &HeaderMap) -> Cors {
+pub(crate) fn cors(config: &Config, method: &Method, path: &str, headers: &HeaderMap) -> Cors {
     let text = |name: &HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
     let origin = text(&header::ORIGIN);
     let preflight = method == Method::OPTIONS

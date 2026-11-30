@@ -9,7 +9,7 @@ use crate::security::Role;
 
 /// One `UserEntity` with its roles.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserRow {
+pub(crate) struct UserRow {
     pub id: i32,
     pub username: String,
     pub email: String,
@@ -41,7 +41,7 @@ fn row_without_roles(row: &sqlx::postgres::PgRow) -> Result<UserRow, sqlx::Error
 }
 
 /// The roles of a user, in the collection table's order (unknown ordinals are skipped).
-pub async fn roles_of(conn: &mut PgConnection, id: i32) -> Result<Vec<Role>, sqlx::Error> {
+pub(crate) async fn roles_of(conn: &mut PgConnection, id: i32) -> Result<Vec<Role>, sqlx::Error> {
     let ordinals: Vec<Option<i16>> =
         sqlx::query_scalar("SELECT roles FROM user_entity_roles WHERE user_entity_id = $1")
             .bind(id)
@@ -80,7 +80,7 @@ async fn query_users(
 }
 
 /// `findByUsername`: the exact username.
-pub async fn find_by_username(
+pub(crate) async fn find_by_username(
     conn: &mut PgConnection,
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
@@ -89,7 +89,7 @@ pub async fn find_by_username(
 }
 
 /// `findByUsernameForUpdate`.
-pub async fn find_by_username_for_update(
+pub(crate) async fn find_by_username_for_update(
     conn: &mut PgConnection,
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
@@ -98,7 +98,7 @@ pub async fn find_by_username_for_update(
 }
 
 /// `UserIdentity.findBySignInName`: the exact username, else the only case-insensitive match.
-pub async fn find_by_sign_in_name(
+pub(crate) async fn find_by_sign_in_name(
     pool: &PgPool,
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
@@ -106,7 +106,7 @@ pub async fn find_by_sign_in_name(
     sign_in_name(&mut conn, username).await
 }
 
-pub async fn sign_in_name(
+pub(crate) async fn sign_in_name(
     conn: &mut PgConnection,
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
@@ -123,7 +123,7 @@ pub async fn sign_in_name(
 }
 
 /// `findAll`, in physical order.
-pub async fn find_all(conn: &mut PgConnection) -> Result<Vec<UserRow>, sqlx::Error> {
+pub(crate) async fn find_all(conn: &mut PgConnection) -> Result<Vec<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user");
     let rows = sqlx::query(&sql).fetch_all(&mut *conn).await?;
     let rows = rows
@@ -134,7 +134,7 @@ pub async fn find_all(conn: &mut PgConnection) -> Result<Vec<UserRow>, sqlx::Err
 }
 
 /// `existsByUsernameIgnoringCase`.
-pub async fn username_taken<'e>(
+pub(crate) async fn username_taken<'e>(
     db: impl PgExecutor<'e>,
     username: &str,
 ) -> Result<bool, sqlx::Error> {
@@ -145,7 +145,10 @@ pub async fn username_taken<'e>(
 }
 
 /// `existsByEmailIgnoringCase` (with `UserIdentity.canonicalEmail` applied by the caller).
-pub async fn email_taken<'e>(db: impl PgExecutor<'e>, email: &str) -> Result<bool, sqlx::Error> {
+pub(crate) async fn email_taken<'e>(
+    db: impl PgExecutor<'e>,
+    email: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT count(*) > 0 FROM app_user WHERE lower(email) = lower($1)")
         .bind(email)
         .fetch_one(db)
@@ -153,7 +156,7 @@ pub async fn email_taken<'e>(db: impl PgExecutor<'e>, email: &str) -> Result<boo
 }
 
 /// `existsByEmailIgnoringCaseAndIdNot`.
-pub async fn email_taken_by_another<'e>(
+pub(crate) async fn email_taken_by_another<'e>(
     db: impl PgExecutor<'e>,
     email: &str,
     id: i32,
@@ -169,7 +172,7 @@ pub async fn email_taken_by_another<'e>(
 
 /// A new account as Hibernate inserts it (identity id, then the role rows).
 #[derive(Debug, Clone)]
-pub struct NewUser<'a> {
+pub(crate) struct NewUser<'a> {
     pub username: &'a str,
     pub email: &'a str,
     pub password_hash: &'a str,
@@ -180,7 +183,10 @@ pub struct NewUser<'a> {
     pub roles: &'a [Role],
 }
 
-pub async fn insert(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<i32, sqlx::Error> {
+pub(crate) async fn insert(
+    conn: &mut PgConnection,
+    user: &NewUser<'_>,
+) -> Result<i32, sqlx::Error> {
     let id: i32 = sqlx::query_scalar(
         "INSERT INTO app_user (chat_system_prompt, email, email_verified, first_name, last_name, \
          password, token_version, tool_system_prompt, username) \
@@ -206,7 +212,7 @@ pub async fn insert(conn: &mut PgConnection, user: &NewUser<'_>) -> Result<i32, 
 }
 
 /// `incrementTokenVersion`.
-pub async fn increment_token_version<'e>(
+pub(crate) async fn increment_token_version<'e>(
     db: impl PgExecutor<'e>,
     username: &str,
 ) -> Result<u64, sqlx::Error> {
@@ -220,7 +226,7 @@ pub async fn increment_token_version<'e>(
 }
 
 /// The profile fields after an edit, written only when one of them changed.
-pub async fn update_profile<'e>(
+pub(crate) async fn update_profile<'e>(
     db: impl PgExecutor<'e>,
     id: i32,
     email: &str,
@@ -243,12 +249,12 @@ pub async fn update_profile<'e>(
 
 /// Which prompt column [`update_prompt`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Prompt {
+pub(crate) enum Prompt {
     Chat,
     Tool,
 }
 
-pub async fn update_prompt<'e>(
+pub(crate) async fn update_prompt<'e>(
     db: impl PgExecutor<'e>,
     id: i32,
     prompt: Prompt,
@@ -269,7 +275,7 @@ pub async fn update_prompt<'e>(
 }
 
 /// `id, username, email` of every account by id (`findAllIdentityColumns`).
-pub async fn identity_columns<'e>(
+pub(crate) async fn identity_columns<'e>(
     db: impl PgExecutor<'e>,
 ) -> Result<Vec<(i32, Option<String>, Option<String>)>, sqlx::Error> {
     sqlx::query_as("SELECT id, username, email FROM app_user ORDER BY id")

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-pub const STRENGTH: u32 = 12;
+pub(crate) const STRENGTH: u32 = 12;
 
 /// `BCryptPasswordEncoder.BCRYPT_PATTERN`.
 static BCRYPT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
@@ -14,7 +14,7 @@ static BCRYPT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A new `$2a$12$` hash.
-pub async fn hash(password: String) -> Result<String, String> {
+pub(crate) async fn hash(password: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         bcrypt::hash_with_result(password.as_bytes(), STRENGTH)
             .map(|parts| parts.format_for_version(bcrypt::Version::TwoA))
@@ -25,7 +25,7 @@ pub async fn hash(password: String) -> Result<String, String> {
 }
 
 /// `matches`: false for a missing or malformed hash.
-pub async fn matches(password: String, encoded: Option<String>) -> bool {
+pub(crate) async fn matches(password: String, encoded: Option<String>) -> bool {
     let Some(encoded) = encoded.filter(|encoded| !encoded.is_empty()) else {
         return false;
     };
@@ -48,7 +48,7 @@ static DUMMY: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// The timing-attack mitigation for an unknown user.
-pub async fn mitigate_timing(password: String) {
+pub(crate) async fn mitigate_timing(password: String) {
     let _ = tokio::task::spawn_blocking(move || {
         let _ = bcrypt::verify(password.as_bytes(), &DUMMY);
     })

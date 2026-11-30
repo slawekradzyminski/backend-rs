@@ -23,7 +23,7 @@ use crate::config::JwtConfig;
 use crate::security::Role;
 
 /// `JwtTokenProvider.MINIMUM_KEY_BITS`.
-pub const MINIMUM_KEY_BITS: usize = 2048;
+pub(crate) const MINIMUM_KEY_BITS: usize = 2048;
 
 /// The signing key pair and its key id.
 #[derive(Clone)]
@@ -45,7 +45,7 @@ impl std::fmt::Debug for JwtKeys {
 
 /// The claims the backend reads from a verified token.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Claims {
+pub(crate) struct Claims {
     /// `sub`: `None` when absent, `Some(Err(()))` when present but not a string (jjwt then fails
     /// with `RequiredTypeException`, which ends in the filter's 500).
     pub subject: Option<Result<String, ()>>,
@@ -60,7 +60,7 @@ fn base64_url(value: &BigUint) -> String {
 
 /// RFC 7638 thumbprint: SHA-256 over `{"e":..,"kty":"RSA","n":..}`, base64url.
 #[must_use]
-pub fn thumbprint(key: &RsaPublicKey) -> String {
+pub(crate) fn thumbprint(key: &RsaPublicKey) -> String {
     let canonical = format!(
         "{{\"e\":\"{}\",\"kty\":\"RSA\",\"n\":\"{}\"}}",
         base64_url(key.e()),
@@ -123,7 +123,7 @@ impl JwtKeys {
     }
 
     #[must_use]
-    pub fn from_key(key: RsaPrivateKey, validity_millis: u64) -> Self {
+    pub(crate) fn from_key(key: RsaPrivateKey, validity_millis: u64) -> Self {
         let public = key.to_public_key();
         JwtKeys {
             kid: thumbprint(&public),
@@ -134,14 +134,20 @@ impl JwtKeys {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn kid(&self) -> &str {
+    pub(crate) fn kid(&self) -> &str {
         &self.kid
     }
 
     /// `createToken(username, roles, tokenVersion)`, issued now.
     #[must_use]
-    pub fn create_token(&self, username: &str, roles: &[Role], token_version: i32) -> String {
+    pub(crate) fn create_token(
+        &self,
+        username: &str,
+        roles: &[Role],
+        token_version: i32,
+    ) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -150,7 +156,7 @@ impl JwtKeys {
 
     /// The token as jjwt builds it at `now_millis`.
     #[must_use]
-    pub fn create_token_at(
+    pub(crate) fn create_token_at(
         &self,
         username: &str,
         roles: &[Role],
@@ -212,7 +218,7 @@ impl JwtKeys {
     /// jjwt rejects (malformed, unsigned, bad signature, not a claims payload, expired, not yet
     /// valid).
     #[must_use]
-    pub fn verify(&self, token: &str) -> Option<Claims> {
+    pub(crate) fn verify(&self, token: &str) -> Option<Claims> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i128::try_from(d.as_millis()).unwrap_or(i128::MAX));
@@ -220,7 +226,7 @@ impl JwtKeys {
     }
 
     #[must_use]
-    pub fn verify_at(&self, token: &str, now_millis: i128) -> Option<Claims> {
+    pub(crate) fn verify_at(&self, token: &str, now_millis: i128) -> Option<Claims> {
         let mut parts = token.split('.');
         let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
         if parts.next().is_some() || header.is_empty() || signature.is_empty() {
@@ -269,7 +275,7 @@ impl JwtKeys {
 
     /// `jwks()`: `{"keys":[{"kty","use","alg","kid","n","e"}]}`.
     #[must_use]
-    pub fn jwks(&self) -> Value {
+    pub(crate) fn jwks(&self) -> Value {
         let mut jwk = serde_json::Map::new();
         jwk.insert("kty".into(), "RSA".into());
         jwk.insert("use".into(), "sig".into());

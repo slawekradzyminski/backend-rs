@@ -27,7 +27,7 @@ use crate::users::password;
 use crate::users::store::{self, NewUser};
 
 /// `bootstrap/products.json`, packaged like the Java classpath resource.
-pub const PRODUCTS_JSON: &str = include_str!("../resources/products.json");
+pub(crate) const PRODUCTS_JSON: &str = include_str!("../resources/products.json");
 
 /// `SetupProducts.SEED_ACTOR`.
 const SEED_ACTOR: &str = "system";
@@ -35,7 +35,7 @@ const SEED_ACTOR: &str = "system";
 /// `ProductSeedDefinition`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProductSeed {
+pub(crate) struct ProductSeed {
     pub name: String,
     pub description: String,
     pub price: Decimal,
@@ -51,7 +51,7 @@ fn local_now() -> NaiveDateTime {
 }
 
 /// `ProductCatalogLoader.loadCatalog`.
-pub fn load_catalog(location: &str) -> Result<Vec<ProductSeed>, String> {
+pub(crate) fn load_catalog(location: &str) -> Result<Vec<ProductSeed>, String> {
     let text = if location == "classpath:bootstrap/products.json" {
         PRODUCTS_JSON.to_owned()
     } else {

@@ -10,11 +10,11 @@ use rand::RngCore;
 use sha1::Sha1;
 
 const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-pub const PASSWORD_LENGTH: usize = 6;
+pub(crate) const PASSWORD_LENGTH: usize = 6;
 
 /// Apache `Base32.encode`: RFC 4648, padded to a multiple of 8 characters.
 #[must_use]
-pub fn base32_encode(bytes: &[u8]) -> String {
+pub(crate) fn base32_encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.chunks(5) {
         let mut buffer = [0u8; 5];
@@ -39,7 +39,7 @@ pub fn base32_encode(bytes: &[u8]) -> String {
 /// alphabet are skipped, padding ends
 /// the input, and trailing bits that do not fill a byte are dropped.
 #[must_use]
-pub fn base32_decode(text: &str) -> Vec<u8> {
+pub(crate) fn base32_decode(text: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buffer: u64 = 0;
     let mut bits = 0u32;
@@ -65,7 +65,7 @@ pub fn base32_decode(text: &str) -> Vec<u8> {
 
 /// `generateSecret`: `bits / 8` random bytes in Base32.
 #[must_use]
-pub fn generate_secret(bits: i32) -> String {
+pub(crate) fn generate_secret(bits: i32) -> String {
     let length = usize::try_from(bits / 8).unwrap_or(20);
     let mut bytes = vec![0u8; length];
     rand::rng().fill_bytes(&mut bytes);
@@ -74,7 +74,7 @@ pub fn generate_secret(bits: i32) -> String {
 
 /// The code of one time step.
 #[must_use]
-pub fn code_at_step(secret: &str, step: u64) -> String {
+pub(crate) fn code_at_step(secret: &str, step: u64) -> String {
     let key = base32_decode(secret);
     let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(&key).expect("HMAC takes any key length");
     mac.update(&step.to_be_bytes());
@@ -91,7 +91,7 @@ pub fn code_at_step(secret: &str, step: u64) -> String {
 
 /// `submittedCode.matches("\\d{6}")` (Java's `\d` is ASCII only).
 #[must_use]
-pub fn is_six_digits(code: &str) -> bool {
+pub(crate) fn is_six_digits(code: &str) -> bool {
     code.len() == PASSWORD_LENGTH && code.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -99,7 +99,7 @@ pub fn is_six_digits(code: &str) -> bool {
 /// -2, +2 ... up to `adjacent` steps; steps at or below `last_accepted` are refused (replay
 /// protection).
 #[must_use]
-pub fn find_matching_step(
+pub(crate) fn find_matching_step(
     secret: &str,
     code: &str,
     last_accepted: Option<i64>,
@@ -131,7 +131,7 @@ pub fn find_matching_step(
 
 /// `URLEncoder.encode(value, UTF_8)` with `+` turned into `%20` (otp-java's `URIHelper`).
 #[must_use]
-pub fn url_encode(value: &str) -> String {
+pub(crate) fn url_encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         match byte {
@@ -150,7 +150,12 @@ pub fn url_encode(value: &str) -> String {
 /// `TOTPGenerator.getURI(issuer, account)`: the label is `issuer:account`, the query keeps the
 /// iteration order of otp-java's `HashMap` for these keys.
 #[must_use]
-pub fn otp_auth_uri(secret: &str, issuer: &str, account: &str, period_seconds: i64) -> String {
+pub(crate) fn otp_auth_uri(
+    secret: &str,
+    issuer: &str,
+    account: &str,
+    period_seconds: i64,
+) -> String {
     let issuer = url_encode(issuer);
     format!(
         "otpauth://totp/{issuer}:{}?period={period_seconds}&digits={PASSWORD_LENGTH}&secret={}&issuer={issuer}&algorithm=SHA1",

@@ -24,7 +24,7 @@ use crate::error::ApiError;
 
 /// A JSON object's members in document order, duplicates kept.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Object {
+pub(crate) struct Object {
     pub fields: Vec<(String, Value)>,
 }
 
@@ -87,8 +87,8 @@ impl<'de> de::Deserialize<'de> for Root {
     }
 }
 
-pub const MALFORMED: &str = "Malformed JSON request body";
-pub const MISSING: &str = "Request body is required";
+pub(crate) const MALFORMED: &str = "Malformed JSON request body";
+pub(crate) const MISSING: &str = "Request body is required";
 
 fn malformed() -> ApiError {
     ApiError::Unreadable("error".into(), MALFORMED.into())
@@ -115,7 +115,7 @@ fn media_type(value: &str) -> Option<(String, String)> {
 }
 
 /// Steps 1 to 3 of the module documentation: the body as a JSON object.
-pub fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, ApiError> {
+pub(crate) fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, ApiError> {
     match headers.get(header::CONTENT_TYPE) {
         None => {
             if body.is_empty() {
@@ -236,12 +236,12 @@ fn unsupported(content_type: &str) -> ApiError {
 
 /// The field error of a value of the wrong JSON type.
 #[must_use]
-pub fn mismatch(path: &str, expected: &str) -> ApiError {
+pub(crate) fn mismatch(path: &str, expected: &str) -> ApiError {
     ApiError::Unreadable(path.to_owned(), expected.to_owned())
 }
 
 /// A `String` field: a JSON string or `null`.
-pub fn string(value: &Value, path: &str) -> Result<Option<String>, ApiError> {
+pub(crate) fn string(value: &Value, path: &str) -> Result<Option<String>, ApiError> {
     match value {
         Value::Null => Ok(None),
         Value::String(text) => Ok(Some(text.clone())),
@@ -255,7 +255,7 @@ pub fn string(value: &Value, path: &str) -> Result<Option<String>, ApiError> {
 /// parameters (`application/problem+json`, `application/json;charset=UTF-8`); wildcards give
 /// `application/json`.
 #[must_use]
-pub fn negotiate_json(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn negotiate_json(headers: &HeaderMap) -> Option<String> {
     // (quality, specificity, content type)
     let mut entries: Vec<(f32, u8, String)> = Vec::new();
     let mut any = false;
@@ -319,13 +319,13 @@ pub fn negotiate_json(headers: &HeaderMap) -> Option<String> {
 
 /// Whether a JSON success response may be sent for this `Accept` header.
 #[must_use]
-pub fn accepts_json(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_json(headers: &HeaderMap) -> bool {
     negotiate_json(headers).is_some()
 }
 
 /// The 406 of a JSON success response that the caller does not accept.
 #[must_use]
-pub fn not_acceptable() -> ApiError {
+pub(crate) fn not_acceptable() -> ApiError {
     ApiError::custom(
         StatusCode::NOT_ACCEPTABLE,
         "The requested response media type is not available",

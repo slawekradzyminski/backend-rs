@@ -18,7 +18,7 @@ use crate::config::JwtConfig;
 use crate::domain::{DomainError, DomainResult};
 use crate::ratelimit::hex;
 
-pub const INVALID_REFRESH_TOKEN: &str = "Invalid refresh token";
+pub(crate) const INVALID_REFRESH_TOKEN: &str = "Invalid refresh token";
 
 fn invalid() -> DomainError {
     DomainError::Unauthenticated(INVALID_REFRESH_TOKEN.to_owned())
@@ -26,13 +26,13 @@ fn invalid() -> DomainError {
 
 /// `hashToken`.
 #[must_use]
-pub fn hash(value: &str) -> String {
+pub(crate) fn hash(value: &str) -> String {
     hex(&Sha256::digest(value.as_bytes()))
 }
 
 /// A new token value.
 #[must_use]
-pub fn new_value(config: &JwtConfig) -> String {
+pub(crate) fn new_value(config: &JwtConfig) -> String {
     if config.refresh_legacy_uuid_format {
         return uuid::Uuid::new_v4().to_string();
     }
@@ -43,7 +43,7 @@ pub fn new_value(config: &JwtConfig) -> String {
 
 /// The microsecond clock PostgreSQL stores.
 #[must_use]
-pub fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     let now = Utc::now();
     now - Duration::nanoseconds(i64::from(now.timestamp_subsec_nanos() % 1000))
 }
@@ -77,7 +77,7 @@ async fn insert(
 }
 
 /// `createToken(user)`: a new family.
-pub async fn create(
+pub(crate) async fn create(
     conn: &mut PgConnection,
     config: &JwtConfig,
     user_id: i32,
@@ -90,7 +90,11 @@ pub async fn create(
 
 /// `rotateToken`: the new value and the token's user id. Commits its own transaction, also when
 /// a replay revoked the family.
-pub async fn rotate(pool: &PgPool, config: &JwtConfig, value: &str) -> DomainResult<(String, i32)> {
+pub(crate) async fn rotate(
+    pool: &PgPool,
+    config: &JwtConfig,
+    value: &str,
+) -> DomainResult<(String, i32)> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         "SELECT id, user_id, family_id, revoked, expires_at, consumed_at FROM refresh_token \
@@ -138,7 +142,10 @@ pub async fn rotate(pool: &PgPool, config: &JwtConfig, value: &str) -> DomainRes
 }
 
 /// `removeAllTokensForUser`.
-pub async fn delete_for_user(conn: &mut PgConnection, username: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn delete_for_user(
+    conn: &mut PgConnection,
+    username: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "DELETE FROM refresh_token WHERE user_id IN (SELECT id FROM app_user WHERE username = $1)",
     )

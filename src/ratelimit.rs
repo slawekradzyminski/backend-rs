@@ -21,19 +21,19 @@ use crate::config::{RateLimitConfig, RateLimitPolicy};
 use crate::domain::DomainError;
 use crate::validation::{has_text, java_trim};
 
-pub const RATE_LIMIT_MESSAGE: &str = "Too many requests. Please try again later.";
+pub(crate) const RATE_LIMIT_MESSAGE: &str = "Too many requests. Please try again later.";
 
-pub const SIGNUP_ENDPOINT: &str = "/api/v1/users/signup";
-pub const SIGNIN_ENDPOINT: &str = "/api/v1/users/signin";
-pub const MFA_SIGNIN_ENDPOINT: &str = "/api/v1/users/signin/2fa";
-pub const MFA_MANAGEMENT_ENDPOINT: &str = "/api/v1/users/2fa";
-pub const PASSWORD_FORGOT_ENDPOINT: &str = "/api/v1/users/password/forgot";
-pub const PASSWORD_RESET_ENDPOINT: &str = "/api/v1/users/password/reset";
-pub const REFRESH_ENDPOINT: &str = "/api/v1/users/refresh";
-pub const EMAIL_ENDPOINT: &str = "/api/v1/email";
-pub const QR_ENDPOINT: &str = "/api/v1/qr/create";
-pub const GIFT_CARD_ENDPOINT: &str = "/api/v1/gift-cards";
-pub const OLLAMA_ENDPOINT: &str = "/api/v1/ollama";
+pub(crate) const SIGNUP_ENDPOINT: &str = "/api/v1/users/signup";
+pub(crate) const SIGNIN_ENDPOINT: &str = "/api/v1/users/signin";
+pub(crate) const MFA_SIGNIN_ENDPOINT: &str = "/api/v1/users/signin/2fa";
+pub(crate) const MFA_MANAGEMENT_ENDPOINT: &str = "/api/v1/users/2fa";
+pub(crate) const PASSWORD_FORGOT_ENDPOINT: &str = "/api/v1/users/password/forgot";
+pub(crate) const PASSWORD_RESET_ENDPOINT: &str = "/api/v1/users/password/reset";
+pub(crate) const REFRESH_ENDPOINT: &str = "/api/v1/users/refresh";
+pub(crate) const EMAIL_ENDPOINT: &str = "/api/v1/email";
+pub(crate) const QR_ENDPOINT: &str = "/api/v1/qr/create";
+pub(crate) const GIFT_CARD_ENDPOINT: &str = "/api/v1/gift-cards";
+pub(crate) const OLLAMA_ENDPOINT: &str = "/api/v1/ollama";
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
@@ -44,7 +44,7 @@ struct Window {
 
 /// The limiter of one process.
 #[derive(Debug)]
-pub struct RateLimiter {
+pub(crate) struct RateLimiter {
     config: RateLimitConfig,
     windows: Mutex<HashMap<String, Window>>,
 }
@@ -70,7 +70,7 @@ fn normalize(value: Option<&str>) -> Option<String> {
 
 impl RateLimiter {
     #[must_use]
-    pub fn new(config: RateLimitConfig) -> Self {
+    pub(crate) fn new(config: RateLimitConfig) -> Self {
         RateLimiter {
             config,
             windows: Mutex::new(HashMap::new()),
@@ -78,12 +78,12 @@ impl RateLimiter {
     }
 
     #[must_use]
-    pub fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.config.enabled
     }
 
     /// `RateLimitService.check` against the named policy.
-    pub fn check(
+    pub(crate) fn check(
         &self,
         endpoint: &str,
         key_type: &str,
@@ -159,7 +159,7 @@ impl RateLimiter {
     /// `ClientAddressResolver.resolve`: the first `X-Forwarded-For` entry when forwarded headers
     /// are trusted, else the remote address, else `unknown`.
     #[must_use]
-    pub fn client_address(&self, client: &Client) -> String {
+    pub(crate) fn client_address(&self, client: &Client) -> String {
         if self.config.trust_forwarded_headers
             && let Some(first) = client.forwarded_for.as_deref()
         {
@@ -174,14 +174,14 @@ impl RateLimiter {
         }
     }
 
-    pub fn check_sign_up(&self, client: &Client) -> Result<(), DomainError> {
+    pub(crate) fn check_sign_up(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(SIGNUP_ENDPOINT, "ip", &ip, "signup-ip")
     }
 
     /// The address first, then the username, then both (each counts even when a later one
     /// rejects).
-    pub fn check_sign_in(
+    pub(crate) fn check_sign_in(
         &self,
         client: &Client,
         username: Option<&str>,
@@ -200,7 +200,7 @@ impl RateLimiter {
         Ok(())
     }
 
-    pub fn check_forgot_password(
+    pub(crate) fn check_forgot_password(
         &self,
         client: &Client,
         identifier: Option<&str>,
@@ -218,7 +218,7 @@ impl RateLimiter {
         Ok(())
     }
 
-    pub fn check_mfa_sign_in(
+    pub(crate) fn check_mfa_sign_in(
         &self,
         client: &Client,
         challenge_token: Option<&str>,
@@ -232,26 +232,26 @@ impl RateLimiter {
         Ok(())
     }
 
-    pub fn check_mfa_management(&self, username: Option<&str>) -> Result<(), DomainError> {
+    pub(crate) fn check_mfa_management(&self, username: Option<&str>) -> Result<(), DomainError> {
         if let Some(username) = normalize(username) {
             self.check(MFA_MANAGEMENT_ENDPOINT, "username", &username, "mfa-user")?;
         }
         Ok(())
     }
 
-    pub fn check_reset_password(&self, client: &Client) -> Result<(), DomainError> {
+    pub(crate) fn check_reset_password(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(PASSWORD_RESET_ENDPOINT, "ip", &ip, "password-reset-ip")
     }
 
-    pub fn check_refresh(&self, client: &Client) -> Result<(), DomainError> {
+    pub(crate) fn check_refresh(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(REFRESH_ENDPOINT, "ip", &ip, "refresh-ip")
     }
 
     /// The username's budget, or the address's when anonymous, under one policy
     /// (`checkAuthenticatedOrIp`: email, QR and gift cards).
-    pub fn check_user_or_ip(
+    pub(crate) fn check_user_or_ip(
         &self,
         client: &Client,
         username: Option<&str>,
@@ -266,7 +266,11 @@ impl RateLimiter {
     }
 
     /// `checkOllama`: separate policies for users and addresses.
-    pub fn check_ollama(&self, client: &Client, username: Option<&str>) -> Result<(), DomainError> {
+    pub(crate) fn check_ollama(
+        &self,
+        client: &Client,
+        username: Option<&str>,
+    ) -> Result<(), DomainError> {
         if let Some(username) = normalize(username) {
             return self.check(OLLAMA_ENDPOINT, "username", &username, "ollama-user");
         }
@@ -277,7 +281,7 @@ impl RateLimiter {
 
 /// Lower-case hex.
 #[must_use]
-pub fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -288,7 +292,7 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// What the limiter knows about the caller.
 #[derive(Debug, Clone, Default)]
-pub struct Client {
+pub(crate) struct Client {
     /// `getRemoteAddr()` (already rewritten from forwarded headers when the server trusts them).
     pub remote: Option<String>,
     pub forwarded_for: Option<String>,
@@ -299,7 +303,7 @@ impl Client {
     /// `framework`/`native` the first `X-Forwarded-For` entry as Spring's
     /// `ForwardedHeaderFilter` rewrites it.
     #[must_use]
-    pub fn from_request(
+    pub(crate) fn from_request(
         headers: &HeaderMap,
         peer: Option<SocketAddr>,
         trust_forwarded: bool,

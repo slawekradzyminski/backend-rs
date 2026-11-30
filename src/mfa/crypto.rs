@@ -28,7 +28,7 @@ const LEGACY_ROUNDS: u32 = 1024;
 
 /// Why a stored value cannot be decrypted (Java throws; the request ends in a 500).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecryptError(pub String);
+pub(crate) struct DecryptError(pub String);
 
 impl std::fmt::Display for DecryptError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -37,7 +37,7 @@ impl std::fmt::Display for DecryptError {
 }
 
 /// The encryptor of one start: the password and salt of `app.mfa.encryption-*`.
-pub struct MfaEncryptor {
+pub(crate) struct MfaEncryptor {
     password: String,
     salt: Vec<u8>,
     current: OnceLock<Cipher>,
@@ -51,7 +51,7 @@ impl std::fmt::Debug for MfaEncryptor {
 }
 
 /// `HexFormat.parseHex`: an even number of hex digits.
-pub fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
         return Err(format!(
             "string length not even: {}",
@@ -86,7 +86,7 @@ fn cipher(key: &[u8; 32]) -> Cipher {
 
 impl MfaEncryptor {
     /// Fails like the Java constructor when the salt is not hexadecimal.
-    pub fn new(password: &str, salt: &str) -> Result<Self, String> {
+    pub(crate) fn new(password: &str, salt: &str) -> Result<Self, String> {
         Ok(MfaEncryptor {
             password: password.to_owned(),
             salt: parse_hex(salt)?,
@@ -123,14 +123,14 @@ impl MfaEncryptor {
     }
 
     /// Derives both keys now (the start-up cost Java pays when it creates the bean).
-    pub fn warm_up(&self) {
+    pub(crate) fn warm_up(&self) {
         let _ = self.current();
         let _ = self.legacy();
     }
 
     /// `encrypt`: always the current format.
     #[must_use]
-    pub fn encrypt(&self, text: &str) -> String {
+    pub(crate) fn encrypt(&self, text: &str) -> String {
         let mut iv = [0u8; IV_LENGTH];
         rand::rng().fill_bytes(&mut iv);
         let sealed = self
@@ -145,7 +145,7 @@ impl MfaEncryptor {
     }
 
     /// `decrypt`: the current format with the `v2:` prefix, else the retired one.
-    pub fn decrypt(&self, text: &str) -> Result<String, DecryptError> {
+    pub(crate) fn decrypt(&self, text: &str) -> Result<String, DecryptError> {
         let (cipher, hex) = match text.strip_prefix(PREFIX) {
             Some(rest) => (self.current(), rest),
             None => (self.legacy(), text),

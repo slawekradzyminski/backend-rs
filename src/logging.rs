@@ -64,7 +64,7 @@ fn thread() -> String {
 /// The chrono format of a logback `%d{...}` conversion (only the two patterns the profiles
 /// use, plus logback's default ISO form).
 #[must_use]
-pub fn date_format(pattern: &str) -> &'static str {
+pub(crate) fn date_format(pattern: &str) -> &'static str {
     if pattern.starts_with("%d{HH:mm:ss.SSS}") {
         "%H:%M:%S%.3f"
     } else if pattern.starts_with("%d{yyyy-MM-dd HH:mm:ss}") {
@@ -76,7 +76,7 @@ pub fn date_format(pattern: &str) -> &'static str {
 
 /// One line in the pattern `%d [%thread] %-5level [%X{traceId:-},%X{requestId:-}] %logger - %msg`.
 #[must_use]
-pub fn plain_line(
+pub(crate) fn plain_line(
     date: &str,
     thread: &str,
     level: &str,
@@ -93,7 +93,7 @@ pub fn plain_line(
 /// One ECS line as Spring Boot's `EcsStructuredLogFormatter` writes it (no `service.name`:
 /// `spring.application.name` is not set).
 #[must_use]
-pub fn ecs_line(
+pub(crate) fn ecs_line(
     timestamp: &str,
     thread: &str,
     level: &str,
@@ -120,7 +120,7 @@ pub fn ecs_line(
 }
 
 /// The formats of the console and the file.
-pub enum Format {
+pub(crate) enum Format {
     Plain { date: &'static str },
     Ecs,
 }
@@ -192,7 +192,7 @@ impl<'a> MakeWriter<'a> for FileWriter {
 }
 
 /// `JwtAuthServiceApp.cleanupLogs`: deletes every file in the log directory, or creates it.
-pub fn cleanup_logs(directory: &Path) {
+pub(crate) fn cleanup_logs(directory: &Path) {
     if directory.is_dir() {
         if let Ok(entries) = std::fs::read_dir(directory) {
             for entry in entries.flatten() {

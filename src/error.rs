@@ -20,25 +20,25 @@ use crate::domain::DomainError;
 use crate::json;
 
 /// Content type of the bodies the security filters write by hand.
-pub const FILTER_JSON: &str = "application/json;charset=UTF-8";
-pub const APPLICATION_JSON: &str = "application/json";
+pub(crate) const FILTER_JSON: &str = "application/json;charset=UTF-8";
+pub(crate) const APPLICATION_JSON: &str = "application/json";
 
-pub const UNAUTHORIZED: &str = "Unauthorized";
-pub const ACCESS_DENIED: &str = "Access denied";
-pub const INVALID_TOKEN: &str = "Invalid or expired token";
-pub const INTERNAL_ERROR: &str = "Internal server error";
-pub const DATABASE_UNAVAILABLE: &str = "Database unavailable";
-pub const RESOURCE_NOT_FOUND: &str = "Resource not found";
+pub(crate) const UNAUTHORIZED: &str = "Unauthorized";
+pub(crate) const ACCESS_DENIED: &str = "Access denied";
+pub(crate) const INVALID_TOKEN: &str = "Invalid or expired token";
+pub(crate) const INTERNAL_ERROR: &str = "Internal server error";
+pub(crate) const DATABASE_UNAVAILABLE: &str = "Database unavailable";
+pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
 /// How Jackson prints a response body (`spring.jackson.serialization.indent-output`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JsonStyle {
+pub(crate) struct JsonStyle {
     pub pretty: bool,
 }
 
 impl JsonStyle {
     /// A Jackson-printed `application/json` response.
-    pub fn response<T: Serialize + ?Sized>(self, status: StatusCode, body: &T) -> Response {
+    pub(crate) fn response<T: Serialize + ?Sized>(self, status: StatusCode, body: &T) -> Response {
         with_type(
             status,
             APPLICATION_JSON,
@@ -48,7 +48,7 @@ impl JsonStyle {
 
     /// `ErrorDto`: `{"message": ...}`.
     #[must_use]
-    pub fn message(self, status: StatusCode, message: &str) -> Response {
+    pub(crate) fn message(self, status: StatusCode, message: &str) -> Response {
         #[derive(Serialize)]
         struct ErrorDto<'a> {
             message: &'a str,
@@ -58,7 +58,7 @@ impl JsonStyle {
 
     /// The validation map, in the given (already priority-sorted) key order.
     #[must_use]
-    pub fn validation(self, errors: &[(String, String)]) -> Response {
+    pub(crate) fn validation(self, errors: &[(String, String)]) -> Response {
         let mut map = Map::new();
         for (field, message) in errors {
             map.entry(field.clone())
@@ -69,7 +69,7 @@ impl JsonStyle {
 
     /// The argument error: `{"error": ...}` with 400.
     #[must_use]
-    pub fn argument(self, message: &str) -> Response {
+    pub(crate) fn argument(self, message: &str) -> Response {
         #[derive(Serialize)]
         struct ArgumentError<'a> {
             error: &'a str,
@@ -81,7 +81,7 @@ impl JsonStyle {
     /// profiles still set, so `message` never appears (observed under `local`, which sets
     /// `include-message: always`).
     #[must_use]
-    pub fn boot_error(self, status: StatusCode, path: &str) -> Response {
+    pub(crate) fn boot_error(self, status: StatusCode, path: &str) -> Response {
         #[derive(Serialize)]
         struct BootError<'a> {
             timestamp: String,
@@ -110,20 +110,20 @@ fn with_type(status: StatusCode, content_type: &'static str, body: Body) -> Resp
 /// The text block of `ErrorResponseDefinition.sendErrorResponse`. The message is inserted as is
 /// (no JSON escaping), exactly like Java's `String.formatted`.
 #[must_use]
-pub fn filter_body(message: &str) -> String {
+pub(crate) fn filter_body(message: &str) -> String {
     format!("{{\n    \"message\": \"{message}\"\n}}\n")
 }
 
 /// A response written by a security filter.
 #[must_use]
-pub fn filter_error(status: StatusCode, message: &str) -> Response {
+pub(crate) fn filter_error(status: StatusCode, message: &str) -> Response {
     with_type(status, FILTER_JSON, filter_body(message).into())
 }
 
 /// Tomcat's error page (`ErrorReportValve` without details), for requests Tomcat rejects
 /// before any filter runs.
 #[must_use]
-pub fn tomcat_error(status: StatusCode) -> Response {
+pub(crate) fn tomcat_error(status: StatusCode) -> Response {
     let title = format!(
         "HTTP Status {} \u{2013} {}",
         status.as_u16(),
@@ -142,7 +142,7 @@ pub fn tomcat_error(status: StatusCode) -> Response {
 /// What a handler can fail with, rendered by the pipeline in the profile's JSON style (the
 /// variants mirror the Java exception handlers of `rest.md` 1.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApiError {
+pub(crate) enum ApiError {
     /// `CustomException(message, status)`: Jackson `ErrorDto`.
     Custom(StatusCode, String),
     /// `MethodArgumentNotValidException`: the validation map, already in output order.
@@ -165,17 +165,17 @@ pub enum ApiError {
 
 /// Marks a response whose body the pipeline still has to render (see [`ApiError`]).
 #[derive(Debug, Clone)]
-pub struct Pending(pub ApiError);
+pub(crate) struct Pending(pub ApiError);
 
 impl ApiError {
     #[must_use]
-    pub fn custom(status: StatusCode, message: &str) -> Self {
+    pub(crate) fn custom(status: StatusCode, message: &str) -> Self {
         ApiError::Custom(status, message.to_owned())
     }
 
     /// The response in `style`; `path` is used by the `/error` body.
     #[must_use]
-    pub fn render(&self, style: JsonStyle, path: &str) -> Response {
+    pub(crate) fn render(&self, style: JsonStyle, path: &str) -> Response {
         match self {
             ApiError::Custom(status, message) => style.message(*status, message),
             ApiError::Validation(errors) => style.validation(errors),
@@ -246,11 +246,11 @@ impl From<DomainError> for ApiError {
     }
 }
 
-pub type ApiResult<T> = std::result::Result<T, ApiError>;
+pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 
 /// An empty response without a content type (some 404s).
 #[must_use]
-pub fn empty(status: StatusCode) -> Response {
+pub(crate) fn empty(status: StatusCode) -> Response {
     status.into_response()
 }
 

@@ -1,29 +1,41 @@
 //! Rust port of `test-secure-backend` v3.25.2. See `PORTING.md` for the plan and
 //! `docs/contract/` for the observable contract this crate reproduces.
 
-pub mod actuator;
-pub mod body;
+pub(crate) mod actuator;
+pub(crate) mod body;
 pub mod config;
-pub mod correlation;
+// The job, consumer and outbound-call helpers serve the background work of slices 3 to 10.
+#[allow(dead_code)]
+pub(crate) mod correlation;
 pub mod db;
-pub mod domain;
-pub mod error;
-pub mod firewall;
+// The variants beyond those the ported services return yet belong to the later slices.
+#[allow(dead_code)]
+pub(crate) mod domain;
+pub(crate) mod error;
+pub(crate) mod firewall;
 pub mod flyway;
-pub mod internal;
-pub mod json;
+pub(crate) mod internal;
+// Formatters for the dates and ids of later slices are ported with the rest.
+#[allow(dead_code)]
+pub(crate) mod json;
 pub mod jwt;
 pub mod logging;
-pub mod mfa;
-pub mod qr;
-pub mod ratelimit;
+// Wired into the MFA endpoints in the rest of slice 3.
+#[allow(dead_code)]
+pub(crate) mod mfa;
+// Used by MFA setup (slice 3) and `POST /api/v1/qr/create` (slice 4).
+#[allow(dead_code)]
+pub(crate) mod qr;
+// The guards of the endpoints of slices 3 to 10 are ported with the limiter.
+#[allow(dead_code)]
+pub(crate) mod ratelimit;
 pub mod routes;
-pub mod routing;
-pub mod security;
+pub(crate) mod routing;
+pub(crate) mod security;
 pub mod seed;
 pub mod telemetry;
-pub mod users;
-pub mod validation;
+pub(crate) mod users;
+pub(crate) mod validation;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -41,10 +53,10 @@ use crate::routing::RouteTable;
 pub struct Inner {
     pub config: Config,
     pub pool: PgPool,
-    pub routes: RouteTable,
-    pub jwt: JwtKeys,
-    pub rate_limiter: Arc<RateLimiter>,
-    pub service_tokens: ServiceTokenGuard,
+    pub(crate) routes: RouteTable,
+    pub(crate) jwt: JwtKeys,
+    pub(crate) rate_limiter: Arc<RateLimiter>,
+    pub(crate) service_tokens: ServiceTokenGuard,
 }
 
 #[derive(Clone)]
@@ -85,7 +97,7 @@ impl AppState {
 
     /// The same state with the router's mapping table.
     #[must_use]
-    pub fn with_routes(&self, routes: RouteTable) -> Self {
+    pub(crate) fn with_routes(&self, routes: RouteTable) -> Self {
         AppState(Arc::new(Inner {
             config: self.config.clone(),
             pool: self.pool.clone(),
@@ -98,7 +110,7 @@ impl AppState {
 
     /// How Jackson prints bodies in this profile.
     #[must_use]
-    pub fn json_style(&self) -> JsonStyle {
+    pub(crate) fn json_style(&self) -> JsonStyle {
         JsonStyle {
             pretty: self.config.indent_output,
         }

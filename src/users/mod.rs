@@ -5,10 +5,10 @@
 //!
 //! The MFA endpoints (`/2fa/**`, `/signin/2fa`) and password reset belong to slice 3.
 
-pub mod dto;
-pub mod password;
-pub mod store;
-pub mod tokens;
+pub(crate) mod dto;
+pub(crate) mod password;
+pub(crate) mod store;
+pub(crate) mod tokens;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -32,14 +32,14 @@ use dto::{
 };
 use store::{NewUser, Prompt, UserRow};
 
-pub const DEFAULT_CHAT_SYSTEM_PROMPT: &str =
+pub(crate) const DEFAULT_CHAT_SYSTEM_PROMPT: &str =
     "You are an engineering copilot for our internal product team.
 - Give concise, accurate answers grounded in provided context.
 - Ask clarifying questions when requirements are underspecified.
 - Highlight security or privacy concerns as soon as they matter.
 - When tooling or APIs are relevant, describe how you would use them and cite the component.";
 
-pub const DEFAULT_TOOL_SYSTEM_PROMPT: &str = "You are a tool-calling shopping assistant for our training store.
+pub(crate) const DEFAULT_TOOL_SYSTEM_PROMPT: &str = "You are a tool-calling shopping assistant for our training store.
 Tools available:
 - list_products: returns ONLY id and name for a catalog slice. Accepts offset, limit, category (e.g., \"electronics\"), and inStockOnly.
 - get_product_snapshot: fetch one product by name or productId (id, name, description, price, stockQuantity, category, imageUrl).
@@ -62,7 +62,7 @@ fn user_not_found() -> ApiError {
 /// The routes in Spring's registration order, which reproduces the `Allow` headers of the Java
 /// image (`PATCH /signin` gives `GET,POST,PUT,DELETE` but `PATCH /signup` `GET,PUT,DELETE,POST`
 /// and `PATCH /tool-system-prompt` `PUT,GET,DELETE`).
-pub fn routes(routes: &mut Routes) {
+pub(crate) fn routes(routes: &mut Routes) {
     use Access::{Admin, AdminOrSelf, Authenticated, Public};
     let user = format!("{BASE}/{{username}}");
     routes
@@ -165,7 +165,7 @@ async fn who_am_i(conn: &mut PgConnection, user: &User) -> ApiResult<UserRow> {
 
 /// `UserIdentity.canonicalEmail`.
 #[must_use]
-pub fn canonical_email(email: &str) -> String {
+pub(crate) fn canonical_email(email: &str) -> String {
     crate::validation::java_strip(email).to_lowercase()
 }
 
@@ -803,7 +803,9 @@ async fn identity_issues(
 
 /// The report over `(id, username, email)` rows ordered by id.
 #[must_use]
-pub fn identity_report(rows: &[(i32, Option<String>, Option<String>)]) -> Vec<IdentityIssue> {
+pub(crate) fn identity_report(
+    rows: &[(i32, Option<String>, Option<String>)],
+) -> Vec<IdentityIssue> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
     static CANONICAL_USERNAME: LazyLock<regex::Regex> = LazyLock::new(|| {

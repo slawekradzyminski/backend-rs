@@ -8,7 +8,6 @@ use serde::Serialize;
 
 use crate::body::{self, Object};
 use crate::error::ApiResult;
-use crate::security::Role;
 use crate::validation::Violations;
 
 use super::store::UserRow;
@@ -16,10 +15,10 @@ use super::store::UserRow;
 /// `UserIdentity.USERNAME_CHARACTERS`.
 static USERNAME_CHARACTERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._-]*$").expect("username pattern"));
-pub const USERNAME_CHARACTERS_MESSAGE: &str =
+pub(crate) const USERNAME_CHARACTERS_MESSAGE: &str =
     "Username may only contain letters, digits, dots, underscores and hyphens";
 /// `PasswordPolicy.MAX_BYTES_MESSAGE`.
-pub const MAX_BYTES_MESSAGE: &str = "Maximum password length: 72 bytes";
+pub(crate) const MAX_BYTES_MESSAGE: &str = "Maximum password length: 72 bytes";
 
 /// Binds the string fields `names` of `object` in document order (see [`crate::body`]).
 fn strings<const N: usize>(object: &Object, names: [&str; N]) -> ApiResult<[Option<String>; N]> {
@@ -34,13 +33,13 @@ fn strings<const N: usize>(object: &Object, names: [&str; N]) -> ApiResult<[Opti
 
 /// `LoginDto`.
 #[derive(Debug, Clone, Default)]
-pub struct Login {
+pub(crate) struct Login {
     pub username: Option<String>,
     pub password: Option<String>,
 }
 
 impl Login {
-    pub fn bind(object: &Object) -> ApiResult<Self> {
+    pub(crate) fn bind(object: &Object) -> ApiResult<Self> {
         let [username, password] = strings(object, ["username", "password"])?;
         let login = Login { username, password };
         let mut v = Violations::new();
@@ -59,7 +58,7 @@ impl Login {
 
 /// `UserRegisterDto` (`roles` is `@JsonIgnore`: whatever is sent there is ignored).
 #[derive(Debug, Clone, Default)]
-pub struct Register {
+pub(crate) struct Register {
     pub username: String,
     pub email: String,
     pub password: String,
@@ -68,7 +67,7 @@ pub struct Register {
 }
 
 impl Register {
-    pub fn bind(object: &Object) -> ApiResult<Self> {
+    pub(crate) fn bind(object: &Object) -> ApiResult<Self> {
         let [username, email, password, first_name, last_name] = strings(
             object,
             ["username", "email", "password", "firstName", "lastName"],
@@ -108,14 +107,14 @@ impl Register {
 
 /// `UserEditDto`: null names stay unchanged; the email is required.
 #[derive(Debug, Clone, Default)]
-pub struct Edit {
+pub(crate) struct Edit {
     pub email: String,
     pub first_name: Option<String>,
     pub last_name: Option<String>,
 }
 
 impl Edit {
-    pub fn bind(object: &Object) -> ApiResult<Self> {
+    pub(crate) fn bind(object: &Object) -> ApiResult<Self> {
         let [email, first_name, last_name] = strings(object, ["email", "firstName", "lastName"])?;
         let mut v = Violations::new();
         v.field("email", email.as_deref())
@@ -137,7 +136,7 @@ impl Edit {
 }
 
 /// `RefreshTokenRequestDto`.
-pub fn refresh_token(object: &Object) -> ApiResult<String> {
+pub(crate) fn refresh_token(object: &Object) -> ApiResult<String> {
     let [token] = strings(object, ["refreshToken"])?;
     let mut v = Violations::new();
     v.field("refreshToken", token.as_deref())
@@ -147,7 +146,7 @@ pub fn refresh_token(object: &Object) -> ApiResult<String> {
 }
 
 /// `ChatSystemPromptDto` / `ToolSystemPromptDto`: the prompt, at most 5000 characters.
-pub fn prompt(object: &Object, field: &str, label: &str) -> ApiResult<Option<String>> {
+pub(crate) fn prompt(object: &Object, field: &str, label: &str) -> ApiResult<Option<String>> {
     let [prompt] = strings(object, [field])?;
     let mut v = Violations::new();
     v.field(field, prompt.as_deref()).size_max(
@@ -161,7 +160,7 @@ pub fn prompt(object: &Object, field: &str, label: &str) -> ApiResult<Option<Str
 /// `UserResponseDto`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserResponse {
+pub(crate) struct UserResponse {
     pub id: i32,
     pub username: String,
     pub email: String,
@@ -172,7 +171,7 @@ pub struct UserResponse {
 
 /// `UserResponseDto.maskEmail`.
 #[must_use]
-pub fn mask_email(email: &str) -> String {
+pub(crate) fn mask_email(email: &str) -> String {
     match email.rfind('@') {
         Some(at) if at > 0 => {
             let first = email.chars().next().map_or_default(String::from);
@@ -190,7 +189,7 @@ pub fn mask_email(email: &str) -> String {
 
 impl UserResponse {
     #[must_use]
-    pub fn from(user: &UserRow) -> Self {
+    pub(crate) fn from(user: &UserRow) -> Self {
         UserResponse {
             id: user.id,
             username: user.username.clone(),
@@ -203,7 +202,7 @@ impl UserResponse {
 
     /// `forViewer`: masked unless the viewer is an administrator or the account itself.
     #[must_use]
-    pub fn for_viewer(user: &UserRow, viewer: &str, viewer_is_admin: bool) -> Self {
+    pub(crate) fn for_viewer(user: &UserRow, viewer: &str, viewer_is_admin: bool) -> Self {
         let mut dto = Self::from(user);
         if !viewer_is_admin && user.username != viewer {
             dto.email = mask_email(&user.email);
@@ -215,7 +214,7 @@ impl UserResponse {
 /// `LoginResponseDto`: every field always present.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LoginResponse {
+pub(crate) struct LoginResponse {
     pub token: Option<String>,
     pub refresh_token: Option<String>,
     pub username: String,
@@ -230,7 +229,7 @@ pub struct LoginResponse {
 
 impl LoginResponse {
     #[must_use]
-    pub fn new(user: &UserRow) -> Self {
+    pub(crate) fn new(user: &UserRow) -> Self {
         LoginResponse {
             token: None,
             refresh_token: None,
@@ -249,7 +248,7 @@ impl LoginResponse {
 /// `TokenRefreshResponseDto`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TokenRefreshResponse {
+pub(crate) struct TokenRefreshResponse {
     pub token: String,
     pub refresh_token: String,
 }
@@ -257,7 +256,7 @@ pub struct TokenRefreshResponse {
 /// `EmailEventDto`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EmailEvent {
+pub(crate) struct EmailEvent {
     #[serde(rename = "type")]
     pub kind: String,
     pub status: String,
@@ -269,7 +268,7 @@ pub struct EmailEvent {
 
 /// `EmailEventDto.maskRecipient` (first `@`, unlike the user directory).
 #[must_use]
-pub fn mask_recipient(email: &str) -> String {
+pub(crate) fn mask_recipient(email: &str) -> String {
     match email.find('@') {
         Some(at) if at > 0 => {
             let first = email.chars().next().map_or_default(String::from);
@@ -281,17 +280,11 @@ pub fn mask_recipient(email: &str) -> String {
 
 /// `UserIdentityIssueDto`.
 #[derive(Debug, Serialize)]
-pub struct IdentityIssue {
+pub(crate) struct IdentityIssue {
     pub id: i32,
     pub username: Option<String>,
     pub email: Option<String>,
     pub issues: Vec<&'static str>,
-}
-
-/// The roles as JSON names.
-#[must_use]
-pub fn role_names(roles: &[Role]) -> Vec<&'static str> {
-    roles.iter().map(|role| role.authority()).collect()
 }
 
 #[cfg(test)]

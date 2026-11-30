@@ -23,7 +23,7 @@ use crate::error::ApiError;
 /// One failed constraint: the field (or object) name, the constraint's simple annotation name and
 /// the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Violation {
+pub(crate) struct Violation {
     pub field: String,
     pub code: &'static str,
     pub message: String,
@@ -53,7 +53,7 @@ fn rank(code: &str) -> u8 {
 /// `ValidationMessages.byField`: sorted by rank, then by message (`String.compareTo`, UTF-16
 /// order); the first message per field wins and the map keeps that order.
 #[must_use]
-pub fn by_field(mut violations: Vec<Violation>) -> Vec<(String, String)> {
+pub(crate) fn by_field(mut violations: Vec<Violation>) -> Vec<(String, String)> {
     violations.sort_by(|a, b| {
         rank(a.code)
             .cmp(&rank(b.code))
@@ -70,18 +70,18 @@ pub fn by_field(mut violations: Vec<Violation>) -> Vec<(String, String)> {
 
 /// The violations of one request body.
 #[derive(Debug, Default)]
-pub struct Violations {
+pub(crate) struct Violations {
     list: Vec<Violation>,
 }
 
 impl Violations {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// The checks of one string field.
-    pub fn field<'a>(&'a mut self, name: &'a str, value: Option<&'a str>) -> Field<'a> {
+    pub(crate) fn field<'a>(&'a mut self, name: &'a str, value: Option<&'a str>) -> Field<'a> {
         Field {
             violations: self,
             name,
@@ -90,7 +90,7 @@ impl Violations {
     }
 
     /// Records a violation directly (object-level checks, non-string fields).
-    pub fn add(&mut self, field: &str, code: &'static str, message: &str) {
+    pub(crate) fn add(&mut self, field: &str, code: &'static str, message: &str) {
         self.list.push(Violation {
             field: field.to_owned(),
             code,
@@ -98,13 +98,8 @@ impl Violations {
         });
     }
 
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
-    }
-
     /// `Ok` without violations, else the 400 validation body.
-    pub fn finish(self) -> Result<(), ApiError> {
+    pub(crate) fn finish(self) -> Result<(), ApiError> {
         if self.list.is_empty() {
             Ok(())
         } else {
@@ -114,7 +109,7 @@ impl Violations {
 }
 
 /// The constraint checks of one string field, each null-tolerant except the `Not*` ones.
-pub struct Field<'a> {
+pub(crate) struct Field<'a> {
     violations: &'a mut Violations,
     name: &'a str,
     value: Option<&'a str>,
@@ -129,25 +124,25 @@ impl Field<'_> {
     }
 
     /// `@NotNull`.
-    pub fn not_null(&mut self, message: &str) -> &mut Self {
+    pub(crate) fn not_null(&mut self, message: &str) -> &mut Self {
         let ok = self.value.is_some();
         self.check(ok, "NotNull", message)
     }
 
     /// `@NotEmpty`: not null and at least one character.
-    pub fn not_empty(&mut self, message: &str) -> &mut Self {
+    pub(crate) fn not_empty(&mut self, message: &str) -> &mut Self {
         let ok = self.value.is_some_and(|v| !v.is_empty());
         self.check(ok, "NotEmpty", message)
     }
 
     /// `@NotBlank`: not null and something left after `String.trim()`.
-    pub fn not_blank(&mut self, message: &str) -> &mut Self {
+    pub(crate) fn not_blank(&mut self, message: &str) -> &mut Self {
         let ok = self.value.is_some_and(|v| !java_trim(v).is_empty());
         self.check(ok, "NotBlank", message)
     }
 
     /// `@VisibleText`: null passes; otherwise at least one visible code point.
-    pub fn visible_text(&mut self, allow_empty: bool, message: &str) -> &mut Self {
+    pub(crate) fn visible_text(&mut self, allow_empty: bool, message: &str) -> &mut Self {
         let ok = self
             .value
             .is_none_or(|v| (allow_empty && v.is_empty()) || has_visible_character(v));
@@ -155,19 +150,20 @@ impl Field<'_> {
     }
 
     /// `@Size(min)`.
-    pub fn size_min(&mut self, min: usize, message: &str) -> &mut Self {
+    pub(crate) fn size_min(&mut self, min: usize, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(|v| utf16_len(v) >= min);
         self.check(ok, "Size", message)
     }
 
     /// `@Size(max)`.
-    pub fn size_max(&mut self, max: usize, message: &str) -> &mut Self {
+    pub(crate) fn size_max(&mut self, max: usize, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(|v| utf16_len(v) <= max);
         self.check(ok, "Size", message)
     }
 
     /// `@Size(min, max)` with the default message `size must be between {min} and {max}`.
-    pub fn size(&mut self, min: usize, max: usize) -> &mut Self {
+    #[allow(dead_code)] // `@Size(min, max)` of the MFA request bodies (slice 3)
+    pub(crate) fn size(&mut self, min: usize, max: usize) -> &mut Self {
         let ok = self
             .value
             .is_none_or(|v| (min..=max).contains(&utf16_len(v)));
@@ -176,19 +172,19 @@ impl Field<'_> {
     }
 
     /// `@Pattern`: the whole value must match (`Matcher.matches`). `regex` must be anchored.
-    pub fn pattern(&mut self, regex: &Regex, message: &str) -> &mut Self {
+    pub(crate) fn pattern(&mut self, regex: &Regex, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(|v| regex.is_match(v));
         self.check(ok, "Pattern", message)
     }
 
     /// `@Email` (Hibernate Validator): null and empty pass.
-    pub fn email(&mut self, message: &str) -> &mut Self {
+    pub(crate) fn email(&mut self, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(is_valid_email);
         self.check(ok, "Email", message)
     }
 
     /// `@MinLengthUnlessBlank`: null or blank passes.
-    pub fn min_length_unless_blank(&mut self, min: usize, message: &str) -> &mut Self {
+    pub(crate) fn min_length_unless_blank(&mut self, min: usize, message: &str) -> &mut Self {
         let ok = self
             .value
             .is_none_or(|v| java_is_blank(v) || utf16_len(v) >= min);
@@ -196,7 +192,7 @@ impl Field<'_> {
     }
 
     /// `@MaxUtf8Bytes`.
-    pub fn max_utf8_bytes(&mut self, max: usize, message: &str) -> &mut Self {
+    pub(crate) fn max_utf8_bytes(&mut self, max: usize, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(|v| v.len() <= max);
         self.check(ok, "MaxUtf8Bytes", message)
     }
@@ -204,19 +200,19 @@ impl Field<'_> {
 
 /// `String.length()`.
 #[must_use]
-pub fn utf16_len(text: &str) -> usize {
+pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
 /// `String.trim()`: strips code points up to U+0020 at both ends.
 #[must_use]
-pub fn java_trim(text: &str) -> &str {
+pub(crate) fn java_trim(text: &str) -> &str {
     text.trim_matches(|c: char| c <= ' ')
 }
 
 /// `Character.isWhitespace`.
 #[must_use]
-pub fn java_is_whitespace(c: char) -> bool {
+pub(crate) fn java_is_whitespace(c: char) -> bool {
     match c {
         '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}' => true,
         '\u{00A0}' | '\u{2007}' | '\u{202F}' => false,
@@ -231,25 +227,25 @@ pub fn java_is_whitespace(c: char) -> bool {
 
 /// `String.isBlank()`.
 #[must_use]
-pub fn java_is_blank(text: &str) -> bool {
+pub(crate) fn java_is_blank(text: &str) -> bool {
     text.chars().all(java_is_whitespace)
 }
 
 /// `String.strip()`.
 #[must_use]
-pub fn java_strip(text: &str) -> &str {
+pub(crate) fn java_strip(text: &str) -> &str {
     text.trim_matches(java_is_whitespace)
 }
 
 /// `StringUtils.hasText`: at least one non-whitespace character.
 #[must_use]
-pub fn has_text(text: &str) -> bool {
+pub(crate) fn has_text(text: &str) -> bool {
     !java_is_blank(text)
 }
 
 /// `VisibleTextValidator.hasVisibleCharacter`.
 #[must_use]
-pub fn has_visible_character(text: &str) -> bool {
+pub(crate) fn has_visible_character(text: &str) -> bool {
     text.chars().any(|c| {
         if java_is_whitespace(c)
             || matches!(
@@ -302,7 +298,7 @@ static DOMAIN_PART: LazyLock<Regex> = LazyLock::new(|| {
 /// trailing dot, whose labels fit IDN (at most 63 characters) and whose total length is at
 /// most 255.
 #[must_use]
-pub fn is_valid_email(value: &str) -> bool {
+pub(crate) fn is_valid_email(value: &str) -> bool {
     if value.is_empty() {
         return true;
     }

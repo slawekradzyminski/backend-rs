@@ -29,7 +29,7 @@ use crate::security::{path_matches, path_variables};
 
 /// The URL rule of a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
+pub(crate) enum Access {
     /// `permitAll()` for every method on the path (Java's `ALLOWED_ENDPOINTS` are method-less).
     Public,
     /// `permitAll()` for the declared method only.
@@ -47,7 +47,7 @@ pub enum Access {
 
 /// What an [`Access`] lets through, as `authorize` evaluates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rule {
+pub(crate) enum Rule {
     PermitAll,
     Admin,
     Authenticated,
@@ -56,7 +56,7 @@ pub enum Rule {
 
 impl Access {
     #[must_use]
-    pub fn rule(self) -> Rule {
+    pub(crate) fn rule(self) -> Rule {
         match self {
             Access::Public | Access::PublicMethod | Access::ServiceToken => Rule::PermitAll,
             Access::Authenticated => Rule::Authenticated,
@@ -78,7 +78,7 @@ struct Mapping {
 
 /// Every declaration, in declaration order.
 #[derive(Debug, Clone, Default)]
-pub struct RouteTable {
+pub(crate) struct RouteTable {
     mappings: Vec<Mapping>,
 }
 
@@ -98,7 +98,7 @@ impl RouteTable {
     /// The methods of every mounted mapping whose pattern matches `path`, without duplicates, in
     /// declaration order; `None` when no mounted pattern matches.
     #[must_use]
-    pub fn allowed(&self, path: &str) -> Option<Vec<Method>> {
+    pub(crate) fn allowed(&self, path: &str) -> Option<Vec<Method>> {
         let mut methods: Vec<Method> = Vec::new();
         let mut matched = false;
         for mapping in self.mappings.iter().filter(|m| m.mounted) {
@@ -117,7 +117,7 @@ impl RouteTable {
     /// The URL rule for a request (see the module documentation for the order), with the
     /// `{username}` of an [`Access::AdminOrSelf`] rule.
     #[must_use]
-    pub fn access<'a>(&'a self, method: &Method, path: &'a str) -> (Rule, Option<&'a str>) {
+    pub(crate) fn access<'a>(&'a self, method: &Method, path: &'a str) -> (Rule, Option<&'a str>) {
         let applies = |mapping: &Mapping| path_matches(&mapping.pattern, path);
         let same_method = |mapping: &Mapping| mapping.method.as_ref() == Some(method);
         if self.mappings.iter().any(|m| {
@@ -158,7 +158,8 @@ impl RouteTable {
     }
 
     /// Mounted `(method, pattern, access)` declarations, for checks over the whole table.
-    pub fn mounted(&self) -> impl Iterator<Item = (Option<&Method>, &str, Access)> {
+    #[cfg(test)]
+    pub(crate) fn mounted(&self) -> impl Iterator<Item = (Option<&Method>, &str, Access)> {
         self.mappings
             .iter()
             .filter(|m| m.mounted)
@@ -168,7 +169,7 @@ impl RouteTable {
 
 /// The declarations of the whole application, collected by each module's `routes` function.
 #[derive(Default)]
-pub struct Routes {
+pub(crate) struct Routes {
     table: RouteTable,
     /// `(axum path, method, handler)` in declaration order.
     handlers: Vec<(String, Method, MethodRouter<AppState>)>,
@@ -176,12 +177,12 @@ pub struct Routes {
 
 impl Routes {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Declares `method path` with its access rule and handler.
-    pub fn route<H, T>(
+    pub(crate) fn route<H, T>(
         &mut self,
         method: Method,
         path: &str,
@@ -205,7 +206,7 @@ impl Routes {
     }
 
     /// Declares a URL rule without a handler (`methods` empty: every method).
-    pub fn rule(&mut self, methods: &[Method], path: &str, access: Access) -> &mut Self {
+    pub(crate) fn rule(&mut self, methods: &[Method], path: &str, access: Access) -> &mut Self {
         let pattern = spring_pattern(path);
         if methods.is_empty() {
             self.table.mappings.push(Mapping {
@@ -229,7 +230,7 @@ impl Routes {
     /// The router and the table. A literal path also gets the handlers of the variable patterns
     /// that match it for the methods it does not declare itself (Spring falls back to
     /// `/api/v1/users/{username}` for `GET /api/v1/users/signin`; axum would answer 405).
-    pub fn build(self) -> (Router<AppState>, RouteTable) {
+    pub(crate) fn build(self) -> (Router<AppState>, RouteTable) {
         let mut paths: Vec<String> = Vec::new();
         for (path, _, _) in &self.handlers {
             if !paths.contains(path) {

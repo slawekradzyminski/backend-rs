@@ -105,7 +105,11 @@ fn closes_connection(status: StatusCode) -> bool {
 }
 
 /// The Java filter chain in front of every handler (see the module documentation).
-pub async fn pipeline(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub(crate) async fn pipeline(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
     let mut response = match firewall::tomcat(request.method(), request.uri()) {
         Some(rejected) => rejected,
         None => correlated(state, request, next).await,
@@ -226,7 +230,7 @@ async fn authenticated(
 /// Every declaration of the application ([`crate::routing`]): the handlers and URL rules of
 /// each module, then the URL rules of paths whose handlers belong to later slices.
 #[must_use]
-pub fn routes(config: &crate::config::Config) -> Routes {
+pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     let mut routes = Routes::new();
     crate::actuator::routes(config, &mut routes);
     crate::users::routes(&mut routes);
@@ -290,7 +294,7 @@ pub fn router(state: &AppState) -> Router {
 /// `Connection: close` are added). The panic itself is logged by the hook of
 /// [`crate::logging::install_panic_hook`].
 #[must_use]
-pub fn catch_panics()
+pub(crate) fn catch_panics()
 -> tower_http::catch_panic::CatchPanicLayer<fn(Box<dyn std::any::Any + Send + 'static>) -> Response>
 {
     fn respond(_panic: Box<dyn std::any::Any + Send + 'static>) -> Response {

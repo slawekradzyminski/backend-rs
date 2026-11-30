@@ -17,15 +17,15 @@ use opentelemetry::trace::{
 use opentelemetry::{Context, KeyValue};
 use rand::Rng;
 
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
-pub const TRACEPARENT_HEADER: &str = "traceparent";
+pub(crate) const REQUEST_ID_HEADER: &str = "x-request-id";
+pub(crate) const TRACEPARENT_HEADER: &str = "traceparent";
 
 const ZERO_TRACE_ID: &str = "00000000000000000000000000000000";
 const ZERO_SPAN_ID: &str = "0000000000000000";
 
 /// The ids of one unit of work.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ids {
+pub(crate) struct Ids {
     pub request_id: String,
     pub trace_id: String,
     pub span_id: String,
@@ -34,7 +34,7 @@ pub struct Ids {
 
 /// What a task runs under: its ids and, with tracing on, its OpenTelemetry context.
 #[derive(Clone)]
-pub struct Scope {
+pub(crate) struct Scope {
     pub ids: Ids,
     pub otel: Option<Context>,
 }
@@ -46,7 +46,7 @@ tokio::task_local! {
 static TRACING: OnceLock<bool> = OnceLock::new();
 
 /// Switches span recording on for the process (called once at start-up).
-pub fn set_tracing_enabled(enabled: bool) {
+pub(crate) fn set_tracing_enabled(enabled: bool) {
     let _ = TRACING.set(enabled);
 }
 
@@ -61,7 +61,7 @@ fn tracer() -> opentelemetry::global::BoxedTracer {
 impl Ids {
     /// Fresh ids for work without a caller.
     #[must_use]
-    pub fn generate() -> Self {
+    pub(crate) fn generate() -> Self {
         Ids {
             request_id: new_request_id(),
             trace_id: new_trace_id(),
@@ -73,7 +73,7 @@ impl Ids {
     /// Ids of an incoming request or a stored hand-off: a valid request id and the trace id of
     /// a valid `traceparent` are kept, everything else is generated; the span id is new.
     #[must_use]
-    pub fn from_headers(request_id: Option<&str>, traceparent: Option<&str>) -> Self {
+    pub(crate) fn from_headers(request_id: Option<&str>, traceparent: Option<&str>) -> Self {
         Ids {
             request_id: valid_request_id(request_id).unwrap_or_else(new_request_id),
             trace_id: Traceparent::parse(traceparent).map_or_else(new_trace_id, |t| t.trace_id),
@@ -84,7 +84,7 @@ impl Ids {
 
     /// Ids carried by a feed event (a bare trace id rather than a `traceparent`).
     #[must_use]
-    pub fn from_ids(request_id: Option<&str>, trace_id: Option<&str>) -> Self {
+    pub(crate) fn from_ids(request_id: Option<&str>, trace_id: Option<&str>) -> Self {
         Ids {
             request_id: valid_request_id(request_id).unwrap_or_else(new_request_id),
             trace_id: valid_trace_id(trace_id).unwrap_or_else(new_trace_id),
@@ -95,7 +95,7 @@ impl Ids {
 
     /// The `traceparent` of this hop, as stored with a hand-off.
     #[must_use]
-    pub fn traceparent(&self) -> String {
+    pub(crate) fn traceparent(&self) -> String {
         format!(
             "00-{}-{}-{}",
             self.trace_id,
@@ -106,14 +106,14 @@ impl Ids {
 
     /// A `traceparent` for an outbound call: same trace id, new parent id, sampled.
     #[must_use]
-    pub fn child_traceparent(&self) -> String {
+    pub(crate) fn child_traceparent(&self) -> String {
         format!("00-{}-{}-01", self.trace_id, new_span_id())
     }
 }
 
 /// The parts of a valid W3C `traceparent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Traceparent {
+pub(crate) struct Traceparent {
     pub trace_id: String,
     pub span_id: String,
     pub sampled: bool,
@@ -122,7 +122,7 @@ pub struct Traceparent {
 impl Traceparent {
     /// Version `00` with non-zero 32-hex trace and 16-hex parent ids; anything else is `None`.
     #[must_use]
-    pub fn parse(value: Option<&str>) -> Option<Self> {
+    pub(crate) fn parse(value: Option<&str>) -> Option<Self> {
         let value = value?;
         let parts: Vec<&str> = value.split('-').collect();
         if parts.len() != 4 || parts[0] != "00" || parts[3].len() != 2 || !lower_hex(parts[3]) {
@@ -145,7 +145,7 @@ fn lower_hex(text: &str) -> bool {
 }
 
 #[must_use]
-pub fn valid_request_id(value: Option<&str>) -> Option<String> {
+pub(crate) fn valid_request_id(value: Option<&str>) -> Option<String> {
     let value = value?;
     let ok = (1..=128).contains(&value.len())
         && value
@@ -155,24 +155,24 @@ pub fn valid_request_id(value: Option<&str>) -> Option<String> {
 }
 
 #[must_use]
-pub fn valid_trace_id(value: Option<&str>) -> Option<String> {
+pub(crate) fn valid_trace_id(value: Option<&str>) -> Option<String> {
     let value = value?;
     (value.len() == 32 && lower_hex(value) && value != ZERO_TRACE_ID).then(|| value.to_owned())
 }
 
 #[must_use]
-pub fn valid_span_id(value: Option<&str>) -> Option<String> {
+pub(crate) fn valid_span_id(value: Option<&str>) -> Option<String> {
     let value = value?;
     (value.len() == 16 && lower_hex(value) && value != ZERO_SPAN_ID).then(|| value.to_owned())
 }
 
 #[must_use]
-pub fn new_request_id() -> String {
+pub(crate) fn new_request_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
 #[must_use]
-pub fn new_trace_id() -> String {
+pub(crate) fn new_trace_id() -> String {
     loop {
         let value: u128 = rand::rng().random();
         if value != 0 {
@@ -182,7 +182,7 @@ pub fn new_trace_id() -> String {
 }
 
 #[must_use]
-pub fn new_span_id() -> String {
+pub(crate) fn new_span_id() -> String {
     loop {
         let value: u64 = rand::rng().random();
         if value != 0 {
@@ -193,30 +193,30 @@ pub fn new_span_id() -> String {
 
 /// The scope of the current task, if a request, job or event set one.
 #[must_use]
-pub fn current() -> Option<Scope> {
+pub(crate) fn current() -> Option<Scope> {
     CURRENT.try_with(Clone::clone).ok()
 }
 
 /// The ids of the current task, if any.
 #[must_use]
-pub fn current_ids() -> Option<Ids> {
+pub(crate) fn current_ids() -> Option<Ids> {
     CURRENT.try_with(|scope| scope.ids.clone()).ok()
 }
 
 /// The `traceparent` to store with a hand-off: the current span with tracing on, otherwise the
 /// current ids.
 #[must_use]
-pub fn current_traceparent() -> Option<String> {
+pub(crate) fn current_traceparent() -> Option<String> {
     current_ids().map(|ids| ids.traceparent())
 }
 
 /// Runs `work` under `scope`.
-pub async fn run<F: Future>(scope: Scope, work: F) -> F::Output {
+pub(crate) async fn run<F: Future>(scope: Scope, work: F) -> F::Output {
     CURRENT.scope(scope, work).await
 }
 
 /// Runs `work` under plain ids (no span).
-pub async fn run_with_ids<F: Future>(ids: Ids, work: F) -> F::Output {
+pub(crate) async fn run_with_ids<F: Future>(ids: Ids, work: F) -> F::Output {
     run(Scope { ids, otel: None }, work).await
 }
 
@@ -262,7 +262,7 @@ fn start_span(
 }
 
 /// Ends the span of `scope` (if any), as an error when `error` is set.
-pub fn end_span(scope: &Scope, error: Option<&str>) {
+pub(crate) fn end_span(scope: &Scope, error: Option<&str>) {
     if let Some(context) = &scope.otel {
         let span = context.span();
         if let Some(error) = error {
@@ -275,7 +275,11 @@ pub fn end_span(scope: &Scope, error: Option<&str>) {
 /// The scope of an incoming request; with tracing on a `SERVER` span parented by a valid
 /// incoming `traceparent`.
 #[must_use]
-pub fn for_request(request_id: Option<&str>, traceparent: Option<&str>, name: String) -> Scope {
+pub(crate) fn for_request(
+    request_id: Option<&str>,
+    traceparent: Option<&str>,
+    name: String,
+) -> Scope {
     if !tracing_enabled() {
         return Scope {
             ids: Ids::from_headers(request_id, traceparent),
@@ -292,7 +296,7 @@ pub fn for_request(request_id: Option<&str>, traceparent: Option<&str>, name: St
 /// run that is not recorded (scheduled ticks are INTERNAL roots the Java sampler drops), whose
 /// unsampled context keeps its backend calls out of the trace as well.
 #[must_use]
-pub fn for_job(name: Option<&str>) -> Scope {
+pub(crate) fn for_job(name: Option<&str>) -> Scope {
     if !tracing_enabled() {
         return Scope {
             ids: Ids::generate(),
@@ -320,7 +324,7 @@ pub fn for_job(name: Option<&str>) -> Scope {
 /// Runs the handling of a feed or broker event. Tracing on: a `CONSUMER` span parented by the
 /// event's trace and span id (a new trace with the attribute `event.trace_id` when the event
 /// has no valid span id). Tracing off: the event's ids.
-pub async fn consume<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
+pub(crate) async fn consume<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
     name: String,
     request_id: Option<&str>,
     trace_id: Option<&str>,
@@ -348,7 +352,7 @@ pub async fn consume<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
 
 /// Runs the delivery of a stored hand-off. Tracing on: a `PRODUCER` span parented by the
 /// stored `traceparent` (a new trace without one). Tracing off: the stored ids.
-pub async fn deliver<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
+pub(crate) async fn deliver<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
     name: String,
     request_id: Option<&str>,
     traceparent: Option<&str>,
@@ -378,7 +382,7 @@ async fn in_scope<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
 /// The headers of an outbound backend call and, with tracing on, its `CLIENT` span (ended by
 /// the caller with [`end_span`]).
 #[must_use]
-pub fn outbound(method: &str) -> (String, String, Option<Scope>) {
+pub(crate) fn outbound(method: &str) -> (String, String, Option<Scope>) {
     let scope = current().unwrap_or_else(|| Scope {
         ids: Ids::generate(),
         otel: None,

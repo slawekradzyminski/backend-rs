@@ -78,9 +78,9 @@ pub const MIGRATIONS: &[Migration] = &[
 ];
 
 /// The SQL callback Flyway runs before every migrate (`beforeMigrate.sql`).
-pub const BEFORE_MIGRATE: &str = include_str!("../migrations/beforeMigrate.sql");
+pub(crate) const BEFORE_MIGRATE: &str = include_str!("../migrations/beforeMigrate.sql");
 
-pub const HISTORY_TABLE: &str = "flyway_schema_history";
+pub(crate) const HISTORY_TABLE: &str = "flyway_schema_history";
 const LOCK_MAGIC_NUM: i64 = 77_431_708_279_161;
 
 impl Migration {
@@ -103,7 +103,7 @@ impl Migration {
 /// Flyway's `ChecksumCalculator`: CRC32 over the UTF-8 bytes of every line without its line
 /// break (`\n`, `\r` or `\r\n`) and without a leading byte-order mark, as a signed int.
 #[must_use]
-pub fn checksum(sql: &str) -> i32 {
+pub(crate) fn checksum(sql: &str) -> i32 {
     let mut crc = crc32fast::Hasher::new();
     let text = sql.strip_prefix('\u{feff}').unwrap_or(sql);
     for chunk in text.split(['\n', '\r']) {
@@ -140,8 +140,8 @@ struct Applied {
 }
 
 /// Flyway's `RetryStrategy`: 50 retries (`flyway.lockRetryCount`), one second apart.
-pub const LOCK_RETRIES: u32 = 50;
-pub const LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const LOCK_RETRIES: u32 = 50;
+pub(crate) const LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `PostgreSQLAdvisoryLockTemplate.lock`: `pg_try_advisory_lock` until it succeeds, sleeping
 /// `interval` between attempts, at most `retries` retries; then Flyway's error.

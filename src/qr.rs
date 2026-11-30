@@ -12,12 +12,12 @@ use std::io::Write;
 use rxing::qrcode::QRCodeWriter;
 use rxing::{BarcodeFormat, EncodeHintType, EncodeHintValue, EncodeHints, Writer};
 
-pub const SIZE: i32 = 400;
+pub(crate) const SIZE: i32 = 400;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
 /// Why no image was produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QrError {
+pub(crate) enum QrError {
     /// `ZXing`'s `Data too big` (`QrTextTooLongException`).
     TooLong,
     Other(String),
@@ -34,7 +34,7 @@ fn chunk(png: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
 }
 
 /// The PNG of `text`.
-pub fn png(text: &str) -> Result<Vec<u8>, QrError> {
+pub(crate) fn png(text: &str) -> Result<Vec<u8>, QrError> {
     let mut hints = HashMap::new();
     if !text.is_ascii() {
         hints.insert(

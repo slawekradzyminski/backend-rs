@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 /// The writer of one response: compact or Jackson's pretty printer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JacksonFormatter {
+pub(crate) struct JacksonFormatter {
     pretty: bool,
     /// Object nesting (arrays do not indent).
     depth: usize,
@@ -31,7 +31,7 @@ pub struct JacksonFormatter {
 
 impl JacksonFormatter {
     #[must_use]
-    pub fn new(pretty: bool) -> Self {
+    pub(crate) fn new(pretty: bool) -> Self {
         JacksonFormatter {
             pretty,
             depth: 0,
@@ -171,7 +171,7 @@ impl Formatter for JacksonFormatter {
 /// Serialise DTOs directly rather than through `serde_json::Value`: a `Value` built from an
 /// `f64` stores Rust's float text and bypasses [`java_double`].
 #[must_use]
-pub fn to_bytes<T: Serialize + ?Sized>(value: &T, pretty: bool) -> Vec<u8> {
+pub(crate) fn to_bytes<T: Serialize + ?Sized>(value: &T, pretty: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     let mut serializer =
         serde_json::Serializer::with_formatter(&mut out, JacksonFormatter::new(pretty));
@@ -184,14 +184,14 @@ pub fn to_bytes<T: Serialize + ?Sized>(value: &T, pretty: bool) -> Vec<u8> {
 
 /// [`to_bytes`] as a string.
 #[must_use]
-pub fn to_string<T: Serialize + ?Sized>(value: &T, pretty: bool) -> String {
+pub(crate) fn to_string<T: Serialize + ?Sized>(value: &T, pretty: bool) -> String {
     String::from_utf8(to_bytes(value, pretty)).expect("serde_json writes UTF-8")
 }
 
 /// `Double.toString`: the shortest digits that round-trip (as since JDK 19), plain notation
 /// for 1e-3 <= |x| < 1e7 with at least one fraction digit, otherwise `d.dddE±n`.
 #[must_use]
-pub fn java_double(value: f64) -> String {
+pub(crate) fn java_double(value: f64) -> String {
     if value.is_nan() {
         return "NaN".into();
     }
@@ -215,7 +215,7 @@ pub fn java_double(value: f64) -> String {
 
 /// `Float.toString`, with the same rules as [`java_double`] for `f32`.
 #[must_use]
-pub fn java_float(value: f32) -> String {
+pub(crate) fn java_float(value: f32) -> String {
     if value.is_nan() {
         return "NaN".into();
     }
@@ -266,7 +266,7 @@ fn java_scientific(scientific: &str, plain: bool) -> String {
 /// `LocalDateTime` as Jackson writes it (`ISO_LOCAL_DATE_TIME`): seconds always, fraction
 /// digits only as needed (`2026-11-10T12:00:00`, `2026-11-10T12:00:00.12345`).
 #[must_use]
-pub fn format_local_date_time(value: NaiveDateTime) -> String {
+pub(crate) fn format_local_date_time(value: NaiveDateTime) -> String {
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     let nanos = value.nanosecond() % 1_000_000_000;
     if nanos == 0 {
@@ -279,20 +279,20 @@ pub fn format_local_date_time(value: NaiveDateTime) -> String {
 /// `Instant` as Jackson writes it (`ISO_INSTANT`): the fraction in groups of three digits, none
 /// for a whole second (`2026-11-29T18:29:32.637877Z`, `2026-11-29T18:29:32Z`).
 #[must_use]
-pub fn format_instant(value: DateTime<Utc>) -> String {
+pub(crate) fn format_instant(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 /// `java.util.Date` as Jackson writes it (Spring Boot's `/error` timestamp): always
 /// milliseconds (`2026-11-29T22:23:27.000Z`).
 #[must_use]
-pub fn format_date(value: DateTime<Utc>) -> String {
+pub(crate) fn format_date(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// `UUID.nameUUIDFromBytes`: the MD5 of the bytes as a version 3 UUID (no namespace).
 #[must_use]
-pub fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
+pub(crate) fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
     let mut hash: [u8; 16] = Md5::digest(bytes).into();
     hash[6] = (hash[6] & 0x0f) | 0x30;
     hash[8] = (hash[8] & 0x3f) | 0x80;
@@ -301,7 +301,7 @@ pub fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
 
 /// Java's `String.hashCode()` over UTF-16 code units.
 #[must_use]
-pub fn java_hash_code(text: &str) -> i32 {
+pub(crate) fn java_hash_code(text: &str) -> i32 {
     text.encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     })
