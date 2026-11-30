@@ -1,7 +1,7 @@
 //! Test harness: one disposable PostgreSQL container per machine (`backend-rs-tests-postgres`,
 //! host port 20543) with one fresh database per test, or the server named by
 //! `BACKEND_TEST_DATABASE_URL` (`postgres://user:password@host:port`). Without Docker the
-//! database tests are skipped with a message.
+//! database tests are skipped with a message, except under `CI`, where they fail.
 
 #![allow(dead_code)] // every test binary uses a different part of the harness
 
@@ -86,7 +86,14 @@ pub fn server_url() -> Option<String> {
 /// `SPRING_DATASOURCE_URL`.
 pub async fn fresh_database() -> Option<(String, String)> {
     let Some(server) = server_url() else {
-        eprintln!("skipped: Docker with {IMAGE} is needed for the database tests");
+        // CI must run them: a missing Docker there is a failure, not a skip.
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI is set but no test database is available: start Docker or set BACKEND_TEST_DATABASE_URL"
+        );
+        eprintln!(
+            "SKIPPED (no database): Docker with {IMAGE} or BACKEND_TEST_DATABASE_URL is needed for this test"
+        );
         return None;
     };
     let name = format!("t_{}", uuid::Uuid::new_v4().simple());
