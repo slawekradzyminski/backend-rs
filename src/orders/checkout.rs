@@ -202,11 +202,11 @@ async fn cart_lines(
     lock: bool,
 ) -> DomainResult<Vec<CartLine>> {
     // Java's query has no ORDER BY: the rows come in physical order.
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.product_id, c.quantity, c.price, p.stock_quantity FROM cart_items c \
          JOIN products p ON p.id = c.product_id WHERE c.username = $1{}",
         if lock { " FOR NO KEY UPDATE OF c" } else { "" }
-    ))
+    )))
     .bind(username)
     .fetch_all(&mut *conn)
     .await?;

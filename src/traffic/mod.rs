@@ -990,7 +990,9 @@ async fn logs(
         format!("WHERE {}", filters.join(" AND "))
     };
     let count_sql = format!("SELECT count(*) FROM traffic_log {filter}");
-    let mut count = sqlx::query_scalar::<_, i64>(&count_sql).persistent(false);
+    // The filter holds only fixed predicates with `$n` placeholders; every value is bound.
+    let mut count =
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str())).persistent(false);
     for value in &binds {
         count = count.bind(value);
     }
@@ -1000,7 +1002,7 @@ async fn logs(
         size,
         i64::from(page) * i64::from(size)
     );
-    let mut rows = sqlx::query(&sql).persistent(false);
+    let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).persistent(false);
     for value in &binds {
         rows = rows.bind(value);
     }
@@ -1026,9 +1028,9 @@ async fn log_entry(
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     state.traffic.flush_for_read().await;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {LOG_COLUMNS} FROM traffic_log WHERE correlation_id = $1"
-    ))
+    )))
     .bind(&correlation_id)
     .fetch_optional(&state.pool)
     .await?;

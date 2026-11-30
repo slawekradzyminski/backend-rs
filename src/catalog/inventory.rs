@@ -342,6 +342,46 @@ fn validate_threshold(threshold: i32) -> Result<(), DomainError> {
     Ok(())
 }
 
+/// The `ProductSpecifications` of the inventory list, every value bound.
+struct Filter {
+    search: Option<String>,
+    category: Option<String>,
+    status: Option<String>,
+    threshold: i32,
+}
+
+impl Filter {
+    fn push(&self, query: &mut sqlx::QueryBuilder<sqlx::Postgres>) {
+        query.push("TRUE");
+        if let Some(search) = &self.search {
+            query
+                .push(" AND lower(name) LIKE ")
+                .push_bind(search.clone());
+        }
+        if let Some(category) = &self.category {
+            query
+                .push(" AND lower(category) = ")
+                .push_bind(category.clone());
+        }
+        match self.status.as_deref() {
+            Some("OUT_OF_STOCK") => {
+                query.push(" AND stock_quantity = 0");
+            }
+            Some("LOW_STOCK") => {
+                query
+                    .push(" AND stock_quantity BETWEEN 1 AND ")
+                    .push_bind(self.threshold);
+            }
+            Some(_) => {
+                query
+                    .push(" AND stock_quantity > ")
+                    .push_bind(self.threshold);
+            }
+            None => {}
+        }
+    }
+}
+
 /// `InventoryService.list`: a page of products as inventory items, by id.
 pub(crate) async fn list_items(
     state: &AppState,
@@ -355,44 +395,32 @@ pub(crate) async fn list_items(
     validate_threshold(threshold)?;
     let page = page.max(0);
     let size = size.clamp(1, 100);
-    let mut predicates = Vec::new();
-    let mut binds: Vec<String> = Vec::new();
-    if let Some(search) = search.filter(|s| !crate::validation::java_is_blank(s)) {
-        binds.push(format!("%{}%", search.to_lowercase()));
-        predicates.push(format!("lower(name) LIKE ${}", binds.len()));
-    }
-    if let Some(category) = category.filter(|c| !crate::validation::java_is_blank(c)) {
-        binds.push(category.to_lowercase());
-        predicates.push(format!("lower(category) = ${}", binds.len()));
-    }
-    match status {
-        Some("OUT_OF_STOCK") => predicates.push("stock_quantity = 0".into()),
-        Some("LOW_STOCK") => {
-            predicates.push(format!("stock_quantity BETWEEN 1 AND {threshold}"));
-        }
-        Some(_) => predicates.push(format!("stock_quantity > {threshold}")),
-        None => {}
-    }
-    let filter = if predicates.is_empty() {
-        "TRUE".to_owned()
-    } else {
-        predicates.join(" AND ")
+    let filter = Filter {
+        search: search
+            .filter(|s| !crate::validation::java_is_blank(s))
+            .map(|s| format!("%{}%", s.to_lowercase())),
+        category: category
+            .filter(|c| !crate::validation::java_is_blank(c))
+            .map(str::to_lowercase),
+        status: status.map(str::to_owned),
+        threshold,
     };
     let offset = i64::from(page) * i64::from(size);
     let mut conn = state.pool.begin().await?;
-    let sql = format!(
-        "SELECT {PRODUCT_COLUMNS} FROM products WHERE {filter} ORDER BY id ASC LIMIT {size} OFFSET {offset}"
-    );
-    let mut select = sqlx::query(&sql);
-    for bind in &binds {
-        select = select.bind(bind);
-    }
-    let rows = select.fetch_all(&mut *conn).await?;
-    let count_sql = format!("SELECT count(id) FROM products WHERE {filter}");
-    let mut count = sqlx::query(&count_sql);
-    for bind in &binds {
-        count = count.bind(bind);
-    }
+    let mut select = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
+        "SELECT {PRODUCT_COLUMNS} FROM products WHERE "
+    ));
+    filter.push(&mut select);
+    select
+        .push(" ORDER BY id ASC LIMIT ")
+        .push_bind(i64::from(size))
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows = select.build().fetch_all(&mut *conn).await?;
+    let mut count =
+        sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT count(id) FROM products WHERE ");
+    filter.push(&mut count);
+    let count = count.build();
     let total: i64 = count.fetch_one(&mut *conn).await?.try_get(0)?;
     conn.commit().await?;
     let content = rows

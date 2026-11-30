@@ -308,9 +308,9 @@ pub(crate) async fn find_product(
     conn: &mut PgConnection,
     id: i64,
 ) -> DomainResult<Option<Product>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PRODUCT_COLUMNS} FROM products WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
@@ -322,9 +322,9 @@ pub(crate) async fn find_product_by_name(
     pool: &sqlx::PgPool,
     name: &str,
 ) -> DomainResult<Option<Product>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PRODUCT_COLUMNS} FROM products WHERE lower(name) = lower($1) ORDER BY id ASC LIMIT 1"
-    ))
+    )))
     .bind(name)
     .fetch_optional(pool)
     .await?;
@@ -336,9 +336,9 @@ pub(crate) async fn lock_product(
     conn: &mut PgConnection,
     id: i64,
 ) -> DomainResult<Option<Product>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PRODUCT_COLUMNS} FROM products WHERE id = $1 FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
@@ -486,9 +486,11 @@ pub(crate) fn routes(routes: &mut Routes) {
 
 async fn list_products(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let mut conn = state.pool.acquire().await?;
-    let rows = sqlx::query(&format!("SELECT {PRODUCT_COLUMNS} FROM products"))
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {PRODUCT_COLUMNS} FROM products"
+    )))
+    .fetch_all(&mut *conn)
+    .await?;
     let products = rows
         .iter()
         .map(|row| Product::from_row(row).map(|p| ProductDto::from(&p)))

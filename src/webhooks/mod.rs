@@ -394,9 +394,9 @@ fn subscription_id(uri: &Uri) -> ApiResult<i64> {
 
 /// `owned`: 404 for an unknown subscription, 403 for another user's.
 async fn owned(conn: &mut PgConnection, username: &str, id: i64) -> DomainResult<Subscription> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SUBSCRIPTION_COLUMNS} FROM webhook_subscriptions WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?
@@ -430,9 +430,9 @@ async fn list(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let username = caller(&principal)?.username.clone();
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SUBSCRIPTION_COLUMNS} FROM webhook_subscriptions WHERE username = $1 ORDER BY id"
-    ))
+    )))
     .bind(&username)
     .fetch_all(&state.pool)
     .await?;
@@ -469,11 +469,11 @@ async fn create(
     let url = vetted_url(&state, &mut tx, &username, &request.url).await?;
     let secret = new_secret();
     let at = now();
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO webhook_subscriptions (username, url, description, events, secret, active, \
          consecutive_failures, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, true, 0, $6, $6) \
          RETURNING {SUBSCRIPTION_COLUMNS}"
-    ))
+    )))
     .bind(&username)
     .bind(&url)
     .bind(&request.description)
@@ -718,9 +718,9 @@ async fn admin_list(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM webhook_subscriptions")
                 .fetch_one(&mut *conn)
                 .await?,
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {SUBSCRIPTION_COLUMNS} FROM webhook_subscriptions ORDER BY id LIMIT $1 OFFSET $2"
-            ))
+            )))
             .bind(i64::from(size))
             .bind(i64::from(page) * i64::from(size))
             .fetch_all(&mut *conn)
@@ -733,10 +733,10 @@ async fn admin_list(
             .bind(name)
             .fetch_one(&mut *conn)
             .await?,
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {SUBSCRIPTION_COLUMNS} FROM webhook_subscriptions WHERE username = $3 \
                  ORDER BY id LIMIT $1 OFFSET $2"
-            ))
+            )))
             .bind(i64::from(size))
             .bind(i64::from(page) * i64::from(size))
             .bind(name)
@@ -939,9 +939,9 @@ struct Export {
 /// `GET /internal/v1/webhooks/export` (notification caller).
 async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
     let mut conn = state.pool.acquire().await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SUBSCRIPTION_COLUMNS} FROM webhook_subscriptions ORDER BY id"
-    ))
+    )))
     .fetch_all(&mut *conn)
     .await?;
     let mut subscriptions = Vec::with_capacity(rows.len());

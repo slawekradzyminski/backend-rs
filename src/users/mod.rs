@@ -546,7 +546,8 @@ async fn forget_once(state: &AppState, username: &str) -> ApiResult<()> {
         } else {
             sql.replace("$2", "$1")
         };
-        let query = sqlx::query(&sql);
+        // One of the fixed statements above with its placeholder renumbered.
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         let query = if by_id {
             query.bind(id)
         } else {

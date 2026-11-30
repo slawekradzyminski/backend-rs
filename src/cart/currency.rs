@@ -132,9 +132,9 @@ fn parse_amount(amount: Option<&str>) -> ApiResult<Decimal> {
 
 async fn find(state: &AppState, code: Option<&str>, parameter: &str) -> ApiResult<Currency> {
     let code = normalise_code(code, parameter)?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM currency_rates WHERE code = $1"
-    ))
+    )))
     .bind(&code)
     .fetch_optional(&state.pool)
     .await?;
@@ -148,9 +148,9 @@ async fn find(state: &AppState, code: Option<&str>, parameter: &str) -> ApiResul
 }
 
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM currency_rates ORDER BY code"
-    ))
+    )))
     .fetch_all(&state.pool)
     .await?;
     let currencies = rows
@@ -267,12 +267,12 @@ async fn upsert(
             .bind(&code)
             .fetch_one(&mut *tx)
             .await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO currency_rates (code, name, symbol, rate_to_usd, updated_at) \
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, \
          symbol = EXCLUDED.symbol, rate_to_usd = EXCLUDED.rate_to_usd, \
          updated_at = EXCLUDED.updated_at RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(&code)
     .bind(&name)
     .bind(&symbol)

@@ -173,18 +173,20 @@ pub(crate) async fn find_by_code(
     conn: &mut PgConnection,
     code: &str,
 ) -> DomainResult<Option<GiftCard>> {
-    let row = sqlx::query(&format!("SELECT {COLUMNS} FROM gift_cards WHERE code = $1"))
-        .bind(code)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM gift_cards WHERE code = $1"
+    )))
+    .bind(code)
+    .fetch_optional(&mut *conn)
+    .await?;
     Ok(row.as_ref().map(GiftCard::from_row).transpose()?)
 }
 
 /// `findByCodeForUpdate`.
 async fn lock_by_code(conn: &mut PgConnection, code: &str) -> DomainResult<Option<GiftCard>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM gift_cards WHERE code = $1 FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(code)
     .fetch_optional(&mut *conn)
     .await?;
@@ -576,11 +578,11 @@ async fn issue(
         tracing::error!("Could not generate a unique gift card code");
         ApiError::Internal
     })?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO gift_cards (code, initial_amount, balance, expires_at, recipient_username, \
          note, created_by, created_at, updated_at) \
          VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $7) RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(&code)
     .bind(request.amount)
     .bind(request.expires_at)
@@ -651,16 +653,19 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
         }
     };
     // `$1` is always bound so every filter shares one parameter list.
+    // A filter from the fixed list above; the time and paging are bound.
     let filter = format!("({filter}) AND $1::timestamp IS NOT NULL");
     let now = local_now();
     let mut conn = state.pool.acquire().await?;
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM gift_cards WHERE {filter}"))
-        .bind(now)
-        .fetch_one(&mut *conn)
-        .await?;
-    let rows = sqlx::query(&format!(
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM gift_cards WHERE {filter}"
+    )))
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM gift_cards WHERE {filter} ORDER BY id DESC LIMIT $2 OFFSET $3"
-    ))
+    )))
     .bind(now)
     .bind(i64::from(size))
     .bind(i64::from(page) * i64::from(size))
@@ -716,9 +721,9 @@ async fn disable(
     let admin = caller(&principal)?.username.clone();
     let code = well_formed(&code_of(&uri))?;
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM gift_cards WHERE code = $1 FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(&code)
     .fetch_optional(&mut *tx)
     .await?;
@@ -730,9 +735,9 @@ async fn disable(
         ));
     }
     let now = local_now();
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE gift_cards SET disabled_at = $1, updated_at = $1 WHERE id = $2 RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(now)
     .bind(card.id)
     .fetch_one(&mut *tx)

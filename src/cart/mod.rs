@@ -261,10 +261,12 @@ async fn clear(
 pub(crate) async fn clear_cart(state: &AppState, username: &str) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
     for table in ["cart_items", "cart_coupons", "cart_tenders"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE username = $1"))
-            .bind(username)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE username = $1"
+        )))
+        .bind(username)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(())

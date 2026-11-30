@@ -41,6 +41,7 @@ pub(crate) async fn products(ctx: ResolverContext<'_>) -> Resolved<'_> {
         Some(value) if !value.is_null() => value.boolean()?,
         _ => false,
     };
+    // Fixed SQL; the category, limit and offset are bound.
     let filter = format!(
         "WHERE ($1::text IS NULL OR lower(category) = $1){}",
         if in_stock {
@@ -51,7 +52,7 @@ pub(crate) async fn products(ctx: ResolverContext<'_>) -> Resolved<'_> {
     );
     let pool = &context.state.pool;
     let count_sql = format!("SELECT count(*) FROM products {filter}");
-    let total: i64 = db(sqlx::query_scalar(&count_sql)
+    let total: i64 = db(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
         .bind(&category)
         .fetch_one(pool)
         .await)?;
@@ -59,7 +60,7 @@ pub(crate) async fn products(ctx: ResolverContext<'_>) -> Resolved<'_> {
         "SELECT {} FROM products {filter} ORDER BY id ASC LIMIT $2 OFFSET $3",
         crate::catalog::PRODUCT_COLUMNS
     );
-    let rows = db(sqlx::query(&sql)
+    let rows = db(sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&category)
         .bind(limit)
         .bind(offset)
@@ -135,13 +136,13 @@ pub(crate) async fn orders(ctx: ResolverContext<'_>) -> Resolved<'_> {
     let pool = &context.state.pool;
     let filter = "WHERE ($1::text IS NULL OR username = $1) AND ($2::text IS NULL OR status = $2)";
     let count_sql = format!("SELECT count(*) FROM orders {filter}");
-    let total: i64 = db(sqlx::query_scalar(&count_sql)
+    let total: i64 = db(sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
         .bind(&owner)
         .bind(&status)
         .fetch_one(pool)
         .await)?;
     let ids_sql = format!("SELECT id FROM orders {filter} ORDER BY id ASC LIMIT $3 OFFSET $4");
-    let ids: Vec<i64> = db(sqlx::query_scalar(&ids_sql)
+    let ids: Vec<i64> = db(sqlx::query_scalar(sqlx::AssertSqlSafe(ids_sql.as_str()))
         .bind(&owner)
         .bind(&status)
         .bind(size)

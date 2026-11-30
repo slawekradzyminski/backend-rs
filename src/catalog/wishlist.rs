@@ -80,9 +80,9 @@ async fn find(
     username: &str,
     product_id: i64,
 ) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "{ITEM_SQL} WHERE w.username = $1 AND w.product_id = $2"
-    ))
+    )))
     .bind(username)
     .bind(product_id)
     .fetch_optional(&mut *conn)
@@ -96,9 +96,9 @@ async fn list(
 ) -> ApiResult<Response> {
     let username = caller(&principal)?.username.clone();
     let mut conn = state.pool.acquire().await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{ITEM_SQL} WHERE w.username = $1 ORDER BY w.created_at DESC, w.id DESC"
-    ))
+    )))
     .bind(&username)
     .fetch_all(&mut *conn)
     .await?;

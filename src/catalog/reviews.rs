@@ -161,10 +161,10 @@ async fn find_mine(
     product_id: i64,
     username: &str,
 ) -> DomainResult<Option<Review>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {REVIEW_COLUMNS} FROM product_reviews r JOIN products p ON p.id = r.product_id \
          WHERE r.product_id = $1 AND r.username = $2"
-    ))
+    )))
     .bind(product_id)
     .bind(username)
     .fetch_optional(&mut *conn)
@@ -236,11 +236,11 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
     require_product(&mut conn, id)
         .await
         .map_err(missing_product)?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {REVIEW_COLUMNS} FROM product_reviews r JOIN products p ON p.id = r.product_id \
          WHERE r.product_id = $1 AND r.status = 'APPROVED' \
          ORDER BY r.created_at DESC, r.id DESC LIMIT $2 OFFSET $3"
-    ))
+    )))
     .bind(id)
     .bind(i64::from(size))
     .bind(i64::from(page) * i64::from(size))
@@ -497,18 +497,18 @@ async fn moderation_queue(
     let size = query.int("size", 20)?.clamp(1, 100);
     let filter = "($1::text IS NULL OR r.status = $1)";
     let mut conn = state.pool.begin().await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {REVIEW_COLUMNS} FROM product_reviews r JOIN products p ON p.id = r.product_id \
          WHERE {filter} ORDER BY r.created_at ASC, r.id ASC LIMIT $2 OFFSET $3"
-    ))
+    )))
     .bind(status)
     .bind(i64::from(size))
     .bind(i64::from(page) * i64::from(size))
     .fetch_all(&mut *conn)
     .await?;
-    let total: i64 = sqlx::query_scalar(&format!(
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(r.id) FROM product_reviews r WHERE {filter}"
-    ))
+    )))
     .bind(status)
     .fetch_one(&mut *conn)
     .await?;
@@ -546,10 +546,10 @@ async fn moderate(
     v.finish()?;
     let moderator = caller(&principal)?.username.clone();
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {REVIEW_COLUMNS} FROM product_reviews r JOIN products p ON p.id = r.product_id \
          WHERE r.id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;

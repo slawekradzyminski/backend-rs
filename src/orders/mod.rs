@@ -213,11 +213,11 @@ async fn load_items(conn: &mut PgConnection, orders: &mut [Order], how: Items) -
             } else {
                 "o.id = ANY($2)"
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT i.id, o.id AS order_id, i.product_id, i.quantity, i.price, p.name, \
                  p.category FROM orders o LEFT JOIN order_items i ON o.id = i.order_id \
                  LEFT JOIN products p ON p.id = i.product_id WHERE {filter} AND i.id IS NOT NULL"
-            ))
+            )))
             .bind(ids[0])
             .bind(&ids)
             .fetch_all(&mut *conn)
@@ -266,10 +266,10 @@ pub(crate) async fn find_with(
     lock: bool,
     how: Items,
 ) -> DomainResult<Option<Order>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM orders WHERE id = $1{}",
         if lock { " FOR NO KEY UPDATE" } else { "" }
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
@@ -295,10 +295,12 @@ pub(crate) async fn find_all(conn: &mut PgConnection, ids: &[i64]) -> DomainResu
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM orders WHERE id = ANY($1)"))
-        .bind(ids)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM orders WHERE id = ANY($1)"
+    )))
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
     let mut loaded = rows
         .iter()
         .map(Order::from_row)
@@ -528,6 +530,7 @@ fn page_request(page: i32, size: i32) -> ApiResult<(i64, i64)> {
 
 /// A page of orders: the ids first (no sort, as Spring Data's unsorted `PageRequest`), then the
 /// orders with their items in that order.
+/// `filter` is one of the callers' constant `WHERE` clauses with `$1`; values are bound.
 async fn page_of(
     conn: &mut PgConnection,
     filter: &str,
@@ -537,7 +540,7 @@ async fn page_of(
 ) -> ApiResult<PageDto<OrderDto>> {
     let (limit, offset) = page_request(page, size)?;
     let count_sql = format!("SELECT count(*) FROM orders {filter}");
-    let mut count = sqlx::query_scalar(&count_sql);
+    let mut count = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()));
     for bind in binds {
         count = count.bind(*bind);
     }
@@ -551,7 +554,7 @@ async fn page_of(
             n + 1,
             n + 2
         );
-        let mut query = sqlx::query_scalar(&sql);
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()));
         for bind in binds {
             query = query.bind(*bind);
         }

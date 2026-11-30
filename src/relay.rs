@@ -184,10 +184,10 @@ impl Relay {
                 .await
                 .map_err(|e| e.to_string())?;
         self.pending.store(count, Ordering::Relaxed);
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {FEED_COLUMNS}, recorded_at FROM domain_events WHERE published_at IS NULL \
              ORDER BY sequence ASC LIMIT $1"
-        ))
+        )))
         .bind(BATCH_SIZE)
         .fetch_all(&mut *conn)
         .await

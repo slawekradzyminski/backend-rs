@@ -216,9 +216,9 @@ pub(crate) async fn rate_for(
     let Some(code) = to_iso_code(country) else {
         return Ok(None);
     };
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM vat_rates WHERE country_code = $1"
-    ))
+    )))
     .bind(code)
     .fetch_optional(&mut *conn)
     .await?;
@@ -279,9 +279,9 @@ fn breakdown(country: String, gross: Decimal, rate: Decimal) -> TaxPreview {
 }
 
 async fn list(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM vat_rates ORDER BY country_code"
-    ))
+    )))
     .fetch_all(&state.pool)
     .await?;
     let rates = rows
@@ -360,12 +360,12 @@ async fn upsert(
             .bind(&code)
             .fetch_one(&mut *tx)
             .await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO vat_rates (country_code, country_name, rate, updated_at) \
          VALUES ($1, $2, $3, $4) ON CONFLICT (country_code) DO UPDATE SET \
          country_name = EXCLUDED.country_name, rate = EXCLUDED.rate, \
          updated_at = EXCLUDED.updated_at RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(&code)
     .bind(&name)
     .bind(money::set_scale(rate, 2))

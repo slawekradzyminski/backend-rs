@@ -196,15 +196,16 @@ async fn list_products(state: &AppState, arguments: Option<&Map<String, Value>>)
     let filter = filters.join(" AND ");
     let category = category.map_or_else(String::new, |c| c.to_lowercase());
     let result: Result<(i64, Vec<(i64, String)>), sqlx::Error> = async {
+        // Fixed predicates only; the category is bound as `$1`.
         let count_sql = format!("SELECT count(*) FROM products WHERE {filter} AND $1 = $1");
-        let total: i64 = sqlx::query_scalar(&count_sql)
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
             .bind(&category)
             .fetch_one(&state.pool)
             .await?;
         let rows_sql = format!(
             "SELECT id, name FROM products WHERE {filter} AND $1 = $1 LIMIT {limit} OFFSET {offset}"
         );
-        let rows = sqlx::query(&rows_sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(rows_sql.as_str()))
             .bind(&category)
             .fetch_all(&state.pool)
             .await?

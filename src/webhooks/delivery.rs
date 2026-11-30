@@ -167,11 +167,11 @@ async fn save(
 ) -> DomainResult<Delivery> {
     let at = now();
     let ids = correlation::current_ids();
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO webhook_deliveries (id, subscription_id, event_id, event_type, payload, \
          status, attempts, next_attempt_at, created_at, request_id, traceparent) \
          VALUES ($1, $2, $3, $4, $5, 'PENDING', 0, $6, $6, $7, $8) RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(Uuid::new_v4())
     .bind(subscription_id)
     .bind(event_id)
@@ -192,10 +192,10 @@ async fn record_event(state: &AppState, event: &Event) -> DomainResult<Vec<Uuid>
     };
     let kind = event.kind.wire_name();
     let mut tx = state.pool.begin().await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM webhook_subscriptions WHERE username = $1 AND active = true ORDER BY id",
         super::SUBSCRIPTION_COLUMNS
-    ))
+    )))
     .bind(username)
     .fetch_all(&mut *tx)
     .await?;
@@ -258,9 +258,9 @@ pub(crate) async fn owned_delivery(
     subscription_id: i64,
     delivery_id: Uuid,
 ) -> DomainResult<Delivery> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhook_deliveries WHERE id = $1 AND subscription_id = $2"
-    ))
+    )))
     .bind(delivery_id)
     .bind(subscription_id)
     .fetch_optional(&mut *conn)
@@ -285,10 +285,10 @@ pub(crate) async fn page(
     .bind(status)
     .fetch_one(&mut *conn)
     .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhook_deliveries WHERE subscription_id = $1 \
          AND ($2::text IS NULL OR status = $2) ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
-    ))
+    )))
     .bind(subscription_id)
     .bind(status)
     .bind(i64::from(size))
@@ -403,17 +403,17 @@ async fn claim(state: &AppState, delivery_id: Uuid) -> DomainResult<Option<Attem
     if claimed != 1 {
         return Ok(None);
     }
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhook_deliveries WHERE id = $1"
-    ))
+    )))
     .bind(delivery_id)
     .fetch_one(&mut *tx)
     .await?;
     let delivery = Delivery::from_row(&row)?;
-    let subscription = sqlx::query(&format!(
+    let subscription = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM webhook_subscriptions WHERE id = $1",
         super::SUBSCRIPTION_COLUMNS
-    ))
+    )))
     .bind(delivery.subscription_id)
     .fetch_optional(&mut *tx)
     .await?
@@ -459,9 +459,9 @@ async fn record(state: &AppState, delivery_id: Uuid, outcome: &Outcome) -> Domai
     let config = &state.config.webhooks;
     let at = now();
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhook_deliveries WHERE id = $1 FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(delivery_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -474,10 +474,10 @@ async fn record(state: &AppState, delivery_id: Uuid, outcome: &Outcome) -> Domai
         .map(|e| truncate_utf16(e, MAX_ERROR));
     delivery.response_snippet.clone_from(&outcome.snippet);
     delivery.duration_ms = Some(outcome.duration_ms);
-    let subscription = sqlx::query(&format!(
+    let subscription = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM webhook_subscriptions WHERE id = $1 FOR NO KEY UPDATE",
         super::SUBSCRIPTION_COLUMNS
-    ))
+    )))
     .bind(delivery.subscription_id)
     .fetch_optional(&mut *tx)
     .await?
@@ -591,7 +591,7 @@ async fn dispatch_all(state: &AppState, ids: Vec<Uuid>) {
                 let work = dispatch(&state, id);
                 match scope {
                     Some(scope) => {
-                        correlation::run(scope, work).await;
+                        Box::pin(correlation::run(scope, work)).await;
                     }
                     None => {
                         work.await;
@@ -610,9 +610,9 @@ pub(crate) async fn send_now(state: &AppState, delivery: Delivery) -> DomainResu
         return Ok(DeliveryDto::from(&attempted));
     }
     let mut conn = state.pool.acquire().await?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM webhook_deliveries WHERE id = $1"
-    ))
+    )))
     .bind(delivery.id)
     .fetch_one(&mut *conn)
     .await?;

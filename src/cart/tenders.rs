@@ -76,14 +76,15 @@ pub(crate) async fn set_points(
 }
 
 /// Clears one part of the selection; the row goes when nothing is left (`saveOrDelete`).
+/// `column` is one of the callers' constant column names.
 pub(crate) async fn clear_part(
     conn: &mut PgConnection,
     username: &str,
     column: &str,
 ) -> DomainResult<()> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE cart_tenders SET {column} = NULL, updated_at = $2 WHERE username = $1"
-    ))
+    )))
     .bind(username)
     .bind(local_now())
     .execute(&mut *conn)

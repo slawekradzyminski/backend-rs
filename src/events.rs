@@ -541,19 +541,19 @@ async fn feed(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
     assign_positions(&state).await?;
     let mut conn = state.pool.acquire().await?;
     let rows = if types.is_empty() {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {FEED_COLUMNS} FROM domain_events WHERE feed_position > $1 \
              ORDER BY feed_position ASC LIMIT $2"
-        ))
+        )))
         .bind(cursor)
         .bind(size + 1)
         .fetch_all(&mut *conn)
         .await?
     } else {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {FEED_COLUMNS} FROM domain_events WHERE feed_position > $1 \
              AND type = ANY($3) ORDER BY feed_position ASC LIMIT $2"
-        ))
+        )))
         .bind(cursor)
         .bind(size + 1)
         .bind(&types)

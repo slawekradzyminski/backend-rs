@@ -193,9 +193,9 @@ pub(crate) async fn quote_for_checkout(
 }
 
 async fn lock(conn: &mut PgConnection, coupon_id: i64) -> DomainResult<Coupon> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM coupons c WHERE c.id = $1 FOR NO KEY UPDATE"
-    ))
+    )))
     .bind(coupon_id)
     .fetch_optional(&mut *conn)
     .await?
@@ -295,10 +295,10 @@ pub(crate) async fn preview(
     username: &str,
     subtotal: Decimal,
 ) -> DomainResult<Option<Preview>> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM cart_coupons cc JOIN coupons c ON c.id = cc.coupon_id \
          WHERE cc.username = $1"
-    ))
+    )))
     .bind(username)
     .fetch_optional(&mut *conn)
     .await?;
@@ -506,10 +506,12 @@ fn validate_definition(request: &CouponRequest) -> ApiResult<()> {
 }
 
 async fn find(conn: &mut PgConnection, id: i64) -> ApiResult<Coupon> {
-    let row = sqlx::query(&format!("SELECT {COLUMNS} FROM coupons c WHERE c.id = $1"))
-        .bind(id)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM coupons c WHERE c.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
     match row {
         Some(row) => Ok(Coupon::from_row(&row)?),
         None => Err(ApiError::custom(StatusCode::NOT_FOUND, NOT_FOUND)),
@@ -541,9 +543,9 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM coupons")
         .fetch_one(&mut *conn)
         .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM coupons c ORDER BY c.id DESC LIMIT $1 OFFSET $2"
-    ))
+    )))
     .bind(i64::from(size))
     .bind(i64::from(page) * i64::from(size))
     .fetch_all(&mut *conn)
@@ -691,9 +693,9 @@ async fn apply(
         return Err(ApiError::custom(StatusCode::BAD_REQUEST, "Cart is empty"));
     }
     let subtotal = super::subtotal(&items);
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM coupons c WHERE c.code = $1"
-    ))
+    )))
     .bind(normalize(&raw_code))
     .fetch_optional(&mut *tx)
     .await?;

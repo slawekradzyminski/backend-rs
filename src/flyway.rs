@@ -238,14 +238,15 @@ async fn schema_is_empty(connection: &mut PgConnection, schema: &str) -> Result<
     Ok(!has_objects)
 }
 
+/// `schema` is the database's own `current_schema()` (quoted as an identifier), never input.
 async fn applied_migrations(
     connection: &mut PgConnection,
     schema: &str,
 ) -> Result<Vec<Applied>, String> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT installed_rank, version, description, type, checksum, success \
          FROM \"{schema}\".\"{HISTORY_TABLE}\" ORDER BY installed_rank"
-    ))
+    )))
     .fetch_all(connection)
     .await
     .map_err(sql_error("Unable to read the schema history table"))?;
@@ -392,7 +393,7 @@ async fn create_history(
         .await
         .map_err(sql_error("Unable to start a transaction"))?;
     // Flyway 12's PostgreSQL createTable.sql.
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE \"{schema}\".\"{HISTORY_TABLE}\" (\n\
          \x20   \"installed_rank\" INT NOT NULL,\n\
          \x20   \"version\" VARCHAR(50),\n\
@@ -407,7 +408,7 @@ async fn create_history(
          );\n\
          ALTER TABLE \"{schema}\".\"{HISTORY_TABLE}\" ADD CONSTRAINT \"{HISTORY_TABLE}_pk\" PRIMARY KEY (\"installed_rank\");\n\
          CREATE INDEX \"{HISTORY_TABLE}_s_idx\" ON \"{schema}\".\"{HISTORY_TABLE}\" (\"success\");"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .map_err(sql_error("Unable to create the schema history table"))?;
@@ -450,11 +451,11 @@ async fn insert_history(
     row: &HistoryRow<'_>,
 ) -> Result<(), String> {
     // As Flyway's JdbcTableSchemaHistory inserts it: `installed_on` from the column default.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"{schema}\".\"{HISTORY_TABLE}\" (\"installed_rank\", \"version\", \"description\", \
          \"type\", \"script\", \"checksum\", \"installed_by\", \"execution_time\", \"success\") \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)"
-    ))
+    )))
     .bind(row.rank)
     .bind(row.version)
     .bind(row.description)

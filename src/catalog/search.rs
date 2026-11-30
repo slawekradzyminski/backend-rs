@@ -416,6 +416,9 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
     let predicate = filters(criteria, true, &mut binds);
     let order = order_by(criteria, &binds);
     let offset = i64::from(criteria.page) * i64::from(criteria.size);
+    // `predicate` and `order` hold fixed SQL with `$n` placeholders (the sort is one of a fixed
+    // list; relevance reuses the pattern bound as `$1`) and `size` and `offset` are parsed
+    // integers, so the text is safe; `QueryBuilder` cannot reuse `$1` across the clauses.
     let sql = format!(
         "SELECT {} FROM products p WHERE {predicate} ORDER BY {order} LIMIT {} OFFSET {offset}",
         PRODUCT_COLUMNS
@@ -425,7 +428,7 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
             .join(", "),
         criteria.size
     );
-    let rows = bind_all(sqlx::query(&sql), &binds)
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &binds)
         .fetch_all(&mut *conn)
         .await?;
     let products = rows
@@ -441,7 +444,7 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
         offset + fetched
     } else {
         let count_sql = format!("SELECT count(p.id) FROM products p WHERE {predicate}");
-        bind_all(sqlx::query(&count_sql), &binds)
+        bind_all(sqlx::query(sqlx::AssertSqlSafe(count_sql.as_str())), &binds)
             .fetch_one(&mut *conn)
             .await?
             .try_get::<i64, _>(0)?
@@ -491,9 +494,12 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
          sum(CASE WHEN p.stock_quantity > 0 THEN 1 ELSE 0 END)::bigint \
          FROM products p WHERE {facet_predicate} GROUP BY p.category"
     );
-    let rows = bind_all(sqlx::query(&facet_sql), &facet_binds)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows = bind_all(
+        sqlx::query(sqlx::AssertSqlSafe(facet_sql.as_str())),
+        &facet_binds,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     conn.commit().await?;
     let mut categories = Vec::new();
     let mut min: Option<JavaDecimal> = None;

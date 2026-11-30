@@ -66,12 +66,16 @@ async fn with_roles(
     Ok(out)
 }
 
+/// `sql` is the column list constant with one of the fixed lookups below; the value is bound.
 async fn query_users(
     conn: &mut PgConnection,
-    sql: &str,
+    sql: String,
     value: &str,
 ) -> Result<Vec<UserRow>, sqlx::Error> {
-    let rows = sqlx::query(sql).bind(value).fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .fetch_all(&mut *conn)
+        .await?;
     let rows = rows
         .iter()
         .map(row_without_roles)
@@ -85,7 +89,7 @@ pub(crate) async fn find_by_username(
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user WHERE username = $1");
-    Ok(query_users(conn, &sql, username).await?.into_iter().next())
+    Ok(query_users(conn, sql, username).await?.into_iter().next())
 }
 
 /// `UserIdentity.findByEmail`: the only account using this email, case-insensitively.
@@ -94,7 +98,7 @@ pub(crate) async fn find_by_email(
     email: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user WHERE lower(email) = lower($1)");
-    let mut matches = query_users(conn, &sql, email).await?;
+    let mut matches = query_users(conn, sql, email).await?;
     Ok(if matches.len() == 1 {
         matches.pop()
     } else {
@@ -108,7 +112,7 @@ pub(crate) async fn find_by_id(
     id: i32,
 ) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user WHERE id = $1::int4");
-    Ok(query_users(conn, &sql, &id.to_string())
+    Ok(query_users(conn, sql, &id.to_string())
         .await?
         .into_iter()
         .next())
@@ -120,7 +124,7 @@ pub(crate) async fn find_by_username_for_update(
     username: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user WHERE username = $1 FOR UPDATE");
-    Ok(query_users(conn, &sql, username).await?.into_iter().next())
+    Ok(query_users(conn, sql, username).await?.into_iter().next())
 }
 
 /// `UserIdentity.findBySignInName`: the exact username, else the only case-insensitive match.
@@ -140,7 +144,7 @@ pub(crate) async fn sign_in_name(
         return Ok(Some(user));
     }
     let sql = format!("SELECT {COLUMNS} FROM app_user WHERE lower(username) = lower($1)");
-    let mut matches = query_users(conn, &sql, username).await?;
+    let mut matches = query_users(conn, sql, username).await?;
     Ok(if matches.len() == 1 {
         matches.pop()
     } else {
@@ -151,7 +155,9 @@ pub(crate) async fn sign_in_name(
 /// `findAll`, in physical order.
 pub(crate) async fn find_all(conn: &mut PgConnection) -> Result<Vec<UserRow>, sqlx::Error> {
     let sql = format!("SELECT {COLUMNS} FROM app_user");
-    let rows = sqlx::query(&sql).fetch_all(&mut *conn).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_all(&mut *conn)
+        .await?;
     let rows = rows
         .iter()
         .map(row_without_roles)
@@ -290,9 +296,9 @@ pub(crate) async fn update_prompt<'e>(
         Prompt::Chat => "chat_system_prompt",
         Prompt::Tool => "tool_system_prompt",
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE app_user SET {column} = $2 WHERE id = $1 AND {column} IS DISTINCT FROM $2"
-    ))
+    )))
     .bind(id)
     .bind(value)
     .execute(db)

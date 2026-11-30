@@ -174,9 +174,9 @@ async fn export(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
         return Err(crate::body::not_acceptable());
     }
     let mut conn = state.pool.acquire().await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {PRODUCT_COLUMNS} FROM products ORDER BY id"
-    ))
+    )))
     .fetch_all(&mut *conn)
     .await?;
     let mut csv = format!("{}\r\n", COLUMNS.join(","));
