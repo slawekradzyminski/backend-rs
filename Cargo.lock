@@ -200,6 +200,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "subtle",
+ "thiserror",
  "tokio",
  "tower",
  "tower-http",

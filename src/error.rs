@@ -15,6 +15,8 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::domain::DomainError;
+
 use crate::json;
 
 /// Content type of the bodies the security filters write by hand.
@@ -210,23 +212,37 @@ impl IntoResponse for ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
-        if crate::db::is_unavailable(&error) {
-            tracing::warn!("Database unavailable: {error}");
-            return ApiError::DatabaseUnavailable;
-        }
-        if let Some(database) = error.as_database_error() {
-            // Spring's translation: classes 22 and 23 are data integrity violations; serialization
-            // failures, deadlocks and lock timeouts are pessimistic locking failures.
-            match database.code().as_deref() {
-                Some(code) if code.starts_with("22") || code.starts_with("23") => {
-                    return ApiError::Conflict;
-                }
-                Some("40001" | "40P01" | "55P03") => return ApiError::Concurrent,
-                _ => {}
+        DomainError::from(error).into()
+    }
+}
+
+/// The REST edge of [`DomainError`]: the status and body Java's advice gives each case.
+impl From<DomainError> for ApiError {
+    fn from(error: DomainError) -> Self {
+        match error {
+            DomainError::Invalid(message) => ApiError::Custom(StatusCode::BAD_REQUEST, message),
+            DomainError::Unauthenticated(message) => {
+                ApiError::Custom(StatusCode::UNAUTHORIZED, message)
+            }
+            DomainError::Forbidden(message) => ApiError::Custom(StatusCode::FORBIDDEN, message),
+            DomainError::NotFound(message) => ApiError::Custom(StatusCode::NOT_FOUND, message),
+            DomainError::Conflict(message) => ApiError::Custom(StatusCode::CONFLICT, message),
+            DomainError::Gone(message) => ApiError::Custom(StatusCode::GONE, message),
+            DomainError::BadCredentials(message) => {
+                ApiError::Custom(StatusCode::UNPROCESSABLE_ENTITY, message)
+            }
+            DomainError::RateLimited(message) => {
+                ApiError::Custom(StatusCode::TOO_MANY_REQUESTS, message)
+            }
+            DomainError::Validation(errors) => ApiError::Validation(errors),
+            DomainError::DataIntegrity => ApiError::Conflict,
+            DomainError::ConcurrentModification => ApiError::Concurrent,
+            DomainError::DatabaseUnavailable => ApiError::DatabaseUnavailable,
+            DomainError::Internal(detail) => {
+                tracing::error!("Unexpected error: {detail}");
+                ApiError::Internal
             }
         }
-        tracing::error!("Unexpected database error: {error}");
-        ApiError::Internal
     }
 }
 

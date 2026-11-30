@@ -6,6 +6,7 @@ pub mod body;
 pub mod config;
 pub mod correlation;
 pub mod db;
+pub mod domain;
 pub mod error;
 pub mod firewall;
 pub mod flyway;

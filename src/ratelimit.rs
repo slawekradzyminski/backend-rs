@@ -14,11 +14,11 @@ use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 
 use crate::config::{RateLimitConfig, RateLimitPolicy};
-use crate::error::ApiError;
+use crate::domain::DomainError;
 use crate::validation::{has_text, java_trim};
 
 pub const RATE_LIMIT_MESSAGE: &str = "Too many requests. Please try again later.";
@@ -89,7 +89,7 @@ impl RateLimiter {
         key_type: &str,
         key: &str,
         policy: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DomainError> {
         self.check_at(
             endpoint,
             key_type,
@@ -106,7 +106,7 @@ impl RateLimiter {
         key: &str,
         policy: RateLimitPolicy,
         now: u64,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DomainError> {
         if !self.config.enabled || !policy.is_active() || !has_text(key) {
             return Ok(());
         }
@@ -133,10 +133,7 @@ impl RateLimiter {
         };
         let capacity = u64::try_from(policy.capacity).unwrap_or(0);
         if count > capacity {
-            return Err(ApiError::custom(
-                StatusCode::TOO_MANY_REQUESTS,
-                RATE_LIMIT_MESSAGE,
-            ));
+            return Err(DomainError::RateLimited(RATE_LIMIT_MESSAGE.to_owned()));
         }
         Ok(())
     }
@@ -177,14 +174,18 @@ impl RateLimiter {
         }
     }
 
-    pub fn check_sign_up(&self, client: &Client) -> Result<(), ApiError> {
+    pub fn check_sign_up(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(SIGNUP_ENDPOINT, "ip", &ip, "signup-ip")
     }
 
     /// The address first, then the username, then both (each counts even when a later one
     /// rejects).
-    pub fn check_sign_in(&self, client: &Client, username: Option<&str>) -> Result<(), ApiError> {
+    pub fn check_sign_in(
+        &self,
+        client: &Client,
+        username: Option<&str>,
+    ) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(SIGNIN_ENDPOINT, "ip", &ip, "signin-ip")?;
         if let Some(username) = normalize(username) {
@@ -203,7 +204,7 @@ impl RateLimiter {
         &self,
         client: &Client,
         identifier: Option<&str>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(PASSWORD_FORGOT_ENDPOINT, "ip", &ip, "password-forgot-ip")?;
         if let Some(identifier) = normalize(identifier) {
@@ -221,7 +222,7 @@ impl RateLimiter {
         &self,
         client: &Client,
         challenge_token: Option<&str>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(MFA_SIGNIN_ENDPOINT, "ip", &ip, "mfa-ip")?;
         if let Some(token) = challenge_token.filter(|token| has_text(token)) {
@@ -231,19 +232,19 @@ impl RateLimiter {
         Ok(())
     }
 
-    pub fn check_mfa_management(&self, username: Option<&str>) -> Result<(), ApiError> {
+    pub fn check_mfa_management(&self, username: Option<&str>) -> Result<(), DomainError> {
         if let Some(username) = normalize(username) {
             self.check(MFA_MANAGEMENT_ENDPOINT, "username", &username, "mfa-user")?;
         }
         Ok(())
     }
 
-    pub fn check_reset_password(&self, client: &Client) -> Result<(), ApiError> {
+    pub fn check_reset_password(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(PASSWORD_RESET_ENDPOINT, "ip", &ip, "password-reset-ip")
     }
 
-    pub fn check_refresh(&self, client: &Client) -> Result<(), ApiError> {
+    pub fn check_refresh(&self, client: &Client) -> Result<(), DomainError> {
         let ip = self.client_address(client);
         self.check(REFRESH_ENDPOINT, "ip", &ip, "refresh-ip")
     }
@@ -256,7 +257,7 @@ impl RateLimiter {
         username: Option<&str>,
         endpoint: &str,
         policy: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), DomainError> {
         if let Some(username) = normalize(username) {
             return self.check(endpoint, "username", &username, policy);
         }
@@ -265,7 +266,7 @@ impl RateLimiter {
     }
 
     /// `checkOllama`: separate policies for users and addresses.
-    pub fn check_ollama(&self, client: &Client, username: Option<&str>) -> Result<(), ApiError> {
+    pub fn check_ollama(&self, client: &Client, username: Option<&str>) -> Result<(), DomainError> {
         if let Some(username) = normalize(username) {
             return self.check(OLLAMA_ENDPOINT, "username", &username, "ollama-user");
         }

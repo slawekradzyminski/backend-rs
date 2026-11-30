@@ -15,13 +15,13 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row};
 
 use crate::config::JwtConfig;
-use crate::error::{ApiError, ApiResult};
+use crate::domain::{DomainError, DomainResult};
 use crate::ratelimit::hex;
 
 pub const INVALID_REFRESH_TOKEN: &str = "Invalid refresh token";
 
-fn invalid() -> ApiError {
-    ApiError::custom(axum::http::StatusCode::UNAUTHORIZED, INVALID_REFRESH_TOKEN)
+fn invalid() -> DomainError {
+    DomainError::Unauthenticated(INVALID_REFRESH_TOKEN.to_owned())
 }
 
 /// `hashToken`.
@@ -90,7 +90,7 @@ pub async fn create(
 
 /// `rotateToken`: the new value and the token's user id. Commits its own transaction, also when
 /// a replay revoked the family.
-pub async fn rotate(pool: &PgPool, config: &JwtConfig, value: &str) -> ApiResult<(String, i32)> {
+pub async fn rotate(pool: &PgPool, config: &JwtConfig, value: &str) -> DomainResult<(String, i32)> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
         "SELECT id, user_id, family_id, revoked, expires_at, consumed_at FROM refresh_token \
