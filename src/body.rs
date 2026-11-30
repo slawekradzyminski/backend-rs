@@ -285,6 +285,48 @@ pub(crate) fn integer(value: &Value, path: &str) -> Result<Option<i32>, ApiError
     }
 }
 
+/// A `Long` field: like [`integer`] over the `long` range.
+pub(crate) fn long(value: &Value, path: &str) -> Result<Option<i64>, ApiError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.is_empty() => Ok(None),
+        Value::Number(_) => {
+            let text = number_text(value).unwrap_or_default();
+            if !is_integer_token(&text) {
+                return Err(mismatch(path, "Must be a whole number"));
+            }
+            text.parse::<i64>().map(Some).or_else(|_| {
+                text.parse::<i128>()
+                    .ok()
+                    .and_then(|v| i64::try_from(v).ok())
+                    .map(Some)
+                    .ok_or_else(malformed)
+            })
+        }
+        _ => Err(mismatch(path, "Must be a whole number")),
+    }
+}
+
+/// A `LocalDateTime` field: an ISO-8601 local date-time string (`2026-12-01T10:00` with
+/// optional seconds and fraction), `null` or `""` for null; anything else is
+/// `Must be a valid ISO-8601 date-time`.
+pub(crate) fn local_date_time(
+    value: &Value,
+    path: &str,
+) -> Result<Option<chrono::NaiveDateTime>, ApiError> {
+    let invalid = || mismatch(path, "Must be a valid ISO-8601 date-time");
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.is_empty() => Ok(None),
+        Value::String(text) => ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
+            .iter()
+            .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
+            .map(Some)
+            .ok_or_else(invalid),
+        _ => Err(invalid()),
+    }
+}
+
 /// A `BigDecimal` field: a JSON number, or a string holding one (trimmed); `null` and blank
 /// strings are null; anything else is `Must be a number`.
 pub(crate) fn decimal(
@@ -589,5 +631,28 @@ mod tests {
             HeaderValue::from_static("application/vnd.x+json"),
         );
         assert!(accepts_json(&headers));
+    }
+
+    #[test]
+    fn longs_and_local_date_times_bind() {
+        use serde_json::json;
+        assert_eq!(
+            long(&json!(5_000_000_000_i64), "p").unwrap(),
+            Some(5_000_000_000)
+        );
+        assert!(long(&json!(1.5), "p").is_err());
+        assert!(long(&json!("5"), "p").is_err());
+        assert_eq!(long(&json!(""), "p").unwrap(), None);
+        let at = local_date_time(&json!("2026-12-01T10:00"), "d")
+            .unwrap()
+            .unwrap();
+        assert_eq!(at.to_string(), "2026-12-01 10:00:00");
+        assert!(
+            local_date_time(&json!("2026-12-01T10:00:00.5"), "d")
+                .unwrap()
+                .is_some()
+        );
+        assert!(local_date_time(&json!("2026-12-01"), "d").is_err());
+        assert!(local_date_time(&json!(5), "d").is_err());
     }
 }

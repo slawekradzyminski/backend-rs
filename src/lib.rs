@@ -3,6 +3,7 @@
 
 pub(crate) mod actuator;
 pub(crate) mod body;
+pub(crate) mod cart;
 pub(crate) mod catalog;
 pub mod config;
 // The job, consumer and outbound-call helpers serve the background work of slices 3 to 10.
@@ -24,6 +25,7 @@ pub(crate) mod json;
 pub mod jwt;
 pub mod logging;
 pub(crate) mod mfa;
+pub(crate) mod money;
 pub(crate) mod params;
 pub(crate) mod password_reset;
 pub(crate) mod qr;
