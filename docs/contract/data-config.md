@@ -539,7 +539,8 @@ Healthcheck contract: `GET /actuator/health` over HTTP/1.0 to 127.0.0.1:4001 mus
   where enc = `URLEncoder.encode(UTF-8)` with `+` → `%20`, and the query comes from a `HashMap` whose
   iteration order for these keys is (computed with jshell): **`period=30&digits=6&secret=<B32>&issuer=<enc>&algorithm=SHA1`**.
   Example: `otpauth://totp/Awesome%20Testing:client?period=30&digits=6&secret=ABC...&issuer=Awesome%20Testing&algorithm=SHA1`.
-  Empty issuer → label is just the account.
+  Empty issuer → `otpauth://totp/:<account>?…&issuer=&…` (otp-java 2.2.0 output; an earlier note
+  here said the label is just the account, which is wrong).
 - Setup (`POST /api/v1/users/2fa/setup` family; REST paths covered elsewhere): 409 if enabled; stores
   encrypted secret, `created_at`, `setup_expires_at = now + 15 m`, clears confirmed/last step; returns
   `secret`, `otpAuthUri`, `qrCodeDataUri` (`data:image/png;base64,` + ZXing PNG), `expiresAt`.
@@ -571,7 +572,7 @@ Healthcheck contract: `GET /actuator/health` over HTTP/1.0 to 127.0.0.1:4001 mus
 ### 3.5 Password reset
 
 - Token: `max(16, 32)` random bytes base64url (43 chars); stored SHA-256 hex in `token_hash`; TTL 30 m;
-  `request_ip` (rate-limit client address) and `user_agent` stored. Request deletes the user's tokens and all
+  `request_ip` (`getRemoteAddr()`, not the rate-limit key) and `user_agent` stored. Request deletes the user's tokens and all
   expired tokens first.
 - `POST /api/v1/users/password/forgot` always answers `If the account exists, password reset instructions have
   been sent.`; `token` included only when `expose-token-in-response`. Identifier containing `@` → email (single
@@ -579,7 +580,8 @@ Healthcheck contract: `GET /actuator/health` over HTTP/1.0 to 127.0.0.1:4001 mus
 - Link: `frontend-base-url` with query `token=<raw>` replaced (`UriComponentsBuilder.replaceQueryParam`, encoded).
   Emails (PASSWORD_RESET_REQUESTED / CONFIRMED) go via `EmailService` to `activemq.destination` (`email`).
 - Reset: confirm mismatch 400 `Passwords do not match`; unknown 400 `Invalid password reset token`; expired →
-  row deleted, 400 `Password reset token has expired`; consumed 400 `... was already used`; success: new bcrypt,
+  400 `Password reset token has expired` (the code deletes the row, but the `CustomException` rolls the
+  transaction back, so the row stays); consumed 400 `... was already used`; success: new bcrypt,
   token_version++, delete refresh tokens and all reset tokens, confirmation email. Metrics
   `password.reset.requested/completed`.
 

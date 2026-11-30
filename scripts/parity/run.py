@@ -35,6 +35,8 @@ A case file is a JSON list of {"name", "method", "path", "headers"?, "body"?, "a
   "sql"      statements run on both databases before the request ({{var}} substituted);
   "unordered" a JSON array compared sorted by "id" (lists in physical row order);
   "unordered_keys" a JSON object compared with sorted keys (validation ties, see section 9);
+  "dedupe"   a JSON array compared as a sorted set (outbox entries);
+  "mask_delivery" email-event statuses and failure reasons masked (the random training delay);
   "db"       instead of a request: a query run on both databases, its rows compared;
   "profiles" the runs the case belongs to ("local", "aitesters", "local+server" (profiles local
              and server), or a variant such as "local:ratelimit"). Without it a case runs in every run without a variant.
@@ -65,6 +67,8 @@ CROSS = "--cross" in sys.argv
 if CROSS and "local:sharedkey" not in PROFILES:
     PROFILES.append("local:sharedkey")
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+# CASE_FILES=20-mfa-reset-email.json limits the run to some case files.
+CASE_FILES = [f for f in os.environ.get("CASE_FILES", "").split(",") if f]
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
 PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104}
@@ -89,6 +93,7 @@ NORMALISE = [
     # MFA: QR images of random secrets (qr::tests compares PNG bytes with the Java image's),
     # Base32 secrets (also inside otpauth URIs) and recovery codes.
     (re.compile(rb"token=[A-Za-z0-9_-]{43}"), b"token=<token>"),
+    (re.compile(rb"<div id='created'>[^<]*</div>"), b"<div id='created'><date></div>"),
     (re.compile(rb"data:image/png;base64,[A-Za-z0-9+/=]+"), b"data:image/png;base64,<png>"),
     (re.compile(rb"(?<![A-Z2-7])[A-Z2-7]{32}(?![A-Z2-7])"), b"<secret>"),
     (re.compile(rb"[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){4}"), b"<recovery-code>"),
@@ -176,6 +181,12 @@ def profile_env(profile, db_url):
         env["PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE"] = "false"
     if "aitesters" in profile.split(","):
         env["LOCAL_EMAIL_OUTBOX_ACCESS_KEY"] = "parity-outbox-key"
+    if "docker" in profile.split(","):
+        # No seed data: the production bootstrap admin; the jms transport with no broker.
+        env.update({"APP_BOOTSTRAP_ADMIN_ENABLED": "true", "APP_BOOTSTRAP_ADMIN_USERNAME": "admin",
+                    "APP_BOOTSTRAP_ADMIN_PASSWORD": "LocalDemoAdmin123!",
+                    "APP_BOOTSTRAP_ADMIN_EMAIL": "awesome@testing.com",
+                    "SPRING_ARTEMIS_BROKER_URL": "tcp://no-broker.invalid:61616"})
     env.update(VARIANTS.get(variant, {}))
     if variant == "sharedkey":
         env["JWT_SIGNING_KEY"] = shared_key()
@@ -377,6 +388,15 @@ def run_case(profile, case):
                 VARS[side][var] = json_path(content, field)
             except (ValueError, KeyError, TypeError, IndexError):
                 VARS[side][var] = ""
+        if case.get("mask_delivery"):
+            # The training delay (10 s to 10 min, random on each side) decides when a queued
+            # email is sent or fails; only the retry variant controls it.
+            content = re.sub(rb'"status" ?: ?"(QUEUED|SENT_TO_SMTP_SINK|FAILED)"', b'"status":"<delivery>"', content)
+            content = re.sub(rb'"failureReason" ?: ?(null|"[^"]*")', b'"failureReason":"<delivery>"', content)
+        if case.get("dedupe") and status == 200:
+            # The outbox may also hold the first, randomly delayed send of the same email.
+            items = {json.dumps(item, sort_keys=True) for item in json.loads(content)}
+            content = ("[" + ",".join(sorted(items)) + "]").encode()
         if case.get("unordered_keys") and content.startswith(b"{"):
             # Fields failing with the same message: Java's order follows Hibernate Validator's
             # hash set and changes from request to request (PORTING.md section 9).
@@ -446,7 +466,7 @@ def load_cases():
     cases = []
     directory = os.path.join(HERE, "cases")
     for file_name in sorted(os.listdir(directory)):
-        if file_name.endswith(".json"):
+        if file_name.endswith(".json") and (not CASE_FILES or file_name in CASE_FILES):
             with open(os.path.join(directory, file_name)) as handle:
                 cases.extend(json.load(handle))
     return cases

@@ -389,12 +389,14 @@ async fn get_user(
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Response> {
-    let caller = caller(&principal)?;
     let username = path_username(&uri);
     let mut conn = state.pool.acquire().await?;
+    // The user is looked up before the principal is used: an anonymous caller reaching this
+    // mapping through a public path (`GET /api/v1/users/signin`) gets the 404 for a missing one.
     let user = get_user_row(&mut conn, &username)
         .await?
         .ok_or_else(user_not_found)?;
+    let caller = caller(&principal)?;
     json(
         &state,
         &headers,

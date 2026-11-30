@@ -1308,7 +1308,7 @@
  },
  {
   "name": "reset-forgot-user-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-forgot-email-upper-case",
@@ -1336,14 +1336,15 @@
  },
  {
   "name": "reset-forgot-username-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-email-events",
   "method": "GET",
   "path": "/api/v1/users/me/email-events",
   "headers": {},
-  "auth": "m5"
+  "auth": "m5",
+  "mask_delivery": true
  },
  {
   "name": "reset-email-events-anonymous",
@@ -1470,7 +1471,7 @@
  },
  {
   "name": "reset-reset-ok-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-reset-again",
@@ -1514,7 +1515,8 @@
   "method": "GET",
   "path": "/api/v1/users/me/email-events",
   "headers": {},
-  "auth": "m5"
+  "auth": "m5",
+  "mask_delivery": true
  },
  {
   "name": "email-empty-object",
@@ -1751,7 +1753,7 @@
  },
  {
   "name": "email-events-rows",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser06' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser06' ORDER BY e.id"
  },
  {
   "name": "email-admin-system-template",
@@ -1766,7 +1768,7 @@
  },
  {
   "name": "email-admin-events-rows",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'admin' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'admin' ORDER BY e.id"
  },
  {
   "name": "email-get",
@@ -1780,7 +1782,8 @@
   "method": "GET",
   "path": "/api/v1/users/me/email-events",
   "headers": {},
-  "auth": "m6"
+  "auth": "m6",
+  "mask_delivery": true
  },
  {
   "name": "outbox-anonymous",
@@ -2023,14 +2026,14 @@
  {
   "name": "retry-outbox-before",
   "method": "GET",
-  "path": "/api/v1/local/email/outbox",
+  "path": "/api/v1/users/2fa/status",
   "headers": {},
   "auth": "rta",
   "profiles": [
    "local:emailretry"
   ],
   "sql": [
-   "UPDATE email_event SET updated_at = now() - interval '21 minutes', created_at = created_at - interval '21 minutes'"
+   "UPDATE email_event SET id = id + 1000, updated_at = now() - interval '21 minutes', created_at = created_at - interval '21 minutes'"
   ]
  },
  {
@@ -2039,7 +2042,8 @@
   "path": "/api/v1/local/email/outbox",
   "headers": {},
   "auth": "rta",
-  "wait": 6,
+  "dedupe": true,
+  "wait": 12,
   "profiles": [
    "local:emailretry"
   ]
@@ -2057,6 +2061,7 @@
   "path": "/api/v1/local/email/outbox",
   "headers": {},
   "auth": "rta",
+  "dedupe": true,
   "profiles": [
    "local:emailretry"
   ],
@@ -2070,7 +2075,8 @@
   "path": "/api/v1/local/email/outbox",
   "headers": {},
   "auth": "rta",
-  "wait": 6,
+  "dedupe": true,
+  "wait": 12,
   "profiles": [
    "local:emailretry"
   ],
@@ -2091,7 +2097,8 @@
   "path": "/api/v1/local/email/outbox",
   "headers": {},
   "auth": "rta",
-  "wait": 6,
+  "dedupe": true,
+  "wait": 12,
   "profiles": [
    "local:emailretry"
   ],

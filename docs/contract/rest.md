@@ -652,7 +652,9 @@ The 200 body is:
 **Request and response shapes:**
 - **EmailDto**: `to` NotBlank "Recipient is required" and Email "Invalid email format"; `subject` NotBlank
   "Email subject is required"; `message` NotBlank "Email content is required"; `template` EmailTemplate
-  (nullable); `properties` Map<String,String>.
+  (nullable; an integer is read as the ordinal, `1` is PASSWORD_RESET_REQUESTED; anything else gives
+  `{"template":"Must be one of: GENERIC, ..."}`); `properties` Map<String,String> (`{"properties":"Invalid
+  value"}` for a non-object, `{"properties.<key>":"Must be a string"}` for a non-string value) [observed].
 - **TrafficLogEntryDto**: `correlationId, timestamp(Instant), clientSessionId, method, path, queryString, status,
   durationMs, requestHeaders{name:[values]}, requestContentType, requestBody(JSON value, or a string when not
   JSON or not parseable; "" when absent), requestBodyTruncated, requestBodyOriginalLength,

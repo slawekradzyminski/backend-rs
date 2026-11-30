@@ -32,7 +32,7 @@ use axum::response::Response;
 
 use crate::AppState;
 use crate::correlation::{self, REQUEST_ID_HEADER, TRACEPARENT_HEADER};
-use crate::error::{self, INTERNAL_ERROR, Pending, RESOURCE_NOT_FOUND};
+use crate::error::{self, ApiError, INTERNAL_ERROR, Pending, RESOURCE_NOT_FOUND};
 use crate::firewall;
 use crate::internal;
 use crate::ratelimit::Client;
@@ -220,8 +220,11 @@ async fn authenticated(
     );
     request.extensions_mut().insert::<Principal>(principal);
     request.extensions_mut().insert::<Client>(client);
+    let html = error::prefers_html(request.headers());
     let response = next.run(request).await;
     match response.extensions().get::<Pending>() {
+        // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
+        Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
         Some(Pending(failure)) => failure.render(style, path),
         None => response,
     }

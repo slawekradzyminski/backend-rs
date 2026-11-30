@@ -220,11 +220,11 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 0 | Skeleton (**done**) | Cargo setup, lints, `AGENTS.md`, CI, Dockerfile (bash, ignore `-Xmx`, PID 1); config and profile binding; Jackson-compatible JSON formatter; error shapes and the security filter text block; `X-Request-Id` and correlation; logging; actuator health and info; 404 and 405 | Health parity with Java; formatter unit tests against Java samples |
 | 1 | Database (**done**) | `migrations/` copied byte for byte; Flyway-compatible runner with validation; `beforeMigrate`; hand-over tests in both directions | `flyway_schema_history` identical to Java's, row for row |
 | 2 | Identity (**done**) | signup, signin, refresh, logout, me, users CRUD, right-to-be-forgotten (including the stale-JWT 500); JWT, kid and token_version; refresh families; BCrypt `$2a$`; rate limiting; seed and bootstrap data; service-token auth; `/internal/v1/jwks.json` | `native-smoke.sh` auth part passes; the course l20 user specs pass |
-| 3 | MFA and password reset | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox | MFA parity cases; a secret encrypted by Java decrypts in Rust |
+| 3 | MFA and password reset (**done**) | TOTP setup, confirm, challenge, recovery codes and disable; v2 secret encryption; password reset tokens; email events and their outbox; the `email` queue producer (AMQP 1.0) and the email retry job | MFA parity cases; a secret encrypted by Java decrypts in Rust |
 | 4 | Catalog and inventory | products (ETag/version), search criteria and errors, CSV import and export, admin inventory, reviews, wishlist, stock command outbox, warehouse ledger client, QR | Parity for the catalog; the l20 product and inventory specs pass |
 | 5 | Cart and tenders | cart, coupons, gift cards, loyalty, tax and currency | Parity for those endpoints |
 | 6 | Orders and fulfilment | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
-| 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), `email` queue producer, reconnects | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
+| 7 | Broker | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
 | 8 | Webhooks | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
 | 9 | Traffic | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
 | 10 | Ollama proxy | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
@@ -253,11 +253,15 @@ Each difference is recorded here with a test.
 | Lone surrogates in request JSON | Jackson keeps an escaped unpaired surrogate (`"\ud800"`); writing it as UTF-8 (database, bcrypt) turns it into `?` | the escape becomes `?` before binding | Same stored and compared values; only `@VisibleText` on a value made solely of lone surrogates differs (Java: invisible, Rust: `?`) (`body::tests`, parity `*-lone-surrogate*`). |
 | Rate-limit keys | the remote address as Java prints it (`0:0:0:0:0:0:0:1`) | Rust's form (`::1`) | Only the name of a bucket; the counting is the same (parity `rl-*`). |
 | Email domains | `IDN.toASCII` checks each label after punycode | labels are checked for length (63) as written; non-ASCII labels are not punycode-encoded first | Only a non-ASCII label close to 63 characters differs (`validation::tests`, parity `signup-email-*`). |
+| Validation ties | Two fields failing with the same message (`must not be blank` on `password` and `code`) are printed in Hibernate Validator's hash-set order, which changes between requests for the same body | declaration order | The set has no stable order to reproduce; consumers compare these maps as maps (l20 `toEqual`). Parity cases compare them with sorted keys (`unordered_keys`). |
+| `email` queue transport | Artemis core protocol (`JmsTemplate`, transacted session); message properties `__AMQ_CID`, `_AMQ_ROUTING_TYPE` | AMQP 1.0 (`fe2o3-amqp`) on the same acceptor; the broker adds `NATIVE_MESSAGE_ID`, `JMS_AMQP_*` | The consumer sees the same durable `TextMessage`, body and `_awesome_` property; the Java consumer image delivers both identically (`scripts/parity/email_broker.py`). A failed send stores Java's `Uncategorized exception occurred during JMS processing`; the client's detail is logged only. |
+| Peer address of a reset request | `getRemoteAddr()` | the socket peer (or the forwarded address under the same rule) | Same value behind the same proxy; only where the process runs changes it (a host binary sees 127.0.0.1 where a container sees the bridge gateway). |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
 (slice 13); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`;
-the MFA endpoints, password reset and the email events they write (slice 3; sign-in already
-answers the MFA challenge for an enabled credential); cancelling a deleted user's open orders
+the notification emails of `notifications.delivery=email` and back-in-stock emails (slices 5-6;
+the email service they use is in place); `POST /api/v1/qr/create` (slice 4; the PNG encoder is
+in place); cancelling a deleted user's open orders
 before their rows go (slice 6: `UserService.forget` releases stock and refunds card payments
 through the event feed; until then right-to-be-forgotten and the admin delete remove the
 orders like the closed ones); re-masking stored traffic below masking rules version 1
@@ -402,6 +406,65 @@ What the Java image showed (all now in tests or parity cases):
 - **Tokens.** A valid signature whose subject is gone is the 500 on every path, including
   `/actuator/health` and `/internal/**` behind a valid service token. Sign-in matches the
   username case-insensitively when unambiguous and returns the stored one.
+
+### Slice 3 (2026-11-30)
+
+- `cargo test`: 89 unit (crypto against Spring Security 7.1.2 and v3.25.2 ciphertexts, TOTP
+  against RFC 6238 and the Java image, otp-java URI vectors, ten QR PNGs byte-identical to the
+  Java image's, recovery codes, reset links, email payloads, routing rules), 2 MFA/reset
+  end-to-end tests (`tests/mfa.rs`) plus the earlier identity, HTTP and migration tests.
+- Parity harness, binary against `bc90224a5839`, case files `10-users.json` and
+  `20-mfa-reset-email.json` (generated by `scripts/parity/gen/mfa_cases.py`): **2548/2548 identical** (`--seed --cross`): `local` 688, `aitesters` 612, `local+server` 623,
+  `docker` 612, `local:ratelimit` 27, `local:mfaratelimit` 19, `local:emailretry` 20,
+  `local:sharedkey` 10 seed checks plus 13 cross-checks:
+  - every MFA endpoint and error path (validation, wrong types, 401/406/405/OPTIONS, 409/410,
+    422 before the MFA state, replayed TOTP steps, recovery codes as factors, superseded and
+    consumed challenges, five failed attempts committed, setup expiry, a 406 setup that still
+    replaced the secret), password forgot/reset (enumeration-safe answers, email and username
+    identifiers, expired/used/unknown tokens, token version, refresh-token deletion), the
+    email endpoint (enum ordinals, map values, GENERIC-only rule), the outbox (key, 404,
+    403), with `mfa_credential`, `mfa_recovery_code`, `mfa_challenge`, `password_reset_token`,
+    `refresh_token` and `email_event` rows (payload, ids, destination) compared;
+  - variants `local:mfaratelimit` (MFA user/ip, forgot identifier, reset ip, email user) and
+    `local:emailretry` (the retry job every second: stale QUEUED, due and not-due FAILED,
+    exhausted, the outbox contents);
+  - cross-checks (`--cross`): a Java v2 secret, a retired `Encryptors.delux` secret, a Java
+    challenge and a Java recovery code used in Rust; a Rust secret used in Java; the Rust setup
+    QR PNG equals Java's PNG for the same otpauth URI (also with the image).
+- With the image built at `fe4589c` (`RUST_IMAGE=backend-rs:local`, `aitesters` and `--cross`):
+  615/615, including the QR bytes produced by the statically linked zlib on Linux.
+- `scripts/parity/email_broker.py` (Artemis 2.55.0, the Java consumer image 3.6.0, Mailpit),
+  `docker` profile, binary and image: 6/6. Both backends put a durable TextMessage with the
+  same pretty JSON body and `_awesome_` on queue `email`; the consumer delivered both with the
+  same text; with the broker down both events became FAILED with the same reason.
+- AI Testers course l20 at the clean snapshot, `tests/api/users`, `tests/api/admin/users` and
+  `tests/api/email` against two Rust backends (`local,server` and `local`, the compatibility
+  stack's environment and rate-limit capacities) on 20301/20302: **86 passed, 0 failed**
+  (slice 2: 54 passed, 29 failed in this scope).
+
+What the Java image showed (all now in tests or parity cases):
+
+- The otpauth URI with an empty issuer keeps the `:` (`otpauth://totp/:client?...&issuer=&...`).
+- The reset-email properties print in the image's `Map.of` order (`expiresInMinutes`,
+  `resetLink`, `username`); an email's `properties` from a request keep their order, the last
+  duplicate wins, a missing map prints `{ }`.
+- An expired reset token is deleted and then restored by the rollback; a 406 does not undo the
+  setup's new secret; the five failed challenge attempts survive the 401s.
+- A `/error` 404 (the outbox under `docker`) answers `Accept: text/html` with Spring Boot's
+  Whitelabel page (`text/html;charset=UTF-8`, `Content-Language: en-US`), JSON otherwise.
+- Hibernate's `@Version`: one increment per flush of a changed row (setup, confirm, each
+  accepted TOTP step, each used recovery code, each challenge update).
+
+Found on the way: under `docker` (no seeded `client`, so an empty bearer token is anonymous)
+`GET /api/v1/users/signin` reached the `{username}` handler, which used the principal before
+looking the user up (500 instead of Java's 404); fixed. The harness now also runs `docker`
+(bootstrap admin, the `jms` transport without a broker).
+
+Review fixes made before this slice's endpoints (commits `b9abaa4`..`03c4cfb`): routes declared
+with their access rule (`routing`), a protocol-neutral `DomainError`, handler panics as the
+filter's 500, `pub(crate)` visibility, no reliance on serde_json's private number key, a
+bounded Flyway lock wait, Flyway validation of dotted versions, secrets redacted in `Debug`,
+database tests failing under `CI`, the pool comment. Full parity after them: 1258/1258.
 
 ## 11. Notes from the survey
 

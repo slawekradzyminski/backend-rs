@@ -204,11 +204,15 @@ case("reset-forgot-user", "POST", "/api/v1/users/password/forgot", {"identifier"
 TOKEN = ("SELECT length(t.token_hash), t.consumed_at IS NULL, t.request_ip IS NOT NULL, t.user_agent, t.version, "
          "CASE WHEN t.expires_at < now() THEN 'expired' ELSE (t.expires_at - t.requested_at)::text END FROM password_reset_token t JOIN app_user u ON u.id = t.user_id "
          "WHERE u.username = '{u}' ORDER BY t.id")
-EVENTS = ("SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, "
+EVENTS_EXACT = ("SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, "
           "e.failure_reason, e.request_id, "
           "CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{{36}}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{{32}}-[0-9a-f]{{16}}-01$', "
           "regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{{43}}', 'token=<token>', 'g'), e.created_at = e.updated_at "
           "FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = '{u}' ORDER BY e.id")
+# Outside the retry variant the random training delay decides when an event is sent or fails,
+# so the delivery columns are left out.
+EVENTS = EVENTS_EXACT.replace("e.status, ", "").replace("e.attempts, e.next_attempt_at IS NULL, ", "") \
+    .replace("e.failure_reason, ", "").replace(", e.created_at = e.updated_at", "")
 db("reset-forgot-user-token", TOKEN.format(u=M5[0]))
 db("reset-forgot-user-events", EVENTS.format(u=M5[0]))
 case("reset-forgot-email-upper-case", "POST", "/api/v1/users/password/forgot", {"identifier": M5[2].upper()},
@@ -217,7 +221,7 @@ db("reset-forgot-email-token", TOKEN.format(u=M5[0]))
 case("reset-forgot-username-upper-case", "POST", "/api/v1/users/password/forgot", {"identifier": M5[0].upper()},
      headers={"X-Request-Id": "parity-forgot-3"})
 db("reset-forgot-username-events", EVENTS.format(u=M5[0]))
-case("reset-email-events", "GET", "/api/v1/users/me/email-events", auth="m5")
+case("reset-email-events", "GET", "/api/v1/users/me/email-events", mask_delivery=True, auth="m5")
 case("reset-email-events-anonymous", "GET", "/api/v1/users/me/email-events")
 
 # --- password reset --------------------------------------------------------------------------
@@ -253,7 +257,7 @@ case("reset-reset-again", "POST", "/api/v1/users/password/reset",
 case("reset-old-jwt", "GET", "/api/v1/users/me", auth="m5")
 case("reset-old-password", "POST", "/api/v1/users/signin", {"username": M5[0], "password": M5[1]})
 case("reset-new-password", "POST", "/api/v1/users/signin", {"username": M5[0], "password": "New-password-1"}, save={"m5": "token"})
-case("reset-email-events-after", "GET", "/api/v1/users/me/email-events", auth="m5")
+case("reset-email-events-after", "GET", "/api/v1/users/me/email-events", mask_delivery=True, auth="m5")
 
 # --- POST /api/v1/email ----------------------------------------------------------------------
 M6 = user(6)
@@ -291,7 +295,7 @@ case("email-admin-system-template", "POST", "/api/v1/email",
      auth="madmin", headers={"X-Request-Id": "parity-email-4"})
 db("email-admin-events-rows", EVENTS.format(u="admin"))
 case("email-get", "GET", "/api/v1/email", auth="m6")
-case("email-events-list", "GET", "/api/v1/users/me/email-events", auth="m6")
+case("email-events-list", "GET", "/api/v1/users/me/email-events", mask_delivery=True, auth="m6")
 
 # --- local outbox ----------------------------------------------------------------------------
 OUT = "/api/v1/local/email/outbox"
@@ -322,20 +326,22 @@ case("rl-email-user", "POST", "/api/v1/email", {"to": "a@b.cd", "subject": "s", 
 
 # --- retry job (variant local:emailretry) ----------------------------------------------------
 RT = ["local:emailretry"]
+# Outbox reads of this variant compare the distinct entries (the delayed first send may land too).
 case("retry-signin-admin", "POST", "/api/v1/users/signin", {"username": "admin", "password": "LocalDemoAdmin123!"}, save={"rta": "token"}, profiles=RT)
 case("retry-forgot", "POST", "/api/v1/users/password/forgot", {"identifier": "client"}, headers={"X-Request-Id": "parity-retry-1"}, profiles=RT)
-case("retry-outbox-before", "GET", OUT, auth="rta", profiles=RT,
-     sql=["UPDATE email_event SET updated_at = now() - interval '21 minutes', created_at = created_at - interval '21 minutes'"])
-case("retry-outbox-after", "GET", OUT, auth="rta", wait=6, profiles=RT)
-db("retry-events", EVENTS.format(u="client") , profiles=RT)
-case("retry-failed-not-due", "GET", OUT, auth="rta", profiles=RT,
+case("retry-outbox-before", "GET", "/api/v1/users/2fa/status", auth="rta", profiles=RT,
+     # A new id: the first send, delayed at random by 10 s to 10 min, no longer finds the event.
+     sql=["UPDATE email_event SET id = id + 1000, updated_at = now() - interval '21 minutes', created_at = created_at - interval '21 minutes'"])
+case("retry-outbox-after", "GET", OUT, auth="rta", dedupe=True, wait=12, profiles=RT)
+db("retry-events", EVENTS_EXACT.format(u="client") , profiles=RT)
+case("retry-failed-not-due", "GET", OUT, auth="rta", dedupe=True, profiles=RT,
      sql=["UPDATE email_event SET status = 'FAILED', attempts = 2, next_attempt_at = now() + interval '1 hour'"])
-case("retry-failed-due", "GET", OUT, auth="rta", wait=6, profiles=RT,
+case("retry-failed-due", "GET", OUT, auth="rta", dedupe=True, wait=12, profiles=RT,
      sql=["UPDATE email_event SET next_attempt_at = now() - interval '1 second'"])
-db("retry-failed-due-events", EVENTS.format(u="client"), profiles=RT)
-case("retry-exhausted", "GET", OUT, auth="rta", wait=6, profiles=RT,
+db("retry-failed-due-events", EVENTS_EXACT.format(u="client"), profiles=RT)
+case("retry-exhausted", "GET", OUT, auth="rta", dedupe=True, wait=12, profiles=RT,
      sql=["UPDATE email_event SET status = 'FAILED', attempts = 5, next_attempt_at = now() - interval '1 second'"])
-db("retry-exhausted-events", EVENTS.format(u="client"), profiles=RT)
+db("retry-exhausted-events", EVENTS_EXACT.format(u="client"), profiles=RT)
 
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "..", "cases", "20-mfa-reset-email.json"), "w") as handle:

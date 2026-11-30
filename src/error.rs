@@ -107,6 +107,50 @@ fn with_type(status: StatusCode, content_type: &'static str, body: Body) -> Resp
     response
 }
 
+/// Whether Spring's `/error` mapping picks `errorHtml` (`produces = text/html`): the caller's
+/// most preferred media range (highest quality, first on a tie) is `text/html`.
+#[must_use]
+pub(crate) fn prefers_html(headers: &axum::http::HeaderMap) -> bool {
+    let mut best: Option<(f32, String)> = None;
+    for value in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for item in value.split(',') {
+            let mut parts = item.split(';');
+            let range = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            if range.is_empty() {
+                continue;
+            }
+            let quality = parts
+                .filter_map(|p| p.trim().strip_prefix("q="))
+                .find_map(|q| q.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            if best.as_ref().is_none_or(|(q, _)| quality > *q) {
+                best = Some((quality, range));
+            }
+        }
+    }
+    best.is_some_and(|(_, range)| range == "text/html")
+}
+
+/// Spring Boot's Whitelabel error page (`BasicErrorController.errorHtml`, no message).
+#[must_use]
+pub(crate) fn whitelabel(status: StatusCode) -> Response {
+    let created = chrono::Utc::now().format("%a %b %d %H:%M:%S UTC %Y");
+    let reason = status.canonical_reason().unwrap_or("");
+    let body = format!(
+        "<html><body><h1>Whitelabel Error Page</h1><p>This application has no explicit mapping for /error, so you are seeing this as a fallback.</p><div id='created'>{created}</div><div>There was an unexpected error (type={reason}, status={}).</div></body></html>",
+        status.as_u16()
+    );
+    let mut response = with_type(status, "text/html;charset=UTF-8", body.into());
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LANGUAGE, HeaderValue::from_static("en-US"));
+    response
+}
+
 /// The text block of `ErrorResponseDefinition.sendErrorResponse`. The message is inserted as is
 /// (no JSON escaping), exactly like Java's `String.formatted`.
 #[must_use]
@@ -257,6 +301,30 @@ pub(crate) fn empty(status: StatusCode) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsers_get_the_whitelabel_page() {
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(!prefers_html(&headers));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("text/html"));
+        assert!(prefers_html(&headers));
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("application/json, text/html"),
+        );
+        assert!(!prefers_html(&headers));
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html;q=0.5, */*;q=0.9"),
+        );
+        assert!(!prefers_html(&headers));
+        let page = whitelabel(StatusCode::NOT_FOUND);
+        assert_eq!(
+            page.headers()[header::CONTENT_TYPE],
+            "text/html;charset=UTF-8"
+        );
+        assert_eq!(page.headers()[header::CONTENT_LANGUAGE], "en-US");
+    }
     use http_body_util::BodyExt;
 
     async fn bytes(response: Response) -> Vec<u8> {
