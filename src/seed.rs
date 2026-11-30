@@ -151,7 +151,7 @@ async fn bootstrap_admin(config: &Config, pool: &PgPool) -> Result<(), String> {
             "Bootstrap admin configuration conflicts with an existing non-admin user".into(),
         );
     }
-    let hash = password::hash(admin.password.clone()).await?;
+    let hash = password::hash(admin.password.expose().to_owned()).await?;
     let mut tx = pool.begin().await.map_err(fail)?;
     store::insert(
         &mut tx,

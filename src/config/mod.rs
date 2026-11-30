@@ -15,6 +15,56 @@ pub use properties::{ConfigError, Properties, parse_bool, parse_duration, parse_
 
 use properties::{Result, Unit};
 
+/// A secret setting (passwords, keys, tokens): used like a `String`, printed as `***` by
+/// `Debug` so that a logged or panicking configuration never shows it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "\"\"" } else { "***" })
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = String;
+
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+
+impl From<String> for Secret {
+    fn from(value: String) -> Self {
+        Secret(value)
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(value: &str) -> Self {
+        Secret(value.to_owned())
+    }
+}
+
+impl PartialEq<str> for Secret {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Secret {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
 /// `spring.datasource.*` with the JDBC URL taken apart.
 #[derive(Debug, Clone)]
 pub struct DatasourceConfig {
@@ -25,7 +75,7 @@ pub struct DatasourceConfig {
     /// `currentSchema` from the URL, if any (Flyway and Hibernate then default to it).
     pub current_schema: Option<String>,
     pub username: String,
-    pub password: String,
+    pub password: Secret,
     /// Hikari `connection-timeout`: the longest a request waits for a pooled connection.
     pub connection_timeout: Duration,
     /// `loginTimeout` of the driver: the longest opening one connection may take.
@@ -86,7 +136,7 @@ pub struct LoggingConfig {
 
 #[derive(Debug, Clone)]
 pub struct JwtConfig {
-    pub signing_key: String,
+    pub signing_key: Secret,
     pub expire_length: Duration,
     pub require_secure_key: bool,
     pub refresh_expire_length: Duration,
@@ -163,8 +213,8 @@ pub struct EmailConfig {
 #[derive(Debug, Clone)]
 pub struct MfaConfig {
     pub issuer: String,
-    pub encryption_password: String,
-    pub encryption_salt: String,
+    pub encryption_password: Secret,
+    pub encryption_salt: Secret,
     pub require_secure_encryption: bool,
     pub challenge_ttl: Duration,
     pub setup_ttl: Duration,
@@ -180,7 +230,7 @@ pub struct MfaConfig {
 pub struct BootstrapAdminConfig {
     pub enabled: bool,
     pub username: String,
-    pub password: String,
+    pub password: Secret,
     pub email: String,
     pub first_name: String,
     pub last_name: String,
@@ -252,11 +302,11 @@ pub enum NotificationDelivery {
 
 #[derive(Debug, Clone)]
 pub struct WarehouseConfig {
-    pub service_token: String,
+    pub service_token: Secret,
     pub url: String,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
-    pub backend_service_token: String,
+    pub backend_service_token: Secret,
     pub stock_commands_enabled: bool,
     pub stock_commands_retry_interval: Duration,
     pub stock_commands_initial_delay: Duration,
@@ -266,9 +316,9 @@ pub struct WarehouseConfig {
 /// `X-Service-Token` secrets of the `/internal/v1` callers; blank disables that caller.
 #[derive(Debug, Clone)]
 pub struct ServiceTokens {
-    pub warehouse: String,
-    pub payment: String,
-    pub notification: String,
+    pub warehouse: Secret,
+    pub payment: Secret,
+    pub notification: Secret,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +345,7 @@ pub struct EventsConfig {
 pub struct ArtemisConfig {
     pub broker_url: String,
     pub user: String,
-    pub password: String,
+    pub password: Secret,
     /// `activemq.destination`, the email queue (required: Java fails to start without it).
     pub email_destination: String,
 }
@@ -309,7 +359,7 @@ pub struct PasswordResetConfig {
     pub expose_token_in_response: bool,
     pub local_outbox_enabled: bool,
     pub require_outbox_access_key: bool,
-    pub outbox_access_key: String,
+    pub outbox_access_key: Secret,
 }
 
 #[derive(Debug, Clone)]
@@ -367,7 +417,7 @@ pub struct Config {
     pub notification_delivery: NotificationDelivery,
     pub warehouse: WarehouseConfig,
     pub service_tokens: ServiceTokens,
-    pub payment_webhook_secret: String,
+    pub payment_webhook_secret: Secret,
     pub events: EventsConfig,
     pub artemis: ArtemisConfig,
     pub swagger_oauth2_redirect_url: String,
@@ -432,7 +482,7 @@ impl Config {
             current_schema: jdbc.current_schema,
             url,
             username: p.string("spring.datasource.username", "")?,
-            password: p.string("spring.datasource.password", "")?,
+            password: p.string("spring.datasource.password", "")?.into(),
             connection_timeout: p
                 .duration("spring.datasource.hikari.connection-timeout", "30000")?,
             login_timeout: p.duration_in(
@@ -573,7 +623,7 @@ impl Config {
                 app_level: p.string("logging.level.com.awesome.testing", "DEBUG")?,
             },
             jwt: JwtConfig {
-                signing_key: p.string("security.jwt.token.signing-key", "")?,
+                signing_key: p.string("security.jwt.token.signing-key", "")?.into(),
                 expire_length: Duration::from_millis(
                     p.int("security.jwt.token.expire-length", 3_600_000u64)?,
                 ),
@@ -606,8 +656,8 @@ impl Config {
             },
             mfa: MfaConfig {
                 issuer: p.string("app.mfa.issuer", "Awesome Testing")?,
-                encryption_password: p.string("app.mfa.encryption-password", "")?,
-                encryption_salt: p.string("app.mfa.encryption-salt", "")?,
+                encryption_password: p.string("app.mfa.encryption-password", "")?.into(),
+                encryption_salt: p.string("app.mfa.encryption-salt", "")?.into(),
                 require_secure_encryption: p.boolean("app.mfa.require-secure-encryption", false)?,
                 challenge_ttl: p.duration("app.mfa.challenge-ttl", "5m")?,
                 setup_ttl: p.duration("app.mfa.setup-ttl", "15m")?,
@@ -622,7 +672,7 @@ impl Config {
             bootstrap_admin: BootstrapAdminConfig {
                 enabled: p.boolean("app.bootstrap-admin.enabled", false)?,
                 username: p.string("app.bootstrap-admin.username", "")?,
-                password: p.string("app.bootstrap-admin.password", "")?,
+                password: p.string("app.bootstrap-admin.password", "")?.into(),
                 email: p.string("app.bootstrap-admin.email", "")?,
                 first_name: p.string("app.bootstrap-admin.first-name", "Admin")?,
                 last_name: p.string("app.bootstrap-admin.last-name", "User")?,
@@ -702,11 +752,11 @@ impl Config {
             },
             notification_delivery,
             warehouse: WarehouseConfig {
-                service_token: p.string("warehouse.service-token", "")?,
+                service_token: p.string("warehouse.service-token", "")?.into(),
                 url: p.string("warehouse.url", "http://warehouse-service:4003")?,
                 connect_timeout: p.duration("warehouse.connect-timeout", "PT2S")?,
                 read_timeout: p.duration("warehouse.read-timeout", "PT5S")?,
-                backend_service_token: p.string("warehouse.backend-service-token", "")?,
+                backend_service_token: p.string("warehouse.backend-service-token", "")?.into(),
                 stock_commands_enabled: p.boolean("warehouse.stock-commands.enabled", true)?,
                 stock_commands_retry_interval: p
                     .duration("warehouse.stock-commands.retry-interval", "PT5S")?,
@@ -718,13 +768,13 @@ impl Config {
             service_tokens: ServiceTokens {
                 // `${internal.service-tokens.warehouse:${warehouse.service-token:}}`
                 warehouse: match p.optional("internal.service-tokens.warehouse")? {
-                    Some(token) => token,
-                    None => p.string("warehouse.service-token", "")?,
+                    Some(token) => token.into(),
+                    None => p.string("warehouse.service-token", "")?.into(),
                 },
-                payment: p.string("internal.service-tokens.payment", "")?,
-                notification: p.string("internal.service-tokens.notification", "")?,
+                payment: p.string("internal.service-tokens.payment", "")?.into(),
+                notification: p.string("internal.service-tokens.notification", "")?.into(),
             },
-            payment_webhook_secret: p.string("payment.webhook-secret", "")?,
+            payment_webhook_secret: p.string("payment.webhook-secret", "")?.into(),
             events: EventsConfig {
                 retention: p.duration("events.retention", "P30D")?,
                 retention_job_enabled: p.boolean("events.retention-job.enabled", true)?,
@@ -741,7 +791,7 @@ impl Config {
             artemis: ArtemisConfig {
                 broker_url: p.string("spring.artemis.broker-url", "tcp://localhost:61616")?,
                 user: p.string("spring.artemis.user", "admin")?,
-                password: p.string("spring.artemis.password", "admin")?,
+                password: p.string("spring.artemis.password", "admin")?.into(),
                 email_destination,
             },
             swagger_oauth2_redirect_url: p.string(
@@ -760,7 +810,7 @@ impl Config {
                 local_outbox_enabled: p.boolean("password-reset.local-outbox-enabled", true)?,
                 require_outbox_access_key: p
                     .boolean("password-reset.require-outbox-access-key", false)?,
-                outbox_access_key: p.string("password-reset.outbox-access-key", "")?,
+                outbox_access_key: p.string("password-reset.outbox-access-key", "")?.into(),
             },
             management: ManagementConfig {
                 exposure: p.list("management.endpoints.web.exposure.include", "health")?,
@@ -1183,5 +1233,40 @@ mod tests {
         ]))
         .unwrap_err();
         assert!(error.0.contains("must be between 1 and 1000"));
+    }
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let secrets = [
+            ("SPRING_DATASOURCE_PASSWORD", "db-secret-value"),
+            ("JWT_SIGNING_KEY", "jwt-secret-value"),
+            ("WAREHOUSE_SERVICE_TOKEN", "warehouse-secret-value"),
+            ("BACKEND_SERVICE_TOKEN", "backend-secret-value"),
+            ("PAYMENT_SERVICE_TOKEN", "payment-secret-value"),
+            ("NOTIFICATION_SERVICE_TOKEN", "notification-secret-value"),
+            ("PAYMENT_WEBHOOK_SECRET", "webhook-secret-value"),
+            ("APP_MFA_ENCRYPTION_PASSWORD", "mfa-secret-value"),
+            (
+                "APP_MFA_ENCRYPTION_SALT",
+                "00112233445566778899aabbccddeeff",
+            ),
+            ("APP_BOOTSTRAP_ADMIN_PASSWORD", "admin-secret-value"),
+            ("SPRING_ARTEMIS_PASSWORD", "broker-secret-value"),
+            ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "outbox-secret-value"),
+        ];
+        let mut vars: Vec<(String, String)> =
+            vec![("SPRING_PROFILES_ACTIVE".into(), "aitesters".into())];
+        vars.extend(
+            secrets
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        );
+        let config = Config::from_vars(vars.into_iter().collect()).unwrap();
+        let printed = format!("{config:?}");
+        for (name, value) in secrets {
+            assert!(!printed.contains(value), "{name} is printed");
+        }
+        assert!(printed.contains("***"));
+        assert_eq!(config.mfa.encryption_password.expose(), "mfa-secret-value");
     }
 }

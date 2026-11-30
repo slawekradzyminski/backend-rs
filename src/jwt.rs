@@ -361,7 +361,7 @@ mod tests {
         )
         .unwrap()
         .jwt;
-        config.signing_key = key.to_owned();
+        config.signing_key = key.into();
         config.require_secure_key = require;
         config
     }
