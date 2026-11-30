@@ -111,7 +111,7 @@ async fn enrolment_challenge_attempts_and_disable() {
         r#"{"username":"client2","password":"client2"}"#,
     )
     .await;
-    assert!(challenge.text().contains("\"mfaRequired\" : true"));
+    assert!(challenge.text().contains("\"mfaRequired\":true"));
     let challenge_token = json_field(&challenge, "challengeToken");
     for _ in 0..5 {
         let wrong = send_json(
@@ -124,7 +124,7 @@ async fn enrolment_challenge_attempts_and_disable() {
         .await;
         assert_eq!(
             wrong.text(),
-            "{\n  \"message\" : \"Invalid authenticator or recovery code\"\n}"
+            "{\"message\":\"Invalid authenticator or recovery code\"}"
         );
     }
     let consumed = send_json(
@@ -140,7 +140,7 @@ async fn enrolment_challenge_attempts_and_disable() {
     .await;
     assert_eq!(
         consumed.text(),
-        "{\n  \"message\" : \"Invalid or expired MFA challenge\"\n}"
+        "{\"message\":\"Invalid or expired MFA challenge\"}"
     );
 
     // A recovery code completes a new challenge once.
@@ -175,7 +175,7 @@ async fn enrolment_challenge_attempts_and_disable() {
     .await;
     assert_eq!(
         status.text(),
-        "{\n  \"enabled\" : true,\n  \"unusedRecoveryCodes\" : 7\n}"
+        "{\"enabled\":true,\"unusedRecoveryCodes\":7}"
     );
 
     let disable = send_json(
@@ -196,7 +196,7 @@ async fn enrolment_challenge_attempts_and_disable() {
         r#"{"username":"client2","password":"client2"}"#,
     )
     .await;
-    assert!(plain.text().contains("\"mfaRequired\" : false"));
+    assert!(plain.text().contains("\"mfaRequired\":false"));
 }
 
 #[tokio::test]
@@ -235,7 +235,7 @@ async fn password_reset_records_email_events_and_revokes_tokens() {
     .await;
     assert_eq!(
         unknown.text(),
-        "{\n  \"message\" : \"If the account exists, password reset instructions have been sent.\",\n  \"token\" : null\n}"
+        "{\"message\":\"If the account exists, password reset instructions have been sent.\",\"token\":null}"
     );
     let events = request(
         &app,
@@ -247,9 +247,9 @@ async fn password_reset_records_email_events_and_revokes_tokens() {
     assert!(
         events
             .text()
-            .contains("\"type\" : \"PASSWORD_RESET_REQUESTED\"")
+            .contains("\"type\":\"PASSWORD_RESET_REQUESTED\"")
     );
-    assert!(events.text().contains("\"status\" : \"QUEUED\""));
+    assert!(events.text().contains("\"status\":\"QUEUED\""));
 
     let reset = send_json(
         &app,
@@ -282,7 +282,7 @@ async fn password_reset_records_email_events_and_revokes_tokens() {
     .await;
     assert_eq!(
         again.text(),
-        "{\n  \"message\" : \"Invalid password reset token\"\n}"
+        "{\"message\":\"Invalid password reset token\"}"
     );
     let fresh = send_json(
         &app,

@@ -2,7 +2,7 @@
 //! `LocalEmailOutbox`, `EmailController`, `LocalEmailOutboxController`).
 //!
 //! - An email to a known user is recorded first as an `email_event` row (`QUEUED`, with the
-//!   JSON payload printed by the application's mapper, so pretty under `local` and `docker`,
+//!   JSON payload,
 //!   the destination, the request id and `traceparent` of the request), under a share lock on
 //!   the user row so a concurrent deletion either waits or wins.
 //! - The send happens after a random training delay of 10 s to 10 min, under the ids of the
@@ -94,10 +94,10 @@ impl EmailDto {
         Value::Object(map)
     }
 
-    /// The JSON the application's mapper writes.
+    /// The JSON payload.
     #[must_use]
-    pub(crate) fn to_json(&self, pretty: bool) -> String {
-        crate::json::to_string(&self.to_value(), pretty)
+    pub(crate) fn to_json(&self) -> String {
+        crate::json::to_string(&self.to_value())
     }
 
     /// A stored payload read back (`objectMapper.readValue(payload, EmailDto.class)`).
@@ -156,7 +156,6 @@ pub(crate) struct Emails {
     outbox: Mutex<Vec<StoredEmail>>,
     producer: Option<amqp::EmailProducer>,
     pool: PgPool,
-    pretty: bool,
 }
 
 impl std::fmt::Debug for Emails {
@@ -194,7 +193,6 @@ impl Emails {
             producer: (transport == EmailTransport::Jms)
                 .then(|| amqp::EmailProducer::new(&config.artemis)),
             pool,
-            pretty: config.indent_output,
         }
     }
 
@@ -235,7 +233,7 @@ impl Emails {
         .bind(email.template.as_deref().unwrap_or("GENERIC"))
         .bind(user_id)
         .bind(destination)
-        .bind(email.to_json(self.pretty))
+        .bind(email.to_json())
         .bind(request_id)
         .bind(ids.as_ref().map(|ids| ids.request_id.clone()))
         .bind(ids.as_ref().map(Ids::traceparent))
@@ -278,7 +276,7 @@ impl Emails {
     async fn deliver(&self, event_id: Option<i32>, email: &EmailDto, destination: &str) {
         let to = email.to.clone().unwrap_or_default();
         let sent = if let Some(producer) = &self.producer {
-            producer.send(destination, email.to_json(self.pretty)).await
+            producer.send(destination, email.to_json()).await
         } else {
             {
                 tracing::info!(
@@ -650,7 +648,7 @@ async fn get_outbox(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     outbox_access(&state, &principal, &headers)?;
-    users::json(&state, &headers, &state.emails.outbox_json())
+    users::json(&headers, &state.emails.outbox_json())
 }
 
 async fn clear_outbox(
@@ -681,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn payloads_print_like_jackson() {
+    fn payloads_round_trip() {
         let email = EmailDto {
             to: Some("a@b.c".into()),
             subject: Some("S".into()),
@@ -690,10 +688,10 @@ mod tests {
             properties: Vec::new(),
         };
         assert_eq!(
-            email.to_json(false),
+            email.to_json(),
             r#"{"to":"a@b.c","subject":"S","message":"M\n","template":null,"properties":{}}"#
         );
-        let back = EmailDto::from_json(&email.to_json(true)).unwrap();
+        let back = EmailDto::from_json(&email.to_json()).unwrap();
         assert_eq!(back, email);
     }
 }

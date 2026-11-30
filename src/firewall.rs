@@ -14,7 +14,7 @@
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::Response;
 
-use crate::error::{self, JsonStyle};
+use crate::error;
 
 /// Characters Tomcat refuses anywhere in the request target (`relaxedPathChars` and
 /// `relaxedQueryChars` are not set).
@@ -64,11 +64,11 @@ pub(crate) fn valid_escapes(text: &[u8]) -> bool {
 
 /// Step 2: `TRACE` (Tomcat's `allowTrace=false`).
 #[must_use]
-pub(crate) fn trace(method: &Method, style: JsonStyle, path: &str) -> Option<Response> {
+pub(crate) fn trace(method: &Method, path: &str) -> Option<Response> {
     if method != Method::TRACE {
         return None;
     }
-    let mut response = style.boot_error(StatusCode::METHOD_NOT_ALLOWED, path);
+    let mut response = error::boot_error(StatusCode::METHOD_NOT_ALLOWED, path);
     response
         .headers_mut()
         .insert(header::ALLOW, HeaderValue::from_static("OPTIONS"));
@@ -90,9 +90,9 @@ const ENCODED_BLOCKLIST: [&str; 7] = ["%2e", "%25", "%3b", "%0a", "%0d", "%e2%80
 
 /// Step 3: `StrictHttpFirewall.getFirewalledRequest`.
 #[must_use]
-pub(crate) fn strict(method: &Method, path: &str, style: JsonStyle) -> Option<Response> {
+pub(crate) fn strict(method: &Method, path: &str) -> Option<Response> {
     if rejects(method, path) {
-        Some(style.boot_error(StatusCode::BAD_REQUEST, path))
+        Some(error::boot_error(StatusCode::BAD_REQUEST, path))
     } else {
         None
     }

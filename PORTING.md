@@ -260,6 +260,7 @@ Each difference is recorded here with a test.
 | Product search 400 key order | `Map.copyOf` hash order (fixed in the native image) | insertion order (`minPrice, maxPrice, minRating, inStock, page, size, q, category, sort`) | No consumer reads key order (`search::tests`, parity `search-error-*`). |
 | CSV import row errors | a row's violations in Hibernate Validator's hash-set order | declaration order (parse failures first) | Order within a row is not observed; parity sorts them (`sort_errors`). |
 | `GET /api/v1/products/{id}` refused by `Accept` | 406 also carries the `ETag` | 406 without `ETag` | Nobody reads the tag of a 406. |
+| JSON text layout | Jackson's `DefaultPrettyPrinter` under `local`, `docker` and `server` (`"key" : value`, `[ 1 ]`, `{ }`), compact under `aitesters`; doubles as `Double.toString` (`1.0E7`); `\u001F` upper-case escapes | compact `serde_json` output in every profile (also the `email` queue payload and `email_event.payload`); doubles in `serde_json`'s form; decimals keep their scale | Every consumer parses JSON; the l20 course and e2e assert values, not layout (`json::tests`, parity compares by parsed value). |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`

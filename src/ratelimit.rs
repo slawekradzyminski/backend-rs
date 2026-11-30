@@ -338,8 +338,8 @@ mod tests {
         let vars = [
             ("SPRING_PROFILES_ACTIVE", "local"),
             ("SECURITY_RATE_LIMIT_ENABLED", "true"),
-            ("SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_CAPACITY", capacity),
-            ("SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_WINDOW", "1s"),
+            ("SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY", capacity),
+            ("SECURITY_RATE_LIMIT_SIGNIN_IP_WINDOW", "1s"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))

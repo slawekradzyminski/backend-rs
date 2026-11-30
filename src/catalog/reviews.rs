@@ -257,11 +257,7 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
         .iter()
         .map(|row| Review::from_row(row).map(|r| r.dto(false)))
         .collect::<Result<Vec<_>, _>>()?;
-    json(
-        &state,
-        &headers,
-        &super::PageDto::new(content, page, size, total),
-    )
+    json(&headers, &super::PageDto::new(content, page, size, total))
 }
 
 /// `ReviewSummaryDto`.
@@ -319,7 +315,7 @@ async fn summary(
         review_count: total,
         distribution,
     };
-    json(&state, &headers, &body)
+    json(&headers, &body)
 }
 
 /// `MyReviewDto`.
@@ -358,7 +354,7 @@ async fn get_mine(
         }
     };
     conn.commit().await?;
-    json(&state, &headers, &body)
+    json(&headers, &body)
 }
 
 async fn create(
@@ -403,7 +399,7 @@ async fn create(
         .filter(|review| review.id == review_id)
         .ok_or(ApiError::Internal)?;
     tx.commit().await?;
-    json_status(&state, &headers, StatusCode::CREATED, &review.dto(true))
+    json_status(&headers, StatusCode::CREATED, &review.dto(true))
 }
 
 /// Writes a review as Hibernate flushes it: only when a value changed, then `updated_at` moves.
@@ -465,7 +461,7 @@ async fn update_mine(
     review.moderated_by = None;
     write_review(&mut tx, &stored, &mut review).await?;
     tx.commit().await?;
-    json(&state, &headers, &review.dto(true))
+    json(&headers, &review.dto(true))
 }
 
 async fn delete_mine(
@@ -521,11 +517,7 @@ async fn moderation_queue(
         .iter()
         .map(|row| Review::from_row(row).map(|r| r.dto(true)))
         .collect::<Result<Vec<_>, _>>()?;
-    json(
-        &state,
-        &headers,
-        &super::PageDto::new(content, page, size, total),
-    )
+    json(&headers, &super::PageDto::new(content, page, size, total))
 }
 
 async fn moderate(
@@ -579,5 +571,5 @@ async fn moderate(
     review.moderated_by = Some(moderator);
     write_review(&mut tx, &stored, &mut review).await?;
     tx.commit().await?;
-    json(&state, &headers, &review.dto(true))
+    json(&headers, &review.dto(true))
 }

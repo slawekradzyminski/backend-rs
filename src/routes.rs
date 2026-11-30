@@ -50,9 +50,8 @@ fn join(methods: &[Method], separator: &str) -> String {
 /// Spring MVC's answer when no handler took the request (axum's fallback and its
 /// method-not-allowed fallback both end here).
 fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
-    let style = state.json_style();
     let Some(methods) = state.routes.allowed(path) else {
-        return style.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
+        return crate::error::message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
     };
     if method == Method::OPTIONS {
         // `HttpOptionsHandler`: the declared methods, HEAD with GET, and OPTIONS.
@@ -81,9 +80,9 @@ fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
         // Another mapping should have taken it: two patterns match and the router picked the
         // other one. Every such pair must be registered on both paths.
         tracing::error!("No handler for {method} {path} although a mapping declares it");
-        return style.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
+        return crate::error::message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
     }
-    let mut response = style.message(
+    let mut response = crate::error::message(
         StatusCode::METHOD_NOT_ALLOWED,
         &format!("Method {method} is not supported for this endpoint"),
     );
@@ -154,17 +153,16 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
 }
 
 async fn secured(state: AppState, request: Request, next: Next) -> Response {
-    let style = state.json_style();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if let Some(rejected) = firewall::trace(&method, style, &path) {
+    if let Some(rejected) = firewall::trace(&method, &path) {
         return rejected;
     }
     // ServiceTokenFilter sits in front of Spring Security (and its firewall).
     if let Some(rejected) = internal::filter(&state.service_tokens, &path, request.headers()) {
         return rejected;
     }
-    if let Some(rejected) = firewall::strict(&method, &path, style) {
+    if let Some(rejected) = firewall::strict(&method, &path) {
         return rejected;
     }
     let mut response = match security::cors(&state.config, &method, &path, request.headers()) {
@@ -189,7 +187,6 @@ async fn authenticated(
     method: &Method,
     path: &str,
 ) -> Response {
-    let style = state.json_style();
     if let Some(redirect) = security::logout_filter(&state.config, method, path, request.headers())
     {
         return redirect;
@@ -225,7 +222,7 @@ async fn authenticated(
     match response.extensions().get::<Pending>() {
         // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
         Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
-        Some(Pending(failure)) => failure.render(style, path),
+        Some(Pending(failure)) => failure.render(path),
         None => response,
     }
 }

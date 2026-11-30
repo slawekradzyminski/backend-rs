@@ -135,23 +135,18 @@ fn path_username(uri: &Uri) -> String {
 }
 
 /// A JSON success body after content negotiation.
-pub(crate) fn json<T: Serialize>(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &T,
-) -> ApiResult<Response> {
-    json_status(state, headers, StatusCode::OK, body)
+pub(crate) fn json<T: Serialize>(headers: &HeaderMap, body: &T) -> ApiResult<Response> {
+    json_status(headers, StatusCode::OK, body)
 }
 
 /// [`json`] with another success status (201).
 pub(crate) fn json_status<T: Serialize>(
-    state: &AppState,
     headers: &HeaderMap,
     status: StatusCode,
     body: &T,
 ) -> ApiResult<Response> {
     let content_type = body::negotiate_json(headers).ok_or_else(body::not_acceptable)?;
-    let mut response = state.json_style().response(status, body);
+    let mut response = crate::error::response(status, body);
     if content_type != crate::error::APPLICATION_JSON
         && let Ok(value) = axum::http::HeaderValue::from_str(&content_type)
     {
@@ -321,7 +316,7 @@ async fn sign_in(
         response.refresh_token = Some(tokens::create(&mut tx, &state.config.jwt, user.id).await?);
     }
     tx.commit().await?;
-    json(&state, &headers, &response)
+    json(&headers, &response)
 }
 
 async fn refresh(
@@ -344,7 +339,6 @@ async fn refresh(
     let roles = store::roles_of(&mut conn, user_id).await?;
     let token = state.jwt.create_token(&username, &roles, version);
     json(
-        &state,
         &headers,
         &TokenRefreshResponse {
             token,
@@ -374,7 +368,7 @@ async fn me(
     let caller = caller(&principal)?;
     let mut conn = state.pool.acquire().await?;
     let user = who_am_i(&mut conn, caller).await?;
-    json(&state, &headers, &UserResponse::from(&user))
+    json(&headers, &UserResponse::from(&user))
 }
 
 async fn list_users(
@@ -390,7 +384,7 @@ async fn list_users(
         .iter()
         .map(|user| UserResponse::for_viewer(user, &caller.username, admin))
         .collect();
-    json(&state, &headers, &body)
+    json(&headers, &body)
 }
 
 async fn get_user(
@@ -408,7 +402,6 @@ async fn get_user(
         .ok_or_else(user_not_found)?;
     let caller = caller(&principal)?;
     json(
-        &state,
         &headers,
         &UserResponse::for_viewer(&user, &caller.username, caller.is_admin()),
     )
@@ -466,7 +459,7 @@ async fn edit_user(
         last_name,
         ..existing
     };
-    json(&state, &headers, &UserResponse::from(&updated))
+    json(&headers, &UserResponse::from(&updated))
 }
 
 /// `UserDeletion.forget`: one retry when PostgreSQL aborts the deletion over a lock.
@@ -634,22 +627,15 @@ async fn effective_prompt(
     })
 }
 
-fn prompt_response(
-    state: &AppState,
-    headers: &HeaderMap,
-    prompt: Prompt,
-    text: String,
-) -> ApiResult<Response> {
+fn prompt_response(headers: &HeaderMap, prompt: Prompt, text: String) -> ApiResult<Response> {
     match prompt {
         Prompt::Chat => json(
-            state,
             headers,
             &ChatSystemPrompt {
                 chat_system_prompt: text,
             },
         ),
         Prompt::Tool => json(
-            state,
             headers,
             &ToolSystemPrompt {
                 tool_system_prompt: text,
@@ -667,7 +653,7 @@ async fn read_prompt(
     let caller = caller(principal)?;
     let mut conn = state.pool.acquire().await?;
     let text = effective_prompt(&mut conn, caller, prompt).await?;
-    prompt_response(state, headers, prompt, text)
+    prompt_response(headers, prompt, text)
 }
 
 async fn write_prompt(
@@ -689,7 +675,7 @@ async fn write_prompt(
     tx.commit().await?;
     let mut conn = state.pool.acquire().await?;
     let text = effective_prompt(&mut conn, caller, prompt).await?;
-    prompt_response(state, headers, prompt, text)
+    prompt_response(headers, prompt, text)
 }
 
 async fn get_chat_prompt(
@@ -757,7 +743,7 @@ async fn email_events(
             failure_reason: row.try_get("failure_reason").map_err(ApiError::from)?,
         });
     }
-    json(&state, &headers, &events)
+    json(&headers, &events)
 }
 
 /// `UserIdentityReport.issues`.
@@ -774,7 +760,7 @@ async fn identity_issues(
         return Err(body::not_acceptable());
     }
     let rows = store::identity_columns(&state.pool).await?;
-    json(&state, &headers, &identity_report(&rows))
+    json(&headers, &identity_report(&rows))
 }
 
 /// The report over `(id, username, email)` rows ordered by id.

@@ -31,7 +31,7 @@ use crate::routing::{Access, Routes};
 pub(crate) const ACTUATOR_JSON: &str = "application/vnd.spring-boot.actuator.v3+json";
 
 fn actuator<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let mut response = (status, crate::json::to_bytes(body, false)).into_response();
+    let mut response = (status, crate::json::to_bytes(body)).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(ACTUATOR_JSON),

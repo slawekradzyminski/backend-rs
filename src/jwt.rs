@@ -180,28 +180,22 @@ impl JwtKeys {
             iat: u64,
             exp: u64,
         }
-        let header = crate::json::to_bytes(
-            &Header {
-                kid: &self.kid,
-                alg: "RS256",
-            },
-            false,
-        );
-        let payload = crate::json::to_bytes(
-            &Payload {
-                sub: username,
-                auth: roles
-                    .iter()
-                    .map(|role| Authority {
-                        authority: role.authority(),
-                    })
-                    .collect(),
-                ver: token_version,
-                iat: now_millis / 1000,
-                exp: now_millis.saturating_add(self.validity_millis) / 1000,
-            },
-            false,
-        );
+        let header = crate::json::to_bytes(&Header {
+            kid: &self.kid,
+            alg: "RS256",
+        });
+        let payload = crate::json::to_bytes(&Payload {
+            sub: username,
+            auth: roles
+                .iter()
+                .map(|role| Authority {
+                    authority: role.authority(),
+                })
+                .collect(),
+            ver: token_version,
+            iat: now_millis / 1000,
+            exp: now_millis.saturating_add(self.validity_millis) / 1000,
+        });
         let signing_input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header),

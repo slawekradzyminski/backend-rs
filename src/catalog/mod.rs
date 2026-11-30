@@ -474,7 +474,7 @@ async fn list_products(State(state): State<AppState>, headers: HeaderMap) -> Api
         .iter()
         .map(|row| Product::from_row(row).map(|p| ProductDto::from(&p)))
         .collect::<Result<Vec<_>, _>>()?;
-    json(&state, &headers, &products)
+    json(&headers, &products)
 }
 
 fn etag(version: i64) -> HeaderValue {
@@ -623,7 +623,7 @@ async fn get_product(
             .insert(header::ETAG, etag(product.version));
         return Ok(response);
     }
-    let mut response = json(&state, &headers, &ProductDto::from(&product))?;
+    let mut response = json(&headers, &ProductDto::from(&product))?;
     response
         .headers_mut()
         .insert(header::ETAG, etag(product.version));
@@ -639,12 +639,7 @@ async fn create_product(
     let fields = ProductFields::bind(&object)?;
     fields.create_violations().finish()?;
     let created = create(&state, NewProduct::from_valid(fields), "admin").await?;
-    json_status(
-        &state,
-        &headers,
-        StatusCode::CREATED,
-        &ProductDto::from(&created),
-    )
+    json_status(&headers, StatusCode::CREATED, &ProductDto::from(&created))
 }
 
 /// `ProductService.createProduct`: the product and its `INITIAL_STOCK` command in one
@@ -675,7 +670,7 @@ async fn update_product(
     fields.validate_update()?;
     let expected = parse_if_match(header_text(&headers, header::IF_MATCH).as_deref())?;
     let product = update(&state, id, fields, expected).await?;
-    let mut response = json(&state, &headers, &ProductDto::from(&product))?;
+    let mut response = json(&headers, &ProductDto::from(&product))?;
     response
         .headers_mut()
         .insert(header::ETAG, etag(product.version));

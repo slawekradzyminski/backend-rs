@@ -396,8 +396,6 @@ pub struct Config {
     pub flyway: FlywayConfig,
     pub grpc: GrpcConfig,
     pub graphql: GraphqlConfig,
-    /// `spring.jackson.serialization.indent-output`.
-    pub indent_output: bool,
     pub multipart_max_file_size: u64,
     pub multipart_max_request_size: u64,
     pub logging: LoggingConfig,
@@ -607,7 +605,6 @@ impl Config {
                 graphiql_enabled: p.boolean("spring.graphql.graphiql.enabled", false)?,
                 graphiql_path: p.string("spring.graphql.graphiql.path", "/graphiql")?,
             },
-            indent_output: p.boolean("spring.jackson.serialization.indent-output", false)?,
             multipart_max_file_size: p.size("spring.servlet.multipart.max-file-size", "1MB")?,
             multipart_max_request_size: p
                 .size("spring.servlet.multipart.max-request-size", "10MB")?,
@@ -1034,7 +1031,6 @@ mod tests {
         assert_eq!(config.datasource.login_timeout, Duration::from_secs(30));
         assert_eq!(config.datasource.maximum_pool_size, 10);
         assert!(config.flyway.baseline_on_migrate);
-        assert!(config.indent_output);
         assert!(config.password_reset.expose_token_in_response);
         assert_eq!(config.email.transport, EmailTransport::LocalOutbox);
         assert!(config.seed_demo_data);
@@ -1083,7 +1079,6 @@ mod tests {
             ("EVENTS_TRANSPORT", "broker"),
         ]);
         assert_eq!(config.profiles, ["graphql", "grpc", "docker", "server"]);
-        assert!(config.indent_output);
         assert!(config.traffic.legacy_public_access);
         assert!(config.traffic.obfuscate_emails);
         assert!(config.jwt.refresh_legacy_uuid_format);
@@ -1108,7 +1103,6 @@ mod tests {
     #[test]
     fn aitesters_is_compact_and_needs_the_outbox_key() {
         let config = config(&[("SPRING_PROFILES_ACTIVE", "aitesters")]);
-        assert!(!config.indent_output);
         assert_eq!(config.datasource.username, "aitesters");
         assert_eq!(config.datasource.password, "");
         assert_eq!(config.management.exposure, ["health", "info", "prometheus"]);
@@ -1221,7 +1215,6 @@ mod tests {
             ("ACTIVEMQ_DESTINATION", "email"),
         ]);
         assert_eq!(config.server.port, 8080);
-        assert!(!config.indent_output);
     }
 
     #[test]

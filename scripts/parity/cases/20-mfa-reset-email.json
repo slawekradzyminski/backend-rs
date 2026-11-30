@@ -1308,7 +1308,7 @@
  },
  {
   "name": "reset-forgot-user-events",
-  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-forgot-email-upper-case",
@@ -1336,7 +1336,7 @@
  },
  {
   "name": "reset-forgot-username-events",
-  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-email-events",
@@ -1471,7 +1471,7 @@
  },
  {
   "name": "reset-reset-ok-events",
-  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser05' ORDER BY e.id"
  },
  {
   "name": "reset-reset-again",
@@ -1753,7 +1753,7 @@
  },
  {
   "name": "email-events-rows",
-  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser06' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'mfauser06' ORDER BY e.id"
  },
  {
   "name": "email-admin-system-template",
@@ -1768,7 +1768,7 @@
  },
  {
   "name": "email-admin-events-rows",
-  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'admin' ORDER BY e.id"
+  "db": "SELECT e.type, e.recipient_email, e.destination, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g') FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'admin' ORDER BY e.id"
  },
  {
   "name": "email-get",
@@ -2050,7 +2050,7 @@
  },
  {
   "name": "retry-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
+  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
   "profiles": [
    "local:emailretry"
   ]
@@ -2086,7 +2086,7 @@
  },
  {
   "name": "retry-failed-due-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
+  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
   "profiles": [
    "local:emailretry"
   ]
@@ -2108,7 +2108,7 @@
  },
  {
   "name": "retry-exhausted-events",
-  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
+  "db": "SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, e.failure_reason, e.request_id, CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{36}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{32}-[0-9a-f]{16}-01$', regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{43}', 'token=<token>', 'g'), e.created_at = e.updated_at FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = 'client' ORDER BY e.id",
   "profiles": [
    "local:emailretry"
   ]

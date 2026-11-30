@@ -453,7 +453,7 @@ mod tests {
         let parsed = parse_ledger_movement(&value).unwrap();
         assert_eq!(parsed.ledger_version, Some(4));
         assert_eq!(parsed.movement.kind, Some("ADMIN_ADJUSTMENT"));
-        let json = crate::json::to_string(&parsed.movement, false);
+        let json = crate::json::to_string(&parsed.movement);
         assert_eq!(
             json,
             r#"{"id":3,"productId":9,"orderId":null,"type":"ADMIN_ADJUSTMENT","delta":-2,"quantityAfter":8,"actor":"admin","reason":"Count","requestId":"6f1c3f0e-1111-4222-8333-444455556666","createdAt":"2026-11-30T10:00:00.1"}"#

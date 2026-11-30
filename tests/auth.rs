@@ -26,7 +26,7 @@ async fn seeded_users_sign_in_and_tokens_are_revoked_by_logout() {
     let token = json_field(&signin, "token");
     let refresh = json_field(&signin, "refreshToken");
     assert_eq!(refresh.len(), 43);
-    assert!(signin.text().contains("\"roles\" : [ \"ROLE_CLIENT\" ]"));
+    assert!(signin.text().contains("\"roles\":[\"ROLE_CLIENT\"]"));
     let me = request(
         &app,
         "GET",
@@ -35,7 +35,7 @@ async fn seeded_users_sign_in_and_tokens_are_revoked_by_logout() {
     )
     .await;
     assert_eq!(me.status, 200);
-    assert!(me.text().contains("\"email\" : \"alice.smith@yahoo.com\""));
+    assert!(me.text().contains("\"email\":\"alice.smith@yahoo.com\""));
 
     // Rotation, then a replay of the rotated token revokes the whole family.
     let body = format!(r#"{{"refreshToken":"{refresh}"}}"#);
@@ -44,10 +44,7 @@ async fn seeded_users_sign_in_and_tokens_are_revoked_by_logout() {
     let successor = json_field(&rotated, "refreshToken");
     let replay = send_json(&app, "POST", "/api/v1/users/refresh", None, &body).await;
     assert_eq!(replay.status, 401);
-    assert_eq!(
-        replay.text(),
-        "{\n  \"message\" : \"Invalid refresh token\"\n}"
-    );
+    assert_eq!(replay.text(), "{\"message\":\"Invalid refresh token\"}");
     let after = send_json(
         &app,
         "POST",
@@ -109,7 +106,7 @@ async fn a_deleted_users_token_answers_500_everywhere() {
         r#"{"username":"forgetme","password":"password123"}"#,
     )
     .await;
-    assert!(signin.text().contains("\"email\" : \"forget@example.com\""));
+    assert!(signin.text().contains("\"email\":\"forget@example.com\""));
     let token = json_field(&signin, "token");
     let path = "/api/v1/users/forgetme/right-to-be-forgotten";
     let auth = format!("Bearer {token}");
@@ -222,7 +219,7 @@ async fn validation_and_authorization_follow_java() {
 async fn rate_limits_answer_429_after_the_capacity() {
     let Some(app) = seeded_app(&[
         ("SECURITY_RATE_LIMIT_ENABLED", "true"),
-        ("SECURITY_RATE_LIMIT_POLICIES_SIGNUP_IP_CAPACITY", "1"),
+        ("SECURITY_RATE_LIMIT_SIGNUP_IP_CAPACITY", "1"),
     ])
     .await
     else {
@@ -248,7 +245,7 @@ async fn rate_limits_answer_429_after_the_capacity() {
     assert_eq!(blocked.status, 429);
     assert_eq!(
         blocked.text(),
-        "{\n  \"message\" : \"Too many requests. Please try again later.\"\n}"
+        "{\"message\":\"Too many requests. Please try again later.\"}"
     );
     assert!(blocked.headers.get("retry-after").is_none());
 }
@@ -273,7 +270,11 @@ async fn the_internal_api_needs_a_service_token() {
     )
     .await;
     assert_eq!(jwks.status, 200);
-    assert!(jwks.text().starts_with("{\n  \"keys\" : [ {\n    \"kty\" : \"RSA\",\n    \"use\" : \"sig\",\n    \"alg\" : \"RS256\",\n    \"kid\" : \""));
+    assert!(
+        jwks.text().starts_with(
+            "{\"keys\":[{\"kty\":\"RSA\",\"use\":\"sig\",\"alg\":\"RS256\",\"kid\":\""
+        )
+    );
     // The payment callback path accepts only the payment service's token.
     let other_caller = request(
         &app,

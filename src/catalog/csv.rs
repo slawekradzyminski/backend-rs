@@ -347,7 +347,7 @@ async fn import(
     } else {
         StatusCode::BAD_REQUEST
     };
-    json_status(&state, &headers, status, &report)
+    json_status(&headers, status, &report)
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {

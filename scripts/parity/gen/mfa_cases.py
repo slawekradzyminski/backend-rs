@@ -207,7 +207,7 @@ TOKEN = ("SELECT length(t.token_hash), t.consumed_at IS NULL, t.request_ip IS NO
 EVENTS_EXACT = ("SELECT e.type, e.status, e.recipient_email, e.destination, e.attempts, e.next_attempt_at IS NULL, "
           "e.failure_reason, e.request_id, "
           "CASE WHEN e.correlation_request_id ~ '^[0-9a-f-]{{36}}$' THEN '<generated>' ELSE e.correlation_request_id END, e.traceparent ~ '^00-[0-9a-f]{{32}}-[0-9a-f]{{16}}-01$', "
-          "regexp_replace(e.payload, 'token=[A-Za-z0-9_-]{{43}}', 'token=<token>', 'g'), e.created_at = e.updated_at "
+          "regexp_replace(e.payload::jsonb::text, 'token=[A-Za-z0-9_-]{{43}}', 'token=<token>', 'g'), e.created_at = e.updated_at "
           "FROM email_event e JOIN app_user u ON u.id = e.user_id WHERE u.username = '{u}' ORDER BY e.id")
 # Outside the retry variant the random training delay decides when an event is sent or fails,
 # so the delivery columns are left out.

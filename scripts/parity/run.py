@@ -52,6 +52,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -115,20 +116,20 @@ NORMALISE = [
 VARIANTS = {
     "ratelimit": {
         "SECURITY_RATE_LIMIT_ENABLED": "true",
-        "SECURITY_RATE_LIMIT_POLICIES_SIGNUP_IP_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_CAPACITY": "6",
-        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_USERNAME_CAPACITY": "3",
-        "SECURITY_RATE_LIMIT_POLICIES_SIGNIN_IP_USERNAME_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_REFRESH_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_SIGNUP_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY": "6",
+        "SECURITY_RATE_LIMIT_SIGNIN_USERNAME_CAPACITY": "3",
+        "SECURITY_RATE_LIMIT_SIGNIN_IP_USERNAME_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_REFRESH_IP_CAPACITY": "2",
     },
     "sharedkey": {},
     "mfaratelimit": {
         "SECURITY_RATE_LIMIT_ENABLED": "true",
-        "SECURITY_RATE_LIMIT_POLICIES_MFA_USER_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_MFA_IP_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_PASSWORD_FORGOT_IDENTIFIER_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_PASSWORD_RESET_IP_CAPACITY": "2",
-        "SECURITY_RATE_LIMIT_POLICIES_EMAIL_USER_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_MFA_USER_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_MFA_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_PASSWORD_FORGOT_IDENTIFIER_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_PASSWORD_RESET_IP_CAPACITY": "2",
+        "SECURITY_RATE_LIMIT_EMAIL_USER_CAPACITY": "2",
     },
     "emailretry": {
         "APP_EMAIL_RETRY_INTERVAL": "PT1S",
@@ -218,6 +219,7 @@ def shared_key():
 
 
 def start_java(profile, db_alias):
+    require_free_port(PORTS["java"])
     env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
     env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['java-ledger']}"
     args = ["run", "-d", "--name", f"{PREFIX}-java", "--network", NETWORK,
@@ -232,7 +234,17 @@ class RustProcess:
     log = None
 
 
+def require_free_port(port):
+    """Refuses to start when something already listens on `port`: a leftover backend from an
+    interrupted run would otherwise answer the health check and every case in its place."""
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise SystemExit(f"port {port} is already in use (a leftover backend-rs from an "
+                             "interrupted run?); stop it first")
+
+
 def start_rust(profile, db_alias, db_host_port):
+    require_free_port(PORTS["rust"])
     if RUST_IMAGE:
         env = profile_env(profile, f"jdbc:postgresql://{db_alias}:5432/testdb")
         env["WAREHOUSE_URL"] = f"http://host.docker.internal:{PORTS['rust-ledger']}"
@@ -660,7 +672,8 @@ def cross_checks():
 
     jwks = {side: send(side, "GET", "/internal/v1/jwks.json",
                        {"X-Service-Token": "local-warehouse-token"}, None)[2] for side in ("java", "rust")}
-    check("jwks identical with the shared key", jwks["java"] == jwks["rust"], jwks["java"][:80])
+    check("jwks identical with the shared key", json.loads(jwks["java"]) == json.loads(jwks["rust"]),
+          jwks["java"][:80])
     login = '{"username":"client","password":"client"}'
     for issuer, verifier in (("java", "rust"), ("rust", "java")):
         status, _, content = send(issuer, "POST", "/api/v1/users/signin",
@@ -669,7 +682,7 @@ def cross_checks():
         me = {side: send(side, "GET", "/api/v1/users/me", {"Authorization": f"Bearer {token}"}, None)
               for side in (issuer, verifier)}
         check(f"{issuer} token accepted by {verifier}",
-              me[verifier][0] == 200 and me[verifier][2] == me[issuer][2], f"{me[verifier][0]}")
+              me[verifier][0] == 200 and json.loads(me[verifier][2]) == json.loads(me[issuer][2]), f"{me[verifier][0]}")
     # A user signed up on Java: its row and bcrypt hash copied into Rust's database.
     signup = ('{"username":"crossuser","email":"cross@example.com","password":"cross-password-1",'
               '"firstName":"Cross","lastName":"Checker"}')

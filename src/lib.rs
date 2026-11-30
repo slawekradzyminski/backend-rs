@@ -46,7 +46,6 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::email::Emails;
-use crate::error::JsonStyle;
 use crate::internal::ServiceTokenGuard;
 use crate::jwt::JwtKeys;
 use crate::mfa::crypto::MfaEncryptor;
@@ -140,13 +139,5 @@ impl AppState {
         // `initialStockAfterCommit` asks; then the scheduled retry.
         self.stock.dispatch_soon();
         self.stock.start();
-    }
-
-    /// How Jackson prints bodies in this profile.
-    #[must_use]
-    pub(crate) fn json_style(&self) -> JsonStyle {
-        JsonStyle {
-            pretty: self.config.indent_output,
-        }
     }
 }

@@ -107,7 +107,6 @@ async fn export(
         .then(|| items.last().map(|item| item.product_id))
         .flatten();
     json(
-        &state,
         &headers,
         &Export {
             items,
@@ -233,7 +232,6 @@ async fn levels(
     }
     tx.commit().await?;
     json(
-        &state,
         &headers,
         &serde_json::json!({ "applied": applied, "ignored": total - applied }),
     )
@@ -343,7 +341,7 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
         .iter()
         .map(|row| Product::from_row(row).map(|p| item_of(&p, threshold)))
         .collect::<Result<Vec<_>, _>>()?;
-    json(&state, &headers, &PageDto::new(content, page, size, total))
+    json(&headers, &PageDto::new(content, page, size, total))
 }
 
 async fn item(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
@@ -354,7 +352,7 @@ async fn item(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
     let product = find_product(&mut conn, id)
         .await?
         .ok_or_else(|| DomainError::NotFound("Product not found".into()))?;
-    json(&state, &headers, &item_of(&product, threshold))
+    json(&headers, &item_of(&product, threshold))
 }
 
 async fn adjust(
@@ -391,7 +389,7 @@ async fn adjust(
     v.finish()?;
     let actor = caller(&principal)?.username.clone();
     let movement = adjust_stock(&state, id, delta, reason, request_id, &actor).await?;
-    json_status(&state, &headers, StatusCode::CREATED, &movement)
+    json_status(&headers, StatusCode::CREATED, &movement)
 }
 
 async fn movements(
@@ -420,7 +418,7 @@ async fn movements(
             ..
         }) => return Err(DomainError::Conflict(message).into()),
         Err(LedgerError::Rejected { message: None, .. }) => {
-            return Ok(state.json_style().response(
+            return Ok(crate::error::response(
                 StatusCode::CONFLICT,
                 &serde_json::json!({ "message": null }),
             ));
@@ -429,7 +427,7 @@ async fn movements(
             return Err(DomainError::Unavailable(crate::stock::ledger::UNAVAILABLE.into()).into());
         }
     };
-    json(&state, &headers, &page_dto)
+    json(&headers, &page_dto)
 }
 
 #[cfg(test)]

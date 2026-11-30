@@ -133,7 +133,7 @@ async fn unknown_paths_need_authentication_first() {
     let reply = get(&app, "/swagger-ui/nope", &[]).await;
     assert_eq!(reply.status, 404);
     assert_eq!(reply.header("content-type"), Some("application/json"));
-    assert_eq!(reply.text(), "{\n  \"message\" : \"Resource not found\"\n}");
+    assert_eq!(reply.text(), "{\"message\":\"Resource not found\"}");
 }
 
 #[tokio::test]
@@ -144,7 +144,7 @@ async fn wrong_methods_get_405_with_allow_and_options_the_mapping() {
     assert_eq!(reply.header("allow"), Some("GET"));
     assert_eq!(
         reply.text(),
-        "{\n  \"message\" : \"Method POST is not supported for this endpoint\"\n}"
+        "{\"message\":\"Method POST is not supported for this endpoint\"}"
     );
     let reply = request(&app, "OPTIONS", "/actuator/health", &[]).await;
     assert_eq!(reply.status, 200);
@@ -160,7 +160,7 @@ async fn wrong_methods_get_405_with_allow_and_options_the_mapping() {
     let reply = request(&app, "FOO", "/actuator/health", &[]).await;
     assert_eq!(reply.status, 400);
     assert!(reply.header("allow").is_none());
-    assert!(reply.text().contains("\"error\" : \"Bad Request\""));
+    assert!(reply.text().contains("\"error\":\"Bad Request\""));
 }
 
 #[tokio::test]

@@ -116,7 +116,7 @@ pub(crate) fn ecs_line(
         line.insert("requestId".into(), Value::String(ids.request_id.clone()));
     }
     line.insert("ecs".into(), json!({ "version": "8.11" }));
-    crate::json::to_string(&Value::Object(line), false)
+    crate::json::to_string(&Value::Object(line))
 }
 
 /// The formats of the console and the file.

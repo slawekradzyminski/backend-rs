@@ -1,6 +1,6 @@
 //! Error responses in every shape the Java backend produces (`docs/contract/rest.md` 1.3/1.4):
 //!
-//! 1. `ErrorDto` `{"message": ...}` printed by Jackson (pretty or compact per profile);
+//! 1. `ErrorDto` `{"message": ...}`;
 //! 2. the validation map `{"field": "message", ...}`;
 //! 3. the argument error `{"error": ...}`;
 //! 4. the security filter's hand-written text block (`ErrorResponseDefinition`), always
@@ -30,73 +30,61 @@ pub(crate) const INTERNAL_ERROR: &str = "Internal server error";
 pub(crate) const DATABASE_UNAVAILABLE: &str = "Database unavailable";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
-/// How Jackson prints a response body (`spring.jackson.serialization.indent-output`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct JsonStyle {
-    pub pretty: bool,
+/// A Jackson-printed `application/json` response.
+pub(crate) fn response<T: Serialize + ?Sized>(status: StatusCode, body: &T) -> Response {
+    with_type(status, APPLICATION_JSON, json::to_bytes(body).into())
 }
 
-impl JsonStyle {
-    /// A Jackson-printed `application/json` response.
-    pub(crate) fn response<T: Serialize + ?Sized>(self, status: StatusCode, body: &T) -> Response {
-        with_type(
-            status,
-            APPLICATION_JSON,
-            json::to_bytes(body, self.pretty).into(),
-        )
+/// `ErrorDto`: `{"message": ...}`.
+#[must_use]
+pub(crate) fn message(status: StatusCode, message: &str) -> Response {
+    #[derive(Serialize)]
+    struct ErrorDto<'a> {
+        message: &'a str,
     }
+    response(status, &ErrorDto { message })
+}
 
-    /// `ErrorDto`: `{"message": ...}`.
-    #[must_use]
-    pub(crate) fn message(self, status: StatusCode, message: &str) -> Response {
-        #[derive(Serialize)]
-        struct ErrorDto<'a> {
-            message: &'a str,
-        }
-        self.response(status, &ErrorDto { message })
+/// The validation map, in the given (already priority-sorted) key order.
+#[must_use]
+pub(crate) fn validation(errors: &[(String, String)]) -> Response {
+    let mut map = Map::new();
+    for (field, message) in errors {
+        map.entry(field.clone())
+            .or_insert_with(|| Value::String(message.clone()));
     }
+    response(StatusCode::BAD_REQUEST, &Value::Object(map))
+}
 
-    /// The validation map, in the given (already priority-sorted) key order.
-    #[must_use]
-    pub(crate) fn validation(self, errors: &[(String, String)]) -> Response {
-        let mut map = Map::new();
-        for (field, message) in errors {
-            map.entry(field.clone())
-                .or_insert_with(|| Value::String(message.clone()));
-        }
-        self.response(StatusCode::BAD_REQUEST, &Value::Object(map))
+/// The argument error: `{"error": ...}` with 400.
+#[must_use]
+pub(crate) fn argument(message: &str) -> Response {
+    #[derive(Serialize)]
+    struct ArgumentError<'a> {
+        error: &'a str,
     }
+    response(StatusCode::BAD_REQUEST, &ArgumentError { error: message })
+}
 
-    /// The argument error: `{"error": ...}` with 400.
-    #[must_use]
-    pub(crate) fn argument(self, message: &str) -> Response {
-        #[derive(Serialize)]
-        struct ArgumentError<'a> {
-            error: &'a str,
-        }
-        self.response(StatusCode::BAD_REQUEST, &ArgumentError { error: message })
+/// Spring Boot's `/error` body. Boot 4 ignores the `server.error.include-*` properties the
+/// profiles still set, so `message` never appears (observed under `local`, which sets
+/// `include-message: always`).
+#[must_use]
+pub(crate) fn boot_error(status: StatusCode, path: &str) -> Response {
+    #[derive(Serialize)]
+    struct BootError<'a> {
+        timestamp: String,
+        status: u16,
+        error: &'a str,
+        path: &'a str,
     }
-
-    /// Spring Boot's `/error` body. Boot 4 ignores the `server.error.include-*` properties the
-    /// profiles still set, so `message` never appears (observed under `local`, which sets
-    /// `include-message: always`).
-    #[must_use]
-    pub(crate) fn boot_error(self, status: StatusCode, path: &str) -> Response {
-        #[derive(Serialize)]
-        struct BootError<'a> {
-            timestamp: String,
-            status: u16,
-            error: &'a str,
-            path: &'a str,
-        }
-        let body = BootError {
-            timestamp: json::format_date(chrono::Utc::now()),
-            status: status.as_u16(),
-            error: status.canonical_reason().unwrap_or(""),
-            path,
-        };
-        self.response(status, &body)
-    }
+    let body = BootError {
+        timestamp: json::format_date(chrono::Utc::now()),
+        status: status.as_u16(),
+        error: status.canonical_reason().unwrap_or(""),
+        path,
+    };
+    response(status, &body)
 }
 
 fn with_type(status: StatusCode, content_type: &'static str, body: Body) -> Response {
@@ -217,29 +205,29 @@ impl ApiError {
         ApiError::Custom(status, message.to_owned())
     }
 
-    /// The response in `style`; `path` is used by the `/error` body.
+    /// The response; `path` is used by the `/error` body.
     #[must_use]
-    pub(crate) fn render(&self, style: JsonStyle, path: &str) -> Response {
+    pub(crate) fn render(&self, path: &str) -> Response {
         match self {
-            ApiError::Custom(status, message) => style.message(*status, message),
-            ApiError::Validation(errors) => style.validation(errors),
+            ApiError::Custom(status, text) => message(*status, text),
+            ApiError::Validation(errors) => validation(errors),
             ApiError::Unreadable(key, message) => {
                 let mut map = Map::new();
                 map.insert(key.clone(), Value::String(message.clone()));
-                style.response(StatusCode::BAD_REQUEST, &Value::Object(map))
+                response(StatusCode::BAD_REQUEST, &Value::Object(map))
             }
-            ApiError::Argument(message) => style.argument(message),
-            ApiError::BootError(status) => style.boot_error(*status, path),
-            ApiError::Conflict => style.message(
+            ApiError::Argument(message) => argument(message),
+            ApiError::BootError(status) => boot_error(*status, path),
+            ApiError::Conflict => message(
                 StatusCode::CONFLICT,
                 "Operation conflicts with existing data",
             ),
-            ApiError::Concurrent => style.message(
+            ApiError::Concurrent => message(
                 StatusCode::CONFLICT,
                 "Resource was changed concurrently, please retry",
             ),
             ApiError::DatabaseUnavailable => {
-                style.message(StatusCode::SERVICE_UNAVAILABLE, DATABASE_UNAVAILABLE)
+                message(StatusCode::SERVICE_UNAVAILABLE, DATABASE_UNAVAILABLE)
             }
             ApiError::Internal => filter_error(StatusCode::INTERNAL_SERVER_ERROR, INTERNAL_ERROR),
         }
@@ -364,15 +352,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn jackson_bodies_follow_the_profile() {
-        let pretty = JsonStyle { pretty: true };
-        let body = bytes(pretty.message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND)).await;
-        assert_eq!(body, b"{\n  \"message\" : \"Resource not found\"\n}");
-        assert_eq!(body.len(), 38);
-        let compact = JsonStyle { pretty: false };
-        let body = bytes(compact.argument("Malformed JSON request body")).await;
+    async fn json_bodies_are_compact() {
+        let body = bytes(message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND)).await;
+        assert_eq!(body, br#"{"message":"Resource not found"}"#);
+        let body = bytes(argument("Malformed JSON request body")).await;
         assert_eq!(body, br#"{"error":"Malformed JSON request body"}"#);
-        let body = bytes(compact.validation(&[
+        let body = bytes(validation(&[
             ("productId".into(), "must not be null".into()),
             ("quantity".into(), "must not be null".into()),
             ("productId".into(), "ignored".into()),
@@ -386,14 +371,19 @@ mod tests {
 
     #[tokio::test]
     async fn the_boot_error_body_has_four_fields() {
-        let response = JsonStyle { pretty: true }.boot_error(StatusCode::BAD_REQUEST, "//x");
+        let response = boot_error(StatusCode::BAD_REQUEST, "//x");
         assert_eq!(response.headers()[header::CONTENT_TYPE], APPLICATION_JSON);
-        let body = String::from_utf8(bytes(response).await).unwrap();
-        let (head, tail) = body.split_at(17);
-        assert_eq!(head, "{\n  \"timestamp\" :");
-        assert!(tail.ends_with(
-            "Z\",\n  \"status\" : 400,\n  \"error\" : \"Bad Request\",\n  \"path\" : \"//x\"\n}"
-        ));
+        let body: serde_json::Value = serde_json::from_slice(&bytes(response).await).unwrap();
+        let keys: Vec<&str> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["timestamp", "status", "error", "path"]);
+        assert_eq!(body["status"], 400);
+        assert_eq!(body["error"], "Bad Request");
+        assert_eq!(body["path"], "//x");
     }
 
     #[tokio::test]

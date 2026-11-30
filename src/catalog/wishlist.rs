@@ -103,7 +103,7 @@ async fn list(
     .fetch_all(&mut *conn)
     .await?;
     let items = rows.iter().map(item_of).collect::<Result<Vec<_>, _>>()?;
-    json(&state, &headers, &items)
+    json(&headers, &items)
 }
 
 async fn upsert(
@@ -179,7 +179,7 @@ async fn upsert(
     } else {
         StatusCode::OK
     };
-    json_status(&state, &headers, status, &item)
+    json_status(&headers, status, &item)
 }
 
 async fn remove(

@@ -243,7 +243,7 @@ async fn forgot(
         message: FORGOT_MESSAGE,
         token: token.filter(|_| config.expose_token_in_response),
     };
-    let mut response = users::json(&state, &headers, &body)?;
+    let mut response = users::json(&headers, &body)?;
     *response.status_mut() = StatusCode::ACCEPTED;
     Ok(response)
 }

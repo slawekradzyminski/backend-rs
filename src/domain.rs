@@ -96,12 +96,11 @@ impl From<sqlx::Error> for DomainError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{ApiError, JsonStyle};
+    use crate::error::ApiError;
     use axum::http::StatusCode;
 
     #[test]
     fn rest_maps_each_case_to_the_java_status_and_body() {
-        let style = JsonStyle { pretty: false };
         let cases = [
             (DomainError::Invalid("x".into()), 400, r#"{"message":"x"}"#),
             (
@@ -150,7 +149,7 @@ mod tests {
         ];
         for (error, status, body) in cases {
             let api = ApiError::from(error.clone());
-            let response = api.render(style, "/x");
+            let response = api.render("/x");
             assert_eq!(response.status().as_u16(), status, "{error:?}");
             if let ApiError::Custom(_, message) = &api {
                 assert_eq!(format!(r#"{{"message":"{message}"}}"#), body);
@@ -162,7 +161,7 @@ mod tests {
         let internal = ApiError::from(DomainError::Internal("boom".into()));
         assert_eq!(internal, ApiError::Internal);
         assert_eq!(
-            internal.render(style, "/x").status(),
+            internal.render("/x").status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }

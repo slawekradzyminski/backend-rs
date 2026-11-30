@@ -400,13 +400,14 @@ pub(crate) async fn search(
             for (key, message) in errors {
                 map.insert(key.to_owned(), Value::String(message));
             }
-            return Ok(state
-                .json_style()
-                .response(StatusCode::BAD_REQUEST, &Value::Object(map)));
+            return Ok(crate::error::response(
+                StatusCode::BAD_REQUEST,
+                &Value::Object(map),
+            ));
         }
     };
     let result = run(&state, &criteria).await?;
-    crate::users::json(&state, &headers, &result)
+    crate::users::json(&headers, &result)
 }
 
 async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {

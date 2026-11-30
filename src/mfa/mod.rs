@@ -482,7 +482,7 @@ async fn complete_sign_in(
     match outcome {
         Ok(response) => {
             tx.commit().await?;
-            users::json(&state, &headers, &response)
+            users::json(&headers, &response)
         }
         // `noRollbackFor = CustomException`: the counted attempt stays.
         Err(
@@ -523,7 +523,7 @@ async fn status(
             response.unused_recovery_codes = count_unused(&mut conn, id).await?;
         }
     }
-    users::json(&state, &headers, &response)
+    users::json(&headers, &response)
 }
 
 async fn setup(
@@ -585,7 +585,7 @@ async fn setup(
         expires_at: crate::json::format_instant(expires_at),
     };
     tx.commit().await?;
-    users::json(&state, &headers, &response)
+    users::json(&headers, &response)
 }
 
 async fn confirm(
@@ -625,7 +625,6 @@ async fn confirm(
     tokens::delete_for_user(&mut tx, &user.username).await?;
     tx.commit().await?;
     users::json(
-        &state,
         &headers,
         &RecoveryCodesResponse {
             recovery_codes: codes,
@@ -654,7 +653,6 @@ async fn replace_recovery_codes(
     let codes = replace_codes(&mut tx, &state.config.mfa, credential.id).await?;
     tx.commit().await?;
     users::json(
-        &state,
         &headers,
         &RecoveryCodesResponse {
             recovery_codes: codes,

@@ -185,11 +185,9 @@ pub(crate) fn routes(routes: &mut Routes) {
 
 async fn jwks(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !crate::body::accepts_json(&headers) {
-        return crate::body::not_acceptable().render(state.json_style(), "");
+        return crate::body::not_acceptable().render("");
     }
-    state
-        .json_style()
-        .response(StatusCode::OK, &state.jwt.jwks())
+    crate::error::response(StatusCode::OK, &state.jwt.jwks())
 }
 
 #[cfg(test)]
