@@ -91,6 +91,14 @@ case("coupon-create-percent-over", "POST", "/api/v1/admin/coupons",
 case("coupon-create-window", "POST", "/api/v1/admin/coupons",
      {"code": "WINDOW1", "type": "PERCENTAGE", "value": 5, "validFrom": "2030-01-02T00:00:00",
       "validUntil": "2030-01-01T00:00:00"}, auth="kadm")
+# Lenient LocalDateTime: a trailing Z is dropped; offsets and a Z after a bare date are not read.
+for suffix, stamps in (("z", ("2030-01-02T00:00:00.123Z", "2030-01-01T00:00Z")),
+                       ("offset", ("2030-01-02T00:00:00+01:00", "2030-01-01T00:00:00")),
+                       ("date-z", ("2030-01-02Z", "2030-01-01T00:00:00")),
+                       ("lower-z", ("2030-01-02T00:00:00z", "2030-01-01T00:00:00"))):
+    case(f"coupon-create-window-{suffix}", "POST", "/api/v1/admin/coupons",
+         {"code": "WINDOW2", "type": "PERCENTAGE", "value": 5, "validFrom": stamps[0],
+          "validUntil": stamps[1]}, auth="kadm")
 case("coupon-create", "POST", "/api/v1/admin/coupons",
      {"code": " cart10 ", "description": "Ten percent", "type": "PERCENTAGE", "value": 10,
       "minOrderAmount": 20}, auth="kadm", save={"kc1": "id"})
@@ -138,6 +146,8 @@ case("gc-issue-range", "POST", "/api/v1/admin/gift-cards", {"amount": 0.5, "note
 case("gc-issue-high", "POST", "/api/v1/admin/gift-cards", {"amount": 1000.001}, auth="kadm")
 case("gc-issue-past", "POST", "/api/v1/admin/gift-cards",
      {"amount": 10, "expiresAt": "2020-01-01T00:00:00"}, auth="kadm")
+case("gc-issue-past-z", "POST", "/api/v1/admin/gift-cards",
+     {"amount": 10, "expiresAt": "2020-01-01T00:00:00.000Z"}, auth="kadm")
 case("gc-issue-unknown-recipient", "POST", "/api/v1/admin/gift-cards",
      {"amount": 10, "recipientUsername": "nobody-here"}, auth="kadm")
 case("gc-issue", "POST", "/api/v1/admin/gift-cards",

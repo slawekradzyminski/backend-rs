@@ -431,6 +431,46 @@
   "auth": "kadm"
  },
  {
+  "name": "cart-coupon-create-window-z",
+  "method": "POST",
+  "path": "/api/v1/admin/coupons",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"code\": \"WINDOW2\", \"type\": \"PERCENTAGE\", \"value\": 5, \"validFrom\": \"2030-01-02T00:00:00.123Z\", \"validUntil\": \"2030-01-01T00:00Z\"}",
+  "auth": "kadm"
+ },
+ {
+  "name": "cart-coupon-create-window-offset",
+  "method": "POST",
+  "path": "/api/v1/admin/coupons",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"code\": \"WINDOW2\", \"type\": \"PERCENTAGE\", \"value\": 5, \"validFrom\": \"2030-01-02T00:00:00+01:00\", \"validUntil\": \"2030-01-01T00:00:00\"}",
+  "auth": "kadm"
+ },
+ {
+  "name": "cart-coupon-create-window-date-z",
+  "method": "POST",
+  "path": "/api/v1/admin/coupons",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"code\": \"WINDOW2\", \"type\": \"PERCENTAGE\", \"value\": 5, \"validFrom\": \"2030-01-02Z\", \"validUntil\": \"2030-01-01T00:00:00\"}",
+  "auth": "kadm"
+ },
+ {
+  "name": "cart-coupon-create-window-lower-z",
+  "method": "POST",
+  "path": "/api/v1/admin/coupons",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"code\": \"WINDOW2\", \"type\": \"PERCENTAGE\", \"value\": 5, \"validFrom\": \"2030-01-02T00:00:00z\", \"validUntil\": \"2030-01-01T00:00:00\"}",
+  "auth": "kadm"
+ },
+ {
   "name": "cart-coupon-create",
   "method": "POST",
   "path": "/api/v1/admin/coupons",
@@ -683,6 +723,16 @@
    "Content-Type": "application/json"
   },
   "body": "{\"amount\": 10, \"expiresAt\": \"2020-01-01T00:00:00\"}",
+  "auth": "kadm"
+ },
+ {
+  "name": "cart-gc-issue-past-z",
+  "method": "POST",
+  "path": "/api/v1/admin/gift-cards",
+  "headers": {
+   "Content-Type": "application/json"
+  },
+  "body": "{\"amount\": 10, \"expiresAt\": \"2020-01-01T00:00:00.000Z\"}",
   "auth": "kadm"
  },
  {

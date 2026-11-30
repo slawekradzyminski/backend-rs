@@ -135,6 +135,17 @@ pub struct LoggingConfig {
     pub structured_console: Option<String>,
     pub root_level: String,
     pub app_level: String,
+    /// `logging.level.org.zalando.logbook`: at `TRACE` Logbook logs, and so buffers, every
+    /// request body before the handler runs (the traffic log then has bodies no handler read).
+    pub logbook_level: String,
+}
+
+impl LoggingConfig {
+    /// Logbook's `DefaultHttpLogWriter` is active only when its logger traces.
+    #[must_use]
+    pub fn logbook_buffers_bodies(&self) -> bool {
+        matches!(self.logbook_level.to_ascii_uppercase().as_str(), "TRACE" | "ALL")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -624,6 +635,7 @@ impl Config {
                     .filter(|format| !format.is_empty()),
                 root_level: p.string("LOGGING_LEVEL_ROOT", "INFO")?,
                 app_level: p.string("LOGGING_LEVEL_COM_AWESOME_TESTING", "DEBUG")?,
+                logbook_level: p.string("LOGGING_LEVEL_ORG_ZALANDO_LOGBOOK", "INFO")?,
             },
             jwt: JwtConfig {
                 signing_key: p.string("JWT_SIGNING_KEY", "")?.into(),

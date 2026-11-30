@@ -250,6 +250,14 @@ fn start_span(
     }
 }
 
+/// Renames the span of `scope` (if any): a server span gets its route template once routing
+/// has matched, as Spring's `http post /api/v1/orders`.
+pub(crate) fn rename_span(scope: &Scope, name: String) {
+    if let Some(context) = &scope.otel {
+        context.span().update_name(name);
+    }
+}
+
 /// Ends the span of `scope` (if any), as an error when `error` is set.
 pub(crate) fn end_span(scope: &Scope, error: Option<&str>) {
     if let Some(context) = &scope.otel {

@@ -519,7 +519,7 @@
    "local",
    "local+server"
   ],
-  "db": "SELECT client_session_id, owner_username, method, path, query_string, status, request_content_type, response_content_type, request_body_truncated, request_body_original_length, request_body_stored_length, regexp_replace(request_body, '[0-9a-f]{8}-[0-9a-f-]{27}', '<uuid>', 'g') FROM traffic_log WHERE path NOT LIKE '/api/v1/traffic/%' ORDER BY id"
+  "db": "SELECT client_session_id, owner_username, method, regexp_replace(regexp_replace(path, '[0-9a-f]{8}-[0-9a-f-]{27}', '<uuid>', 'g'), '(?i)(inbox(es)?(://|/))[A-Za-z0-9_-]{32}', '\\1<token>', 'g'), query_string, status, request_content_type, response_content_type, request_body_truncated, request_body_original_length, request_body_stored_length, regexp_replace(regexp_replace(request_body, '[0-9a-f]{8}-[0-9a-f-]{27}', '<uuid>', 'g'), '(?i)(inbox(es)?(://|/))[A-Za-z0-9_-]{32}', '\\1<token>', 'g') FROM traffic_log WHERE path NOT LIKE '/api/v1/traffic/%' ORDER BY id"
  },
  {
   "name": "traffic-owners",

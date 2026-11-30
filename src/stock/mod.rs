@@ -165,6 +165,9 @@ struct Claimed {
     traceparent: Option<String>,
 }
 
+/// `AsyncConfig`'s scheduler pool size.
+const SCHEDULER_THREADS: usize = 4;
+
 /// The ledger client and the dispatcher.
 #[derive(Debug)]
 pub(crate) struct Stock {
@@ -174,6 +177,9 @@ pub(crate) struct Stock {
     retry_interval: Duration,
     initial_delay: Duration,
     abandoned_async: bool,
+    /// Background dispatches run on Java's `app-scheduler` pool of 4 threads: at most 4 at once,
+    /// the rest queue. Unbounded, a burst of commits floods warehouse-service's small pool.
+    scheduler: tokio::sync::Semaphore,
 }
 
 impl Stock {
@@ -186,6 +192,7 @@ impl Stock {
             retry_interval: config.warehouse.stock_commands_retry_interval,
             initial_delay: config.warehouse.stock_commands_initial_delay,
             abandoned_async: config.warehouse.abandoned_reservations_async,
+            scheduler: tokio::sync::Semaphore::new(SCHEDULER_THREADS),
         }
     }
 
@@ -213,6 +220,9 @@ impl Stock {
     }
 
     async fn dispatch_quietly(&self) {
+        let Ok(_thread) = self.scheduler.acquire().await else {
+            return;
+        };
         let work = self.dispatch_due();
         if let Err(error) = Box::pin(correlation::run_with_ids(Ids::generate(), work)).await {
             tracing::warn!("Stock command dispatch failed; retrying on the next run: {error}");

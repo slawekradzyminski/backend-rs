@@ -330,7 +330,7 @@ pub(crate) fn long(value: &Value, path: &str) -> Result<Option<i64>, ApiError> {
 }
 
 /// A `LocalDateTime` field: an ISO-8601 local date-time string (`2026-12-01T10:00` with
-/// optional seconds and fraction), `null` or `""` for null; anything else is
+/// optional seconds and fraction, optionally ending in `Z`), `null` or `""` for null; anything else is
 /// `Must be a valid ISO-8601 date-time`.
 pub(crate) fn local_date_time(
     value: &Value,
@@ -340,11 +340,19 @@ pub(crate) fn local_date_time(
     match value {
         Value::Null => Ok(None),
         Value::String(text) if text.is_empty() => Ok(None),
-        Value::String(text) => ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
-            .iter()
-            .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
-            .map(Some)
-            .ok_or_else(invalid),
+        Value::String(text) => {
+            // Lenient `LocalDateTimeDeserializer`: a trailing `Z` after a date-time is dropped
+            // (the wall-clock time is kept, not converted).
+            let text = match text.strip_suffix('Z') {
+                Some(local) if text.len() > 10 && text.as_bytes()[10] == b'T' => local,
+                _ => text.as_str(),
+            };
+            ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
+                .iter()
+                .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
+                .map(Some)
+                .ok_or_else(invalid)
+        }
         _ => Err(invalid()),
     }
 }

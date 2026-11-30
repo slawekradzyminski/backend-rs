@@ -81,10 +81,13 @@ case("entry-anonymous", "GET", "/api/v1/traffic/logs/{{cid}}", session=S1)
 case("entry-missing", "GET", "/api/v1/traffic/logs/nope", auth="t1", session=S1)
 case("ws-info", "GET", "/api/v1/ws-traffic/info")
 
+MASKED = ("regexp_replace(regexp_replace(%s, '[0-9a-f]{8}-[0-9a-f-]{27}', '<uuid>', 'g'), "
+          "'(?i)(inbox(es)?(://|/))[A-Za-z0-9_-]{32}', '\\1<token>', 'g')")
 cases.append({"name": "traffic-rows", "profiles": PROFILES, "db":
-              "SELECT client_session_id, owner_username, method, path, query_string, status, "
+              # Random ids in paths and bodies (delivery uuids, 32-character inbox tokens) are masked.
+              "SELECT client_session_id, owner_username, method, " + MASKED % "path" + ", query_string, status, "
               "request_content_type, response_content_type, request_body_truncated, request_body_original_length, "
-              "request_body_stored_length, regexp_replace(request_body, '[0-9a-f]{8}-[0-9a-f-]{27}', '<uuid>', 'g') "
+              "request_body_stored_length, " + MASKED % "request_body" + " "
               "FROM traffic_log WHERE path NOT LIKE '/api/v1/traffic/%' ORDER BY id"})
 cases.append({"name": "traffic-owners", "profiles": PROFILES, "db":
               "SELECT client_session_id, username FROM traffic_session_owner ORDER BY 1"})

@@ -149,7 +149,8 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
         )
     };
     let name = format!("http {}", request.method().as_str().to_ascii_lowercase());
-    let scope = correlation::for_request(request_id.as_deref(), traceparent.as_deref(), name);
+    let scope =
+        correlation::for_request(request_id.as_deref(), traceparent.as_deref(), name.clone());
     let id = scope.ids.request_id.clone();
     let path = request.uri().path().to_owned();
     let capture = state.traffic.may_capture(&path);
@@ -164,10 +165,19 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             parts.headers.clone(),
             bytes.to_vec(),
         );
-        (
-            Request::from_parts(parts, axum::body::Body::from(bytes)),
-            Some(seen),
-        )
+        // `ContentCachingRequestWrapper` keeps only the bytes something read: without
+        // Logbook buffering, a request refused before its handler read the body is recorded
+        // with none.
+        let read = (!state.config.logging.logbook_buffers_bodies())
+            .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let body = match &read {
+            Some(flag) => axum::body::Body::new(ReadMarker {
+                inner: http_body_util::Full::new(bytes),
+                read: std::sync::Arc::clone(flag),
+            }),
+            None => axum::body::Body::from(bytes),
+        };
+        (Request::from_parts(parts, body), Some((seen, read)))
     } else {
         (request, None)
     };
@@ -183,6 +193,9 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     } else {
         correlation::run(scope.clone(), secured(state, request, next)).await
     };
+    if let Some(route) = response.extensions().get::<crate::metrics::RouteTemplate>() {
+        correlation::rename_span(&scope, format!("{name} {}", route.0));
+    }
     correlation::end_span(
         &scope,
         response
@@ -193,7 +206,7 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     if let Ok(value) = HeaderValue::from_str(&id) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
     }
-    if let Some((method, query, request_headers, request_body)) = seen
+    if let Some(((method, query, request_headers, request_body), read)) = seen
         && let Some(handled) = response
             .extensions()
             .get::<crate::traffic::Handled>()
@@ -224,7 +237,10 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
             raw_path: path,
             query,
             request_headers,
-            request_body,
+            request_body: match read {
+                Some(flag) if !flag.load(std::sync::atomic::Ordering::Relaxed) => Vec::new(),
+                _ => request_body,
+            },
             status: parts.status.as_u16(),
             response_headers: {
                 let mut headers = parts.headers.clone();
@@ -240,6 +256,37 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
         response = Response::from_parts(parts, body);
     }
     response
+}
+
+pin_project_lite::pin_project! {
+    /// A buffered request body that notes whether anything polled it.
+    struct ReadMarker {
+        #[pin]
+        inner: http_body_util::Full<axum::body::Bytes>,
+        read: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+}
+
+impl http_body::Body for ReadMarker {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let this = self.project();
+        this.read.store(true, std::sync::atomic::Ordering::Relaxed);
+        this.inner.poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 async fn secured(state: AppState, request: Request, next: Next) -> Response {

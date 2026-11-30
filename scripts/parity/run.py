@@ -625,6 +625,11 @@ def run_case(profile, case):
         return
     failures.append(name)
     print(f"DIFF {name}: {case['method']} {case['path']}")
+    # PARITY_DUMP=<dir> keeps both full answers of every difference for a closer look.
+    if os.environ.get("PARITY_DUMP"):
+        os.makedirs(os.environ["PARITY_DUMP"], exist_ok=True)
+        with open(os.path.join(os.environ["PARITY_DUMP"], name.replace("/", "_") + ".json"), "w") as out:
+            json.dump(seen, out, indent=1, default=repr)
     for key in ("status", "headers", "body"):
         if java[key] != rust[key]:
             print(f"  java {key}: {java[key]!r}"[:2000])
