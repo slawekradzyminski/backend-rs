@@ -240,6 +240,8 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::mfa::routes(&mut routes);
     crate::password_reset::routes(&mut routes);
     crate::email::routes(&mut routes);
+    crate::catalog::routes(&mut routes);
+    crate::qr::routes(&mut routes);
     internal::routes(&mut routes);
     chain_rules(config, &mut routes);
     routes
@@ -265,12 +267,6 @@ fn chain_rules(config: &crate::config::Config, routes: &mut Routes) {
         routes.rule(&[], "/api/v1/traffic/{*rest}", Public);
     }
     routes.rule(&[], "/api/v1/admin/{*rest}", Admin);
-    routes.rule(&[Method::POST], "/api/v1/products", Admin);
-    routes.rule(
-        &[Method::PUT, Method::DELETE],
-        "/api/v1/products/{id}",
-        Admin,
-    );
     routes.rule(&[Method::PUT], "/api/v1/orders/{id}/status", Admin);
     routes.rule(&[Method::GET], "/api/v1/orders/admin", Admin);
 }

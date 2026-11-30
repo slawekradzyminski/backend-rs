@@ -98,6 +98,13 @@ impl Violations {
         });
     }
 
+    /// Every violation in declaration order (`Validator.validate`, one entry per failed
+    /// constraint).
+    #[must_use]
+    pub(crate) fn into_list(self) -> Vec<Violation> {
+        self.list
+    }
+
     /// `Ok` without violations, else the 400 validation body.
     pub(crate) fn finish(self) -> Result<(), ApiError> {
         if self.list.is_empty() {

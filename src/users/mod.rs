@@ -140,8 +140,18 @@ pub(crate) fn json<T: Serialize>(
     headers: &HeaderMap,
     body: &T,
 ) -> ApiResult<Response> {
+    json_status(state, headers, StatusCode::OK, body)
+}
+
+/// [`json`] with another success status (201).
+pub(crate) fn json_status<T: Serialize>(
+    state: &AppState,
+    headers: &HeaderMap,
+    status: StatusCode,
+    body: &T,
+) -> ApiResult<Response> {
     let content_type = body::negotiate_json(headers).ok_or_else(body::not_acceptable)?;
-    let mut response = state.json_style().response(StatusCode::OK, body);
+    let mut response = state.json_style().response(status, body);
     if content_type != crate::error::APPLICATION_JSON
         && let Ok(value) = axum::http::HeaderValue::from_str(&content_type)
     {

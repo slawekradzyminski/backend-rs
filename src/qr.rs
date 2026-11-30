@@ -85,6 +85,116 @@ pub(crate) fn png(text: &str) -> Result<Vec<u8>, QrError> {
     Ok(png)
 }
 
+/// `POST /api/v1/qr/create` (`QrController`): JSON in (415 otherwise), PNG out. The mapping
+/// produces `image/png` and `application/json`, so an `Accept` naming neither is 406 before the
+/// body is read; validation and the rate limit come next, then an `Accept` without `image/png`
+/// is 406.
+pub(crate) fn routes(routes: &mut crate::routing::Routes) {
+    routes.route(
+        axum::http::Method::POST,
+        "/api/v1/qr/create",
+        crate::routing::Access::Authenticated,
+        create,
+    );
+}
+
+/// The media ranges of an `Accept` header with their quality; `None` when one does not parse.
+fn accept_ranges(headers: &axum::http::HeaderMap) -> Option<Vec<(String, String, f32)>> {
+    let mut ranges = Vec::new();
+    for value in headers.get_all(axum::http::header::ACCEPT) {
+        let value = value.to_str().ok()?;
+        for item in value.split(',') {
+            let mut parts = item.split(';');
+            let essence = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            if essence.is_empty() {
+                continue;
+            }
+            let (kind, subtype) = essence.split_once('/')?;
+            if kind.is_empty() || subtype.is_empty() {
+                return None;
+            }
+            let mut quality = 1.0;
+            for param in parts {
+                if let Some((name, value)) = param.split_once('=')
+                    && name.trim().eq_ignore_ascii_case("q")
+                {
+                    quality = value.trim().parse().ok()?;
+                }
+            }
+            ranges.push((kind.to_owned(), subtype.to_owned(), quality));
+        }
+    }
+    Some(ranges)
+}
+
+fn compatible(ranges: &[(String, String, f32)], kind: &str, subtype: &str) -> bool {
+    ranges.is_empty()
+        || ranges.iter().any(|(k, s, q)| {
+            *q > 0.0
+                && (k == "*" || k == kind)
+                && (s == "*" || s == subtype || s.ends_with("+json") && subtype == "json")
+        })
+}
+
+async fn create(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Extension(principal): axum::extract::Extension<crate::security::Principal>,
+    axum::extract::Extension(client): axum::extract::Extension<crate::ratelimit::Client>,
+    headers: axum::http::HeaderMap,
+    bytes: axum::body::Bytes,
+) -> crate::error::ApiResult<axum::response::Response> {
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse;
+    let ranges = accept_ranges(&headers);
+    let producible = ranges
+        .as_ref()
+        .is_some_and(|r| compatible(r, "image", "png") || compatible(r, "application", "json"));
+    if !producible {
+        return Err(crate::body::not_acceptable());
+    }
+    let object = crate::body::read_object(&headers, &bytes)?;
+    let mut text = None;
+    for (key, value) in &object.fields {
+        if key == "text" {
+            text = crate::body::string(value, key)?;
+        }
+    }
+    let mut v = crate::validation::Violations::new();
+    v.field("text", text.as_deref())
+        .not_blank("Text is required");
+    v.finish()?;
+    state.rate_limiter.check_user_or_ip(
+        &client,
+        principal.user().map(|user| user.username.as_str()),
+        crate::ratelimit::QR_ENDPOINT,
+        "qr-user",
+    )?;
+    if !ranges
+        .as_ref()
+        .is_some_and(|r| compatible(r, "image", "png"))
+    {
+        return Err(crate::body::not_acceptable());
+    }
+    let image = match png(text.as_deref().unwrap_or("")) {
+        Ok(image) => image,
+        Err(QrError::TooLong) => {
+            return Err(crate::error::ApiError::Unreadable(
+                "text".into(),
+                "Text is too long for a QR code".into(),
+            ));
+        }
+        Err(QrError::Other(detail)) => {
+            tracing::error!("Unable to create QR code: {detail}");
+            return Err(crate::error::ApiError::Internal);
+        }
+    };
+    let mut response = (StatusCode::OK, image).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    Ok(response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

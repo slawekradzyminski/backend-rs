@@ -35,6 +35,22 @@ pub(crate) enum DomainError {
     /// A rate limit was exceeded (429).
     #[error("{0}")]
     RateLimited(String),
+    /// `ProductNotFoundException`: an `ErrorDto` 404 where a controller advice handles it
+    /// (products, cart), Spring's `/error` 404 elsewhere (reviews, wishlist).
+    #[error("Product not found")]
+    ProductNotFound,
+    /// The precondition of a conditional request failed (412).
+    #[error("{0}")]
+    PreconditionFailed(String),
+    /// The input is too large (413).
+    #[error("{0}")]
+    TooLarge(String),
+    /// A service the backend depends on is unavailable (503, `CustomException`).
+    #[error("{0}")]
+    Unavailable(String),
+    /// `IllegalArgumentException`: `{"error": ...}` in REST.
+    #[error("{0}")]
+    IllegalArgument(String),
     /// Constraint violations, field and message, already in output order.
     #[error("validation failed")]
     Validation(Vec<(String, String)>),

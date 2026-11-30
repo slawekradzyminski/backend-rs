@@ -279,6 +279,19 @@ impl From<DomainError> for ApiError {
                 ApiError::Custom(StatusCode::TOO_MANY_REQUESTS, message)
             }
             DomainError::Validation(errors) => ApiError::Validation(errors),
+            DomainError::ProductNotFound => {
+                ApiError::custom(StatusCode::NOT_FOUND, "Product not found")
+            }
+            DomainError::PreconditionFailed(message) => {
+                ApiError::Custom(StatusCode::PRECONDITION_FAILED, message)
+            }
+            DomainError::TooLarge(message) => {
+                ApiError::Custom(StatusCode::PAYLOAD_TOO_LARGE, message)
+            }
+            DomainError::Unavailable(message) => {
+                ApiError::Custom(StatusCode::SERVICE_UNAVAILABLE, message)
+            }
+            DomainError::IllegalArgument(message) => ApiError::Argument(message),
             DomainError::DataIntegrity => ApiError::Conflict,
             DomainError::ConcurrentModification => ApiError::Concurrent,
             DomainError::DatabaseUnavailable => ApiError::DatabaseUnavailable,

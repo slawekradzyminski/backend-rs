@@ -249,6 +249,166 @@ pub(crate) fn string(value: &Value, path: &str) -> Result<Option<String>, ApiErr
     }
 }
 
+fn number_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn is_integer_token(text: &str) -> bool {
+    !text.contains(['.', 'e', 'E'])
+}
+
+/// An `Integer` field under the strict mapper: a JSON integer in the `int` range (a larger one
+/// is a parse error: `Malformed JSON request body`), `null` or `""` for null; floats, strings,
+/// booleans and containers are `Must be a whole number`.
+pub(crate) fn integer(value: &Value, path: &str) -> Result<Option<i32>, ApiError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.is_empty() => Ok(None),
+        Value::Number(_) => {
+            let text = number_text(value).unwrap_or_default();
+            if !is_integer_token(&text) {
+                return Err(mismatch(path, "Must be a whole number"));
+            }
+            text.parse::<i32>().map(Some).or_else(|_| {
+                // "-0" and other forms Rust refuses but Jackson reads.
+                text.parse::<i64>()
+                    .ok()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .map(Some)
+                    .ok_or_else(malformed)
+            })
+        }
+        _ => Err(mismatch(path, "Must be a whole number")),
+    }
+}
+
+/// A `BigDecimal` field: a JSON number, or a string holding one (trimmed); `null` and blank
+/// strings are null; anything else is `Must be a number`.
+pub(crate) fn decimal(
+    value: &Value,
+    path: &str,
+) -> Result<Option<crate::decimal::JavaDecimal>, ApiError> {
+    let invalid = || mismatch(path, "Must be a number");
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(_) => {
+            let text = number_text(value).unwrap_or_default();
+            crate::decimal::JavaDecimal::parse(&text)
+                .map(Some)
+                .ok_or_else(invalid)
+        }
+        Value::String(text) => {
+            let trimmed = crate::validation::java_trim(text);
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            crate::decimal::JavaDecimal::parse(trimmed)
+                .map(Some)
+                .ok_or_else(invalid)
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// A `Boolean` field: `true`/`false`, a JSON integer (non-zero is true), the strings `true` and
+/// `false` (any of Jackson's three spellings), `null` or `""` for null.
+pub(crate) fn boolean(value: &Value, path: &str) -> Result<Option<bool>, ApiError> {
+    let invalid = || mismatch(path, "Must be true or false");
+    match value {
+        Value::Null => Ok(None),
+        Value::Bool(flag) => Ok(Some(*flag)),
+        Value::Number(_) => {
+            let text = number_text(value).unwrap_or_default();
+            if !is_integer_token(&text) {
+                return Err(invalid());
+            }
+            Ok(Some(
+                !text
+                    .trim_start_matches('-')
+                    .trim_start_matches('0')
+                    .is_empty(),
+            ))
+        }
+        Value::String(text) => match crate::validation::java_trim(text) {
+            "" => Ok(None),
+            "true" | "True" | "TRUE" => Ok(Some(true)),
+            "false" | "False" | "FALSE" => Ok(Some(false)),
+            _ => Err(invalid()),
+        },
+        _ => Err(invalid()),
+    }
+}
+
+/// A `UUID` field (Jackson's `UUIDDeserializer`): the 36-character form, or 24 characters of
+/// Base64 for the 16 bytes; `null` or `""` for null.
+pub(crate) fn uuid(value: &Value, path: &str) -> Result<Option<uuid::Uuid>, ApiError> {
+    let invalid = || mismatch(path, "Must be a valid UUID");
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) if text.is_empty() => Ok(None),
+        Value::String(text) => parse_jackson_uuid(text).map(Some).ok_or_else(invalid),
+        _ => Err(invalid()),
+    }
+}
+
+/// `UUIDDeserializer._deserialize`.
+#[must_use]
+pub(crate) fn parse_jackson_uuid(text: &str) -> Option<uuid::Uuid> {
+    use base64::Engine;
+    if text.len() == 24 {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .ok()?;
+        return uuid::Uuid::from_slice(&bytes).ok();
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 || [8, 13, 18, 23].iter().any(|&i| bytes[i] != b'-') {
+        return None;
+    }
+    let hex: String = text.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    uuid::Uuid::parse_str(&hex).ok()
+}
+
+/// An enum field: the constant's name, or its ordinal as a JSON integer or a string of digits;
+/// `null` for null; anything else (`""` included) is `Must be one of: A, B`.
+pub(crate) fn enumeration(
+    value: &Value,
+    path: &str,
+    constants: &[&'static str],
+) -> Result<Option<&'static str>, ApiError> {
+    let invalid = || mismatch(path, &format!("Must be one of: {}", constants.join(", ")));
+    let by_index = |text: &str| {
+        text.parse::<usize>()
+            .ok()
+            .and_then(|index| constants.get(index).copied())
+    };
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) => constants
+            .iter()
+            .find(|constant| **constant == text.as_str())
+            .copied()
+            .or_else(|| {
+                (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| by_index(text))
+                    .flatten()
+            })
+            .map(Some)
+            .ok_or_else(invalid),
+        Value::Number(_) => {
+            let text = number_text(value).unwrap_or_default();
+            by_index(&text).map(Some).ok_or_else(invalid)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 /// The content type of a JSON success response under this `Accept` header (Spring's content
 /// negotiation with Jackson's `application/json` and `application/*+json`): `None` when the
 /// caller accepts neither (406). A concrete JSON type the caller names is used with its

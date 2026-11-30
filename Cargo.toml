@@ -50,6 +50,8 @@ libz-sys = { version = "1", default-features = false, features = ["static", "lib
 # The `email` queue on Artemis over AMQP 1.0 (Java uses the core protocol, which no Rust client
 # speaks; the broker's 61616 acceptor also speaks AMQP, as the sibling services use it).
 fe2o3-amqp = "0.18"
+# warehouse-service's stock ledger (plain HTTP/1.1, like the JDK client of StockLedgerClient).
+reqwest = { version = "0.12", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

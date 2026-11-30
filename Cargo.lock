@@ -192,6 +192,7 @@ dependencies = [
  "pbkdf2",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "rsa",
  "rust_decimal",
  "rxing",
