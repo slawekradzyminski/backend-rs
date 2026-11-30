@@ -289,7 +289,13 @@ pub(crate) async fn update_status(
 ) -> ApiResult<Response> {
     let id = super::order_id(&uri)?;
     let status = bind_status(&headers, &bytes)?;
-    let mut locked = Locked::begin(&state, id).await?;
+    let order = set_status(&state, id, status).await?;
+    super::respond(&headers, StatusCode::OK, &order)
+}
+
+/// `OrderService.updateOrderStatus`.
+pub(crate) async fn set_status(state: &AppState, id: i64, status: &str) -> DomainResult<Order> {
+    let mut locked = Locked::begin(state, id).await?;
     change_status(
         &mut locked.tx,
         &mut locked.effects,
@@ -297,8 +303,7 @@ pub(crate) async fn update_status(
         status,
     )
     .await?;
-    let order = locked.commit(&state).await?;
-    super::respond(&headers, StatusCode::OK, &order)
+    locked.commit(state).await
 }
 
 /// `POST /api/v1/orders/{id}/cancel`.
@@ -312,9 +317,22 @@ pub(crate) async fn cancel(
     let user = caller(&principal)?;
     let admin = user.is_admin();
     let username = user.username.clone();
-    let mut locked = Locked::begin(&state, id).await?;
+    let order = cancel_by(&state, id, &username, admin).await?;
+    super::respond(&headers, StatusCode::OK, &order)
+}
+
+/// `OrderService.cancelOrder` for a caller (admins may cancel any order).
+pub(crate) async fn cancel_by(
+    state: &AppState,
+    id: i64,
+    username: &str,
+    admin: bool,
+) -> DomainResult<Order> {
+    let mut locked = Locked::begin(state, id).await?;
     if !admin && locked.order.username != username {
-        return Err(DomainError::Forbidden("You cannot cancel someone else's order".into()).into());
+        return Err(DomainError::Forbidden(
+            "You cannot cancel someone else's order".into(),
+        ));
     }
     let reason = if admin {
         Reason::Admin
@@ -328,8 +346,7 @@ pub(crate) async fn cancel(
         reason,
     )
     .await?;
-    let order = locked.commit(&state).await?;
-    super::respond(&headers, StatusCode::OK, &order)
+    locked.commit(state).await
 }
 
 /// `expire`: cancels with `RESERVATION_EXPIRED` and publishes `order.reservation-expired`.

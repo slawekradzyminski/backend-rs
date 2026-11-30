@@ -50,6 +50,9 @@ fn join(methods: &[Method], separator: &str) -> String {
 /// Spring MVC's answer when no handler took the request (axum's fallback and its
 /// method-not-allowed fallback both end here).
 fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
+    if path == crate::graphql::PATH {
+        return crate::graphql::unmatched(method);
+    }
     let Some(methods) = state.routes.allowed(path) else {
         return crate::error::message(StatusCode::NOT_FOUND, RESOURCE_NOT_FOUND);
     };
@@ -162,7 +165,16 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     };
     let started = std::time::Instant::now();
     let traffic = std::sync::Arc::clone(&state.traffic);
-    let mut response = correlation::run(scope.clone(), secured(state, request, next)).await;
+    let mut response = if path == crate::graphql::PATH {
+        let filters = state.clone();
+        correlation::run(
+            scope.clone(),
+            crate::graphql::filter(&filters, request, |request| secured(state, request, next)),
+        )
+        .await
+    } else {
+        correlation::run(scope.clone(), secured(state, request, next)).await
+    };
     correlation::end_span(
         &scope,
         response
@@ -323,6 +335,7 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::events::routes(&mut routes);
     crate::webhooks::routes(&mut routes);
     crate::ollama::routes(&mut routes);
+    crate::graphql::routes(&mut routes);
     crate::traffic::routes(&mut routes, config.traffic.legacy_public_access);
     crate::qr::routes(&mut routes);
     internal::routes(&mut routes);
@@ -333,7 +346,7 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
 /// The rest of `WebSecurityConfig`: rules for paths without a ported handler yet (each moves to
 /// its module with the slice that ports it) and the prefix rules that guard unmapped paths.
 fn chain_rules(routes: &mut Routes) {
-    use Access::{Admin, Public, PublicMethod};
+    use Access::{Admin, Public};
     for path in [
         "/v3/api-docs",
         "/v3/api-docs.yaml",
@@ -345,7 +358,6 @@ fn chain_rules(routes: &mut Routes) {
     ] {
         routes.rule(&[], path, Public);
     }
-    routes.rule(&[Method::GET], "/api/v1/graphiql", PublicMethod);
     routes.rule(&[], "/api/v1/admin/{*rest}", Admin);
     routes.rule(&[Method::PUT], "/api/v1/orders/{id}/status", Admin);
     routes.rule(&[Method::GET], "/api/v1/orders/admin", Admin);

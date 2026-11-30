@@ -37,6 +37,9 @@ unicode-general-category = "1.1.0"
 subtle = "2"
 thiserror = "2"
 futures-util = { version = "0.3", default-features = false }
+# GraphQL execution (parser, validation, introspection) with a schema built at start-up.
+async-graphql = { version = "7", default-features = false, features = ["dynamic-schema"] }
+async-graphql-value = "7"
 rust_decimal = { version = "1", features = ["serde-with-arbitrary-precision"] }
 # MFA: TOTP (HMAC-SHA1) and the secret encryption (AES-256-GCM, PBKDF2 keys).
 hmac = "0.12"

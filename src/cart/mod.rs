@@ -253,15 +253,40 @@ async fn clear(
     Extension(principal): Extension<Principal>,
 ) -> ApiResult<Response> {
     let username = caller(&principal)?.username.clone();
+    clear_cart(&state, &username).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `CartService.clearCart`: the lines, the coupon and the tenders.
+pub(crate) async fn clear_cart(state: &AppState, username: &str) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
     for table in ["cart_items", "cart_coupons", "cart_tenders"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE username = $1"))
-            .bind(&username)
+            .bind(username)
             .execute(&mut *tx)
             .await?;
     }
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(())
+}
+
+/// `CartService.removeFromCart`: 404 `Cart item not found` without the line.
+pub(crate) async fn remove_line(
+    state: &AppState,
+    username: &str,
+    product_id: i64,
+) -> ApiResult<()> {
+    let deleted = sqlx::query("DELETE FROM cart_items WHERE username = $1 AND product_id = $2")
+        .bind(username)
+        .bind(product_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|error| cart_error(error.into()))?
+        .rows_affected();
+    if deleted == 0 {
+        return Err(ApiError::custom(StatusCode::NOT_FOUND, ITEM_NOT_FOUND));
+    }
+    Ok(())
 }
 
 /// The add request (`CartItemDto`); the read-only price fields are ignored on input.
@@ -302,7 +327,7 @@ async fn add(
     respond(&state, &headers, &username).await
 }
 
-async fn add_item(
+pub(crate) async fn add_item(
     state: &AppState,
     username: &str,
     product_id: i64,
@@ -397,7 +422,7 @@ async fn update(
     respond(&state, &headers, &username).await
 }
 
-async fn update_item(
+pub(crate) async fn update_item(
     state: &AppState,
     username: &str,
     product_id: i64,
@@ -452,16 +477,7 @@ async fn remove(
 ) -> ApiResult<Response> {
     let product_id = path_product_id(&uri)?;
     let username = caller(&principal)?.username.clone();
-    let deleted = sqlx::query("DELETE FROM cart_items WHERE username = $1 AND product_id = $2")
-        .bind(&username)
-        .bind(product_id)
-        .execute(&state.pool)
-        .await
-        .map_err(|error| cart_error(error.into()))?
-        .rows_affected();
-    if deleted == 0 {
-        return Err(ApiError::custom(StatusCode::NOT_FOUND, ITEM_NOT_FOUND));
-    }
+    remove_line(&state, &username, product_id).await?;
     respond(&state, &headers, &username).await
 }
 

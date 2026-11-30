@@ -12,7 +12,7 @@ use sqlx::Row;
 
 use crate::AppState;
 use crate::body;
-use crate::domain::DomainError;
+use crate::domain::{DomainError, DomainResult};
 use crate::error::ApiResult;
 use crate::params::{self, Query};
 use crate::routing::{Access, Routes};
@@ -303,13 +303,13 @@ async fn levels(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InventoryItem {
-    product_id: i64,
-    name: String,
-    category: String,
-    available_quantity: i32,
-    stock_status: &'static str,
+    pub(crate) product_id: i64,
+    pub(crate) name: String,
+    pub(crate) category: String,
+    pub(crate) available_quantity: i32,
+    pub(crate) stock_status: &'static str,
     #[serde(serialize_with = "optional_local_date_time")]
-    last_changed_at: Option<NaiveDateTime>,
+    pub(crate) last_changed_at: Option<NaiveDateTime>,
 }
 
 fn classify(quantity: i32, threshold: i32) -> &'static str {
@@ -342,30 +342,26 @@ fn validate_threshold(threshold: i32) -> Result<(), DomainError> {
     Ok(())
 }
 
-async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
-    let query = Query::of(&uri);
-    let page = query.int("page", 0)?;
-    let size = query.int("size", 20)?;
-    let search = query.string("search");
-    let category = query.string("category");
-    let status = query.enumeration("status", &STATUSES)?;
-    let threshold = query.int("lowStockThreshold", 5)?;
+/// `InventoryService.list`: a page of products as inventory items, by id.
+pub(crate) async fn list_items(
+    state: &AppState,
+    page: i32,
+    size: i32,
+    search: Option<&str>,
+    category: Option<&str>,
+    status: Option<&str>,
+    threshold: i32,
+) -> DomainResult<(Vec<InventoryItem>, i64)> {
     validate_threshold(threshold)?;
     let page = page.max(0);
     let size = size.clamp(1, 100);
     let mut predicates = Vec::new();
     let mut binds: Vec<String> = Vec::new();
-    if let Some(search) = search
-        .as_deref()
-        .filter(|s| !crate::validation::java_is_blank(s))
-    {
+    if let Some(search) = search.filter(|s| !crate::validation::java_is_blank(s)) {
         binds.push(format!("%{}%", search.to_lowercase()));
         predicates.push(format!("lower(name) LIKE ${}", binds.len()));
     }
-    if let Some(category) = category
-        .as_deref()
-        .filter(|c| !crate::validation::java_is_blank(c))
-    {
+    if let Some(category) = category.filter(|c| !crate::validation::java_is_blank(c)) {
         binds.push(category.to_lowercase());
         predicates.push(format!("lower(category) = ${}", binds.len()));
     }
@@ -403,18 +399,51 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
         .iter()
         .map(|row| Product::from_row(row).map(|p| item_of(&p, threshold)))
         .collect::<Result<Vec<_>, _>>()?;
-    json(&headers, &PageDto::new(content, page, size, total))
+    Ok((content, total))
 }
 
-async fn item(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
-    let id = params::long_segment(&uri, 5, "productId")?;
-    let threshold = Query::of(&uri).int("lowStockThreshold", 5)?;
+async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
+    let query = Query::of(&uri);
+    let page = query.int("page", 0)?;
+    let size = query.int("size", 20)?;
+    let search = query.string("search");
+    let category = query.string("category");
+    let status = query.enumeration("status", &STATUSES)?;
+    let threshold = query.int("lowStockThreshold", 5)?;
+    let (content, total) = list_items(
+        &state,
+        page,
+        size,
+        search.as_deref(),
+        category.as_deref(),
+        status,
+        threshold,
+    )
+    .await?;
+    json(
+        &headers,
+        &PageDto::new(content, page.max(0), size.clamp(1, 100), total),
+    )
+}
+
+/// `InventoryService.get`.
+pub(crate) async fn get_item(
+    state: &AppState,
+    id: i64,
+    threshold: i32,
+) -> DomainResult<InventoryItem> {
     validate_threshold(threshold)?;
     let mut conn = state.pool.acquire().await?;
     let product = find_product(&mut conn, id)
         .await?
         .ok_or_else(|| DomainError::NotFound("Product not found".into()))?;
-    json(&headers, &item_of(&product, threshold))
+    Ok(item_of(&product, threshold))
+}
+
+async fn item(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
+    let id = params::long_segment(&uri, 5, "productId")?;
+    let threshold = Query::of(&uri).int("lowStockThreshold", 5)?;
+    json(&headers, &get_item(&state, id, threshold).await?)
 }
 
 async fn adjust(
@@ -463,33 +492,65 @@ async fn movements(
     let query = Query::of(&uri);
     let page = query.int("page", 0)?.max(0);
     let size = query.int("size", 20)?.clamp(1, 100);
+    match movement_page(&state, id, page, size).await {
+        Ok((content, total)) => json(&headers, &PageDto::new(content, page, size, total)),
+        // `CustomException(rejection.getMessage())`: a rejection without a message is
+        // `{"message": null}`.
+        Err(MovementError::RejectedWithoutMessage) => Ok(crate::error::response(
+            StatusCode::CONFLICT,
+            &serde_json::json!({ "message": null }),
+        )),
+        Err(MovementError::Domain(error)) => Err(error.into()),
+    }
+}
+
+/// Why a movement page could not be read.
+pub(crate) enum MovementError {
+    Domain(DomainError),
+    /// The ledger refused without a message.
+    RejectedWithoutMessage,
+}
+
+impl From<DomainError> for MovementError {
+    fn from(error: DomainError) -> Self {
+        MovementError::Domain(error)
+    }
+}
+
+impl From<sqlx::Error> for MovementError {
+    fn from(error: sqlx::Error) -> Self {
+        MovementError::Domain(error.into())
+    }
+}
+
+/// `InventoryService.movements`: a page of the product's ledger movements, newest first.
+pub(crate) async fn movement_page(
+    state: &AppState,
+    id: i64,
+    page: i32,
+    size: i32,
+) -> Result<(Vec<Movement>, i64), MovementError> {
     {
         let mut conn = state.pool.acquire().await?;
         if !super::product_exists(&mut conn, id).await? {
             return Err(DomainError::NotFound("Product not found".into()).into());
         }
     }
-    let page_dto: PageDto<Movement> = match state.stock.ledger.movements(id, page, size).await {
-        Ok(found) => PageDto::new(found.content, page, size, found.total),
+    match state.stock.ledger.movements(id, page, size).await {
+        Ok(found) => Ok((found.content, found.total)),
         // The stock item does not exist yet (its initial stock is still in the outbox).
-        Err(error) if error.is_not_found() => PageDto::new(Vec::new(), page, size, 0),
-        // `CustomException(rejection.getMessage())`: a rejection without a message is
-        // `{"message": null}`.
+        Err(error) if error.is_not_found() => Ok((Vec::new(), 0)),
         Err(LedgerError::Rejected {
             message: Some(message),
             ..
-        }) => return Err(DomainError::Conflict(message).into()),
+        }) => Err(DomainError::Conflict(message).into()),
         Err(LedgerError::Rejected { message: None, .. }) => {
-            return Ok(crate::error::response(
-                StatusCode::CONFLICT,
-                &serde_json::json!({ "message": null }),
-            ));
+            Err(MovementError::RejectedWithoutMessage)
         }
         Err(LedgerError::Unavailable) => {
-            return Err(DomainError::Unavailable(crate::stock::ledger::UNAVAILABLE.into()).into());
+            Err(DomainError::Unavailable(crate::stock::ledger::UNAVAILABLE.into()).into())
         }
-    };
-    json(&headers, &page_dto)
+    }
 }
 
 #[cfg(test)]

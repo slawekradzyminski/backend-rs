@@ -10,6 +10,7 @@
 //! (`X-Client-Session-Id`, or the `clientSessionId` cookie) is bound to the first user seen on it;
 //! users read their own records plus the anonymous records of their own sessions.
 
+pub(crate) mod protocol;
 pub(crate) mod sanitizer;
 pub(crate) mod stomp;
 
@@ -247,15 +248,7 @@ impl Traffic {
             timestamp,
             owner_username: exchange.owner.clone(),
         };
-        {
-            let mut events = self
-                .events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if events.len() < usize::try_from(self.config.event_queue_capacity).unwrap_or(1000) {
-                events.push_back(event);
-            }
-        }
+        self.push_event(event);
         let record = Record {
             correlation_id: uuid::Uuid::new_v4().to_string(),
             client_session_id: session,
@@ -276,6 +269,17 @@ impl Traffic {
             response_body,
         };
         self.enqueue(record);
+    }
+
+    /// Queues a live event (dropped when the queue is full).
+    fn push_event(&self, event: TrafficEvent) {
+        let mut events = self
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if events.len() < usize::try_from(self.config.event_queue_capacity).unwrap_or(1000) {
+            events.push_back(event);
+        }
     }
 
     /// The headers as `{"Name": ["value", ...]}`, masked (response headers without the length).

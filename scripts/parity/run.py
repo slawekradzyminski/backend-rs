@@ -342,6 +342,9 @@ def picked_headers(raw_headers, sent_request_id):
     if "Allow" in picked:
         # No consumer reads the order of Spring's Allow header (PORTING.md section 9).
         picked["Allow"] = ",".join(sorted(m.strip() for m in picked["Allow"].split(",")))
+    if "Location" in picked:
+        # An absolute location names the side's own port (Host header of the request).
+        picked["Location"] = re.sub(r"127\.0\.0\.1:\d+", "127.0.0.1:<port>", picked["Location"])
     request_ids = lower.get("x-request-id")
     if request_ids is None:
         picked["X-Request-Id"] = "<missing>"

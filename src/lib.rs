@@ -19,6 +19,7 @@ pub(crate) mod error;
 pub(crate) mod events;
 pub(crate) mod firewall;
 pub mod flyway;
+pub(crate) mod graphql;
 pub(crate) mod internal;
 // Formatters for the dates and ids of later slices are ported with the rest.
 #[allow(dead_code)]

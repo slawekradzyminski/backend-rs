@@ -22,6 +22,48 @@ pub(crate) fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
     String::from_utf8(to_bytes(value)).expect("serde_json writes UTF-8")
 }
 
+/// Jackson's `INDENT_OUTPUT` layout (`DefaultPrettyPrinter`): two-space indented objects with
+/// `"key" : value`, arrays on one line as `[ a, b ]`, empty containers as `{ }` and `[ ]`.
+#[must_use]
+pub(crate) fn to_jackson_pretty(value: &serde_json::Value) -> String {
+    fn write(value: &serde_json::Value, indent: usize, out: &mut String) {
+        match value {
+            serde_json::Value::Object(map) if map.is_empty() => out.push_str("{ }"),
+            serde_json::Value::Object(map) => {
+                out.push('{');
+                for (index, (key, item)) in map.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                    out.push_str(&" ".repeat(indent + 2));
+                    out.push_str(&to_string(key));
+                    out.push_str(" : ");
+                    write(item, indent + 2, out);
+                }
+                out.push('\n');
+                out.push_str(&" ".repeat(indent));
+                out.push('}');
+            }
+            serde_json::Value::Array(items) if items.is_empty() => out.push_str("[ ]"),
+            serde_json::Value::Array(items) => {
+                out.push_str("[ ");
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    write(item, indent, out);
+                }
+                out.push_str(" ]");
+            }
+            other => out.push_str(&to_string(other)),
+        }
+    }
+    let mut out = String::new();
+    write(value, 0, &mut out);
+    out
+}
+
 /// `LocalDateTime` as Jackson writes it (`ISO_LOCAL_DATE_TIME`): seconds always, fraction
 /// digits only as needed (`2026-11-10T12:00:00`, `2026-11-10T12:00:00.12345`).
 #[must_use]
@@ -142,5 +184,14 @@ mod tests {
         assert_eq!(java_hash_code(""), 0);
         assert_eq!(java_hash_code("abc"), 96354);
         assert_eq!(java_hash_code("1234567890"), -2_054_162_789);
+    }
+
+    #[test]
+    fn pretty_output_matches_jackson() {
+        let value = serde_json::json!({"a": "x", "codes": [], "list": ["A", "B"], "nested": {}});
+        assert_eq!(
+            super::to_jackson_pretty(&value),
+            "{\n  \"a\" : \"x\",\n  \"codes\" : [ ],\n  \"list\" : [ \"A\", \"B\" ],\n  \"nested\" : { }\n}"
+        );
     }
 }

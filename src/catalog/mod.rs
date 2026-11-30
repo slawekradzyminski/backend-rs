@@ -223,7 +223,7 @@ impl ProductFields {
     }
 
     /// `@Valid ProductUpdateDto`.
-    fn validate_update(&self) -> ApiResult<()> {
+    pub(crate) fn validate_update(&self) -> ApiResult<()> {
         let mut v = Violations::new();
         v.field("name", self.name.as_deref())
             .visible_text(false, "Product name is required")

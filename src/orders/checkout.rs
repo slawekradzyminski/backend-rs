@@ -76,6 +76,12 @@ fn bind_address(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<Address> {
             _ => {}
         }
     }
+    validate_address(&address)?;
+    Ok(address)
+}
+
+/// `@Valid AddressDto`.
+pub(crate) fn validate_address(address: &Address) -> ApiResult<()> {
     let mut v = Violations::new();
     v.field("street", address.street.as_deref())
         .not_blank("Street is required")
@@ -92,8 +98,7 @@ fn bind_address(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<Address> {
     v.field("country", address.country.as_deref())
         .not_blank("Country is required")
         .size_max(255, "Country must be at most 255 characters");
-    v.finish()?;
-    Ok(address)
+    v.finish()
 }
 
 /// `OrderService.requestHash`: SHA-256 of the address fields joined by U+001F.

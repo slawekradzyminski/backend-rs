@@ -228,7 +228,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 8 | Webhooks (**done**) | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
 | 9 | Traffic (**done**) | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
 | 10 | Ollama proxy (**done**) | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
-| 11 | GraphQL | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
+| 11 | GraphQL (**done**) | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
 | 12 | gRPC | `awesome.inventory.v1` on 9091, auth, health | Java's gRPC integration expectations; the e2e gRPC specs pass |
 | 13 | OpenAPI and metrics | static `/v3/api-docs` per profile, Swagger UI, `/actuator/prometheus` with the Micrometer names | Document identical to Java's; the dashboards' metric names are present |
 | 14 | Verification | `native-smoke.sh` and `verify-docker.sh` against the Rust image; course gate `--lessons l20` with `COMPAT_BACKEND_IMAGE`; full e2e suite on project `backend-rs-e2e`, ports in the 20000–20999 range; broker verification | 190/190, 827/827 and both scripts pass, recorded in §10 |
@@ -273,11 +273,13 @@ Each difference is recorded here with a test.
 | Ollama streams | Spring writes each chunk as `data:` lines of Jackson's pretty-printed JSON under `local` (one `data:` per text line), and a tool result's `content` is pretty-printed JSON text | one compact `data:<json>` line per chunk; tool results compact; the error body of unreadable JSON (`Invalid JSON format: ...`) carries the Rust binder's detail instead of Jackson's exception text | SSE parsers join data lines to the same JSON, and the course parses tool results with `JSON.parse`; status, field names, values and the chunk sequence are the same (parity `ollama-*`). |
 | Item order inside an order | `order_items` rows in the order the database plan returns them: the fetch join (`orders LEFT JOIN order_items LEFT JOIN products`, no `ORDER BY`) for order reads, the lazy collection for orders loaded by id | the same two query shapes (one order bound as `o.id = $1`, several as `= ANY`), so a single order reads in Java's order; for a page of several orders the plan can still pick another join order | The list carries ids; no consumer depends on the position of an item. Parity compares pages with items sorted (`unordered_page`), single orders exactly. |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
+| GraphQL engine | graphql-java under Spring for GraphQL | async-graphql's dynamic schema behind the same transport; parse, validation, coercion, selection and limit errors are rewritten into graphql-java's texts, classifications and locations (`graphql::errors`), and `__schema`/`__type` are answered from Java's captured introspection (`graphql/introspection.json`) | The consumer-visible results are the same for every case in `90-graphql.json` (263 checks). Validation messages of rules no case exercises fall back to async-graphql's wording with the `ValidationError` classification; when one document breaks several rules, graphql-java may list more errors than async-graphql (which stops at the first failing rule group). |
+| GraphQL traffic summary | `ProtocolDetails` written by the indenting mapper | the same text (`json::to_jackson_pretty`), lengths included | The stored `responseBody` and its length match (parity `gql-traffic-db`). |
+| `GraphQL` media types | Spring's content negotiation | the same answers for the cases observed (JSON by default and for wildcards, `application/graphql-response+json` by quality, 415 with `Accept: application/json` for anything else, 406 for an unparseable `Accept`, Spring's 415 page for an unparseable `Content-Type`) | Rarer `Accept` combinations (several entries with equal quality and parameters) may pick the other JSON type (parity `gql-accept-*`, `gql-ct-*`). |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
-(slice 13); the Logbook request/response log lines; the GraphQL and gRPC traffic recorders
-(slices 11-12); the catalog's and orders' GraphQL and gRPC surfaces (slices 11-12; they call
-`catalog::create`, `update`, `delete`, `adjust_stock` and the `orders` services).
+(slice 13); the Logbook request/response log lines; the gRPC traffic recorder and the catalog's
+gRPC surface (slice 12).
 
 **List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
 return the table's physical order, and both only rewrite a row when a value changes
@@ -669,6 +671,27 @@ What the Java image showed (all now in tests or parity cases):
   every message). Covered: generate (with think and options), chat (history, prompt
   replacement), the tool loop for list and snapshot, every validation message, unknown models
   (404 passed through), anonymous callers.
+
+### Slice 11 (2026-11-30)
+
+- `src/graphql`: the commerce schema (`commerce.graphqls`) as an async-graphql dynamic schema,
+  the query and mutation resolvers over the REST services (access as `CommerceAccess`, validation
+  as `validated(...)`, failures classified as `CommerceGraphQlConfig`), the depth (20) and
+  complexity (1000) limits measured as graphql-java does (fragments expanded, a spread repeated
+  counts once), good-faith introspection, `GraphQlRequestLimitFilter` (64 KiB, no batching),
+  the transport (content types, `Accept`, malformed bodies in the REST error format, 405/404 for
+  other methods), GraphiQL (redirect and page) and the GraphQL traffic summary
+  (`traffic::protocol`, shared with gRPC).
+- Parity harness, `90-graphql.json` (generated by `scripts/parity/gen/graphql_cases.py`), profile
+  `local`: **263/263 identical**. Covered: transport and limits, every parse, validation,
+  coercion, selection and limit error the course and e2e suites use (and the common others),
+  full introspection, every query and mutation with their access rules and failures, the traffic
+  summary rows.
+- The course's GraphQL specs (`ai-testers-api` branch `graphql`, `tests/api/graphql` and
+  `tests/api/admin/graphql`, exported read-only) against two Rust backends with
+  warehouse-service-rs: **121/121 passed**.
+- Orders and traffic parity re-run after the lifecycle and traffic refactors: see the slice 14
+  regression run.
 
 ## 11. Notes from the survey
 
