@@ -121,6 +121,11 @@ NORMALISE = [
     (re.compile(rb'"durationMs" ?: ?\d+'), b'"durationMs":0'),
     (re.compile(rb'\\"\d{4}-\d\d-\d\dT[0-9:.]+Z\\"'), rb'\\"<instant>\\"'),
     (re.compile(rb"00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]"), b"<traceparent>"),
+    # Traffic records: the Host each side was called on, SockJS entropy, and the length of a
+    # stored response body (Java stores the pretty-printed text; PORTING.md section 9).
+    (re.compile(rb'"responseBody(Original|Stored)Length" ?: ?\d+'), rb'"responseBody\1Length":0'),
+    (re.compile(rb'"Host" ?: ?\[ ?"[^"]*" ?\]'), b'"Host":["<host>"]'),
+    (re.compile(rb'"entropy" ?: ?-?\d+'), b'"entropy":0'),
     # The trace and span ids of the request that wrote a feed event.
     (re.compile(rb'"(traceId|spanId)" ?: ?"[0-9a-f]{16,32}"'), rb'"\1":"<id>"'),
     (re.compile(rb"data:image/png;base64,[A-Za-z0-9+/=]+"), b"data:image/png;base64,<png>"),

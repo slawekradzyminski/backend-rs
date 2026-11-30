@@ -93,7 +93,9 @@ fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
 }
 
 async fn fallback(State(state): State<AppState>, request: Request) -> Response {
-    unmatched(&state, request.method(), request.uri().path())
+    let mut response = unmatched(&state, request.method(), request.uri().path());
+    response.extensions_mut().insert(crate::traffic::Unmatched);
+    response
 }
 
 fn closes_connection(status: StatusCode) -> bool {
@@ -138,6 +140,28 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     let name = format!("http {}", request.method().as_str().to_ascii_lowercase());
     let scope = correlation::for_request(request_id.as_deref(), traceparent.as_deref(), name);
     let id = scope.ids.request_id.clone();
+    let path = request.uri().path().to_owned();
+    let capture = state.traffic.may_capture(&path);
+    let (request, seen) = if capture {
+        let (parts, body) = request.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap_or_default();
+        let seen = (
+            parts.method.clone(),
+            parts.uri.query().map(str::to_owned),
+            parts.headers.clone(),
+            bytes.to_vec(),
+        );
+        (
+            Request::from_parts(parts, axum::body::Body::from(bytes)),
+            Some(seen),
+        )
+    } else {
+        (request, None)
+    };
+    let started = std::time::Instant::now();
+    let traffic = std::sync::Arc::clone(&state.traffic);
     let mut response = correlation::run(scope.clone(), secured(state, request, next)).await;
     correlation::end_span(
         &scope,
@@ -148,6 +172,40 @@ async fn correlated(state: AppState, request: Request, next: Next) -> Response {
     );
     if let Ok(value) = HeaderValue::from_str(&id) {
         response.headers_mut().insert(REQUEST_ID_HEADER, value);
+    }
+    if let Some((method, query, request_headers, request_body)) = seen
+        && let Some(handled) = response
+            .extensions()
+            .get::<crate::traffic::Handled>()
+            .cloned()
+    {
+        let accept = request_headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok());
+        let with_body = crate::traffic::Traffic::captures_response_body(&path, accept);
+        let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let (parts, body) = response.into_parts();
+        let (body, response_body) = if with_body {
+            let bytes = axum::body::to_bytes(body, usize::MAX)
+                .await
+                .unwrap_or_default();
+            (axum::body::Body::from(bytes.clone()), Some(bytes.to_vec()))
+        } else {
+            (body, None)
+        };
+        traffic.capture(crate::traffic::Exchange {
+            method,
+            raw_path: path,
+            query,
+            request_headers,
+            request_body,
+            status: parts.status.as_u16(),
+            response_headers: parts.headers.clone(),
+            response_body,
+            duration_ms,
+            owner: handled.owner,
+        });
+        response = Response::from_parts(parts, body);
     }
     response
 }
@@ -218,13 +276,35 @@ async fn authenticated(
     request.extensions_mut().insert::<Principal>(principal);
     request.extensions_mut().insert::<Client>(client);
     let html = error::prefers_html(request.headers());
+    let owner = request
+        .extensions()
+        .get::<Principal>()
+        .and_then(Principal::user)
+        .map(|user| user.username.clone());
     let response = next.run(request).await;
-    match response.extensions().get::<Pending>() {
+    let unmatched = response
+        .extensions()
+        .get::<crate::traffic::Unmatched>()
+        .is_some();
+    let mut response = match response.extensions().get::<Pending>() {
         // `BasicErrorController.errorHtml` answers browsers with the Whitelabel page.
         Some(Pending(ApiError::BootError(status))) if html => error::whitelabel(*status),
         Some(Pending(failure)) => failure.render(path),
         None => response,
+    };
+    if !unmatched {
+        // `TrafficOwner`: a handler ran; the capture after the response needs the user (the
+        // handler's own choice first, as the sign-in assigns the verified user).
+        let owner = response
+            .extensions()
+            .get::<crate::traffic::Owner>()
+            .map(|owner| owner.0.clone())
+            .or(owner);
+        response
+            .extensions_mut()
+            .insert(crate::traffic::Handled { owner });
     }
+    response
 }
 
 /// Every declaration of the application ([`crate::routing`]): the handlers and URL rules of
@@ -242,15 +322,16 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     crate::orders::routes(&mut routes);
     crate::events::routes(&mut routes);
     crate::webhooks::routes(&mut routes);
+    crate::traffic::routes(&mut routes, config.traffic.legacy_public_access);
     crate::qr::routes(&mut routes);
     internal::routes(&mut routes);
-    chain_rules(config, &mut routes);
+    chain_rules(&mut routes);
     routes
 }
 
 /// The rest of `WebSecurityConfig`: rules for paths without a ported handler yet (each moves to
 /// its module with the slice that ports it) and the prefix rules that guard unmapped paths.
-fn chain_rules(config: &crate::config::Config, routes: &mut Routes) {
+fn chain_rules(routes: &mut Routes) {
     use Access::{Admin, Public, PublicMethod};
     for path in [
         "/v3/api-docs",
@@ -264,9 +345,6 @@ fn chain_rules(config: &crate::config::Config, routes: &mut Routes) {
         routes.rule(&[], path, Public);
     }
     routes.rule(&[Method::GET], "/api/v1/graphiql", PublicMethod);
-    if config.traffic.legacy_public_access {
-        routes.rule(&[], "/api/v1/traffic/{*rest}", Public);
-    }
     routes.rule(&[], "/api/v1/admin/{*rest}", Admin);
     routes.rule(&[Method::PUT], "/api/v1/orders/{id}/status", Admin);
     routes.rule(&[Method::GET], "/api/v1/orders/admin", Admin);

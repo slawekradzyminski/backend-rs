@@ -81,6 +81,16 @@ impl Query {
         }
     }
 
+    /// An optional `Integer` parameter (absent or empty is null).
+    pub(crate) fn optional_int(&self, name: &str) -> Result<Option<i32>, ApiError> {
+        match self.scalar(name) {
+            None => Ok(None),
+            Some(value) => parse_int(value)
+                .map(Some)
+                .ok_or_else(|| whole_number(name, value)),
+        }
+    }
+
     /// A `boolean` parameter with a default value.
     pub(crate) fn boolean(&self, name: &str, default: bool) -> Result<bool, ApiError> {
         match self.scalar(name) {

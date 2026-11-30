@@ -226,7 +226,7 @@ ports 20000–20999, and diffs status, headers that matter and bodies. It is mod
 | 6 | Orders and fulfilment (**done**) | checkout (idempotency keys), orders and status changes, reservations and their expiry job, payments, notifications from the payment service, refunds; `/internal/v1` for warehouse, payment and notification; the domain event feed with positions | The whole l20 gate passes against a Java-free stack in feed mode |
 | 7 | Broker (**done**) | AMQP 1.0 relay (EventRelay with duplicate handling), reconnects (the `email` queue producer came with slice 3) | `verify-event-broker.sh` passes with the Rust image; Java and Rust consumers both accept the messages |
 | 8 | Webhooks (**done**) | subscriptions, signing, the dispatcher and retries, delivery log, inbox, webhook rate limit | Webhook parity cases; the e2e webhook specs pass |
-| 9 | Traffic | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
+| 9 | Traffic (**done**) | capture filter, sanitizer and masking state, owner and session binding, the REST read API, retention job, SockJS and STOMP feed | The frontend traffic page works; the e2e traffic specs pass |
 | 10 | Ollama proxy | generate, chat, chat with tools, SSE framing (pretty-printed chunks), function calling against products, timeouts | Ollama parity against `ollama-mock-rs` |
 | 11 | GraphQL | schema, resolvers, auth, error mapping, depth and complexity limits, GraphiQL, GraphQL traffic capture | The e2e GraphQL specs and the course's graphql-branch specs pass |
 | 12 | gRPC | `awesome.inventory.v1` on 9091, auth, health | Java's gRPC integration expectations; the e2e gRPC specs pass |
@@ -266,13 +266,16 @@ Each difference is recorded here with a test.
 | Event broker transport | `JmsTemplate` (core protocol) sends each batch of up to 100 events in one transacted session; a duplicate id fails the transaction (`AMQ222059`) and the batch is resent one by one | AMQP 1.0 (`fe2o3-amqp`, as the sibling services) to the multicast address with the `topic` capability, each message settled by the broker before the next; the broker drops a duplicate id silently | Consumers see the same body, `type`, `eventId`, `sequence`, `orderId`, group (`_AMQ_GROUP_ID=order-N`), `_AMQ_DUPL_ID`, `JMSCorrelationID` and `traceparent`; the transport adds its own properties (`NATIVE_MESSAGE_ID`, `JMS_AMQP_*` instead of `__AMQ_CID`, `_AMQ_ROUTING_TYPE`) (`scripts/parity/event_broker.py`). |
 | Webhook URL parsing | `java.net.URI` | the WHATWG parser (`url`), with the host taken as written for the messages | Every URL a consumer sends parses the same; only exotic forms differ (numeric IPv4 shorthands such as `0x7f.1` are refused either way: unresolvable in Java, loopback in Rust) (`webhooks::policy::tests`, parity `wh-create-*`). |
 | Webhook HTTP client | a hand-written HTTP/1.1 client on a socket connected to the vetted address (8 KB header cap, SNI and host name verification by the JDK) | `reqwest` (rustls) pinned to the vetted addresses with `resolve_to_addrs`, no redirects, one deadline, 4 KB of the body read; `Request failed: <cause>` carries the client's text | Same targets and outcomes; only the wording of connection failures differs. Parity delivers to built-in inboxes only, so nothing leaves the machine. |
+| Captured traffic headers | request header names as the client sent them (Tomcat keeps the case), response names as Spring set them | HTTP/1 header names arrive lower-cased in hyper, so both are stored in their conventional spelling (`Content-Type`, `X-Request-Id`, `X-XSS-Protection`) | Values and masking are the same; header names are case-insensitive (`traffic::tests`, parity `traffic-*`). |
+| Captured response bodies | the bytes the client got, so the pretty-printed JSON of `local`, decoded with the response's charset (Tomcat's ISO-8859-1 when none is set) | the compact JSON Rust sends, decoded as UTF-8 | The stored text parses to the same value; only the `responseBody*Length` counts follow the layout (parity masks them). |
+| Captured request bodies | what the handler read through `ContentCachingRequestWrapper` (nothing when it never read the body) | the body as sent, first `max-body-length` bytes | Only a body sent to an endpoint that ignores it is recorded in Rust and not in Java. |
+| Live traffic feed transports | Spring's SockJS: WebSocket, xhr-streaming, xhr-polling, eventsource, iframes | `info`, the WebSocket transport and the raw WebSocket | The frontend's `sockjs-client` opens the WebSocket transport in every supported browser; the gateway proxies the upgrade (`scripts/parity/traffic_feed.mjs`). |
 | Item order inside an order | `order_items` rows in the order the database plan returns them: the fetch join (`orders LEFT JOIN order_items LEFT JOIN products`, no `ORDER BY`) for order reads, the lazy collection for orders loaded by id | the same two query shapes (one order bound as `o.id = $1`, several as `= ANY`), so a single order reads in Java's order; for a page of several orders the plan can still pick another join order | The list carries ids; no consumer depends on the position of an item. Parity compares pages with items sorted (`unordered_page`), single orders exactly. |
 | Path variables with a dot (`/api/v1/products/1.5`) | Spring adds `Content-Disposition: inline;filename=f.txt` (RFD protection) to the 400 | no such header | Same status and body; the header is not read. |
 
 Not differences but not ported yet (each belongs to a later slice): `/actuator/prometheus`
-(slice 13); the Logbook request/response log lines; SockJS under `/api/v1/ws-traffic/**`;
-re-masking stored traffic below masking rules version 1 (slice 9; the version row is set to 1
-when no traffic is stored); `TrafficOwner` on sign-in (slice 9); the catalog's and orders' GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call
+(slice 13); the Logbook request/response log lines; the GraphQL and gRPC traffic recorders
+(slices 11-12); the catalog's and orders' GraphQL, gRPC and Ollama tool surfaces (slices 10-12; they call
 `catalog::create`, `update`, `delete`, `adjust_stock` and the `orders` services).
 
 **List order.** `GET /api/v1/users` has no `ORDER BY` in Java (`findAll`), so both sides
@@ -634,6 +637,24 @@ What the Java image showed (all now in tests or parity cases):
 - The full parity regression (all case files, every profile, `--seed --cross`) after slices 6-8:
   3467/3475 before the multi-order item-order cases were compared by item id, the rest being the
   6 recorded differences.
+
+### Slice 9 (2026-11-30)
+
+- `src/traffic`: the capture in the pipeline (requests a handler answered, not internal, excluded,
+  refused or unmatched), the sanitizer with Java's patterns, the buffered persistence (flush every
+  `persistence-flush-interval`, and before every read), session owners (bound on the first
+  authenticated record; the sign-in is recorded as the signed-in user's), the read API with both
+  visibility models (owner only, and legacy public access), retention, the start-up history
+  masking, and the live feed (`SockJS` WebSocket transport with STOMP).
+- Parity harness, `70-traffic.json` (generated by `scripts/parity/gen/traffic_cases.py`), profiles
+  `local` (owner-only) and `local+server` (legacy public access, emails masked): **84/84
+  identical**. Covered: what is and is not captured (401, 404, internal), masking of passwords,
+  query secrets, gift card paths and emails, the cookie session, every filter and its errors,
+  paging, other users' sessions, anonymous readers, entries by correlation id, the stored rows
+  and the session owners.
+- `scripts/parity/traffic_feed.mjs` against both backends: **5/5** (SockJS info, CONNECT,
+  SUBSCRIBE and the MESSAGE of a request in the session; refusals without a token, for a foreign
+  topic and for a session bound to another user).
 
 ## 11. Notes from the survey
 

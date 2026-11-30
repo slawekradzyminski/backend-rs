@@ -42,6 +42,7 @@ pub(crate) mod security;
 pub mod seed;
 pub(crate) mod stock;
 pub mod telemetry;
+pub(crate) mod traffic;
 pub(crate) mod users;
 pub(crate) mod validation;
 pub(crate) mod webhooks;
@@ -60,6 +61,7 @@ use crate::ratelimit::RateLimiter;
 use crate::relay::Relay;
 use crate::routing::RouteTable;
 use crate::stock::Stock;
+use crate::traffic::Traffic;
 
 /// Everything the handlers share.
 pub struct Inner {
@@ -73,6 +75,7 @@ pub struct Inner {
     pub(crate) emails: Arc<Emails>,
     pub(crate) stock: Arc<Stock>,
     pub(crate) relay: Arc<Relay>,
+    pub(crate) traffic: Arc<Traffic>,
 }
 
 #[derive(Clone)]
@@ -120,6 +123,10 @@ impl AppState {
             ),
             stock: Arc::new(Stock::new(&config_for_emails, pool_for_emails.clone())),
             relay: Arc::new(Relay::new(&config_for_emails, pool_for_emails.clone())),
+            traffic: Arc::new(Traffic::new(
+                &config_for_emails.traffic,
+                pool_for_emails.clone(),
+            )),
             emails: Arc::new(Emails::new(&config_for_emails, pool_for_emails)),
         }))
     }
@@ -138,6 +145,7 @@ impl AppState {
             emails: Arc::clone(&self.emails),
             stock: Arc::clone(&self.stock),
             relay: Arc::clone(&self.relay),
+            traffic: Arc::clone(&self.traffic),
         }))
     }
 
@@ -154,5 +162,6 @@ impl AppState {
         crate::events::start_retention_job(self);
         crate::relay::start(self);
         crate::webhooks::delivery::start_retry_job(self);
+        self.traffic.start();
     }
 }

@@ -316,7 +316,12 @@ async fn sign_in(
         response.refresh_token = Some(tokens::create(&mut tx, &state.config.jwt, user.id).await?);
     }
     tx.commit().await?;
-    json(&headers, &response)
+    let mut answer = json(&headers, &response)?;
+    // The sign-in is recorded as traffic of the verified user, so only that user can read it.
+    answer
+        .extensions_mut()
+        .insert(crate::traffic::Owner(user.username.clone()));
+    Ok(answer)
 }
 
 async fn refresh(

@@ -1,7 +1,7 @@
 //! Start-up data, after Flyway, in the Java runner order:
 //!
-//! 1. `TrafficHistoryMasker`: brings `traffic_masking_state` to rules version 1 (re-masking stored
-//!    traffic is slice 9; with stored traffic below version 1 the start only logs it).
+//! 1. `TrafficHistoryMasker`: masks stored traffic with the current rules once and brings
+//!    `traffic_masking_state` to that rules version.
 //! 2. `BootstrapAdmin` (`app.bootstrap-admin.enabled`): creates the configured administrator, or
 //!    keeps an existing one with the same username, email and `ROLE_ADMIN`; any other account
 //!    with that username or email stops the start.
@@ -66,7 +66,9 @@ pub(crate) fn load_catalog(location: &str) -> Result<Vec<ProductSeed>, String> {
 /// Runs the start-up data steps; an error stops the start.
 pub async fn run(config: &Config, pool: &PgPool) -> Result<(), String> {
     let fail = |error: sqlx::Error| error.to_string();
-    mask_traffic_history(pool).await.map_err(fail)?;
+    crate::traffic::mask_history(pool, &crate::traffic::sanitizer_for(&config.traffic))
+        .await
+        .map_err(fail)?;
     bootstrap_admin(config, pool).await?;
     bootstrap_products(config, pool).await?;
     if config.seed_demo_data {
@@ -74,33 +76,6 @@ pub async fn run(config: &Config, pool: &PgPool) -> Result<(), String> {
         setup_data(config, &mut tx).await?;
         tx.commit().await.map_err(fail)?;
     }
-    Ok(())
-}
-
-async fn mask_traffic_history(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let version: Option<i32> =
-        sqlx::query_scalar("SELECT rules_version FROM traffic_masking_state WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    if version.unwrap_or(0) >= 1 {
-        return Ok(());
-    }
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM traffic_log")
-        .fetch_one(pool)
-        .await?;
-    if stored > 0 {
-        tracing::warn!(
-            "{stored} stored traffic records predate masking rules version 1; re-masking them is not ported yet"
-        );
-        return Ok(());
-    }
-    sqlx::query(
-        "INSERT INTO traffic_masking_state (id, rules_version) VALUES (1, 1) \
-         ON CONFLICT (id) DO UPDATE SET rules_version = 1",
-    )
-    .execute(pool)
-    .await?;
-    tracing::info!("Masked 0 stored traffic records with masking rules version 1");
     Ok(())
 }
 
