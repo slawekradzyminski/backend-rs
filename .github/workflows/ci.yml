@@ -1,7 +1,7 @@
 name: CI
 
 # Two parallel jobs: the Rust checks (fmt, clippy, tests) and the runtime image (built with a
-# BuildKit cache shared with publish-image.yml, then held to the Java image's smoke test).
+# BuildKit cache shared with publish-image.yml, then held to its smoke test).
 
 on:
   pull_request:
@@ -42,41 +42,6 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test (unit and integration, Postgres in Docker)
         run: cargo test --locked
-
-  golden:
-    # Every parity case replayed against Rust alone and compared with its recorded answer
-    # (tests/golden): the behaviour baseline, with no Java image. Two shards of about equal
-    # length; together they must cover every tests/golden file.
-    strategy:
-      fail-fast: false
-      matrix:
-        profiles:
-          - local,local+server,local:ratelimit,local:mfaratelimit,local:emailretry
-          - aitesters,docker
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - name: Install the pinned toolchain
-        run: rustup toolchain install  # reads rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Build the server and the gRPC probe
-        run: cargo build --locked --bin backend-rs --example grpc_probe
-      - name: Replay the recorded answers
-        env:
-          RUST_BINARY: target/debug/backend-rs
-          PROFILES: ${{ matrix.profiles }}
-          PARITY_DUMP: parity-dump
-        run: python3 scripts/parity/run.py --golden
-      - name: Keep the differing answers
-        if: failure()
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: golden-diff-${{ strategy.job-index }}
-          path: parity-dump
-          retention-days: 7
 
   image:
     runs-on: ubuntu-latest

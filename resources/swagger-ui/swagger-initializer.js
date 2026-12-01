@@ -16,7 +16,7 @@ window.onload = function() {
     layout: "StandaloneLayout" ,
 
   "configUrl" : "/v3/api-docs/swagger-config",
-  "urls.primaryName" : "OpenAPI JSON",
+  "urls.primaryName" : "Backend",
   "validatorUrl" : ""
 
   });

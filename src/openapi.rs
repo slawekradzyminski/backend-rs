@@ -654,4 +654,32 @@ mod tests {
         let config = swagger_config().await;
         assert_eq!(config.headers()[header::CONTENT_TYPE], "application/json");
     }
+
+    #[test]
+    fn the_swagger_ui_lists_the_backend_and_the_three_services_by_name() {
+        let config: Value = serde_json::from_str(SWAGGER_CONFIG).unwrap();
+        let urls: Vec<(&str, &str)> = config["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().unwrap(),
+                    entry["url"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("Backend", "/v3/api-docs"),
+                ("Payment service", "/payment/v3/api-docs"),
+                ("Warehouse service", "/warehouse/v3/api-docs"),
+                ("Notification service", "/notification/v3/api-docs"),
+            ]
+        );
+        assert_eq!(config["urls.primaryName"], "Backend");
+        let initializer = include_str!("../resources/swagger-ui/swagger-initializer.js");
+        assert!(initializer.contains(r#""urls.primaryName" : "Backend""#));
+    }
 }

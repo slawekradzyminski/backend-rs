@@ -764,11 +764,11 @@ Backend-bound locations (both app gateways):
   `/api/v1/notifications/`, `/api/v1/local/notifications/`, `/notification/v3/api-docs`.
   `/internal/` → 404 at the gateway (backend still serves it on 4001 for services).
   `= /api` and `/api/` (non-v1) → 404 `{"message":"Not found"}` from nginx.
-- Swagger UI config (`application.yml` springdoc): `urls` = OpenAPI JSON `/v3/api-docs`,
-  OpenAPI YAML `/v3/api-docs.yaml`, "Warehouse service" `/warehouse/v3/api-docs`, "Payment
-  service" `/payment/v3/api-docs`; primary "OpenAPI JSON"; `oauth2-redirect-url` from
-  `SWAGGER_UI_OAUTH2_REDIRECT_URL`. 3.25.2 does not list notification-service; Rust adds
-  "Notification service" `/notification/v3/api-docs` (PORTING.md section 9).
+- Swagger UI config (`swagger-config`): `urls` = "Backend" `/v3/api-docs` (primary), "Payment
+  service" `/payment/v3/api-docs`, "Warehouse service" `/warehouse/v3/api-docs`, "Notification
+  service" `/notification/v3/api-docs`; `oauth2-redirect-url` from
+  `SWAGGER_UI_OAUTH2_REDIRECT_URL`. Since 1.0.2 the YAML document (`/v3/api-docs.yaml`, still
+  served) is not listed and the backend's entry is named "Backend", like the services.
 - gRPC is **not** behind nginx: native listener `9091` published on loopback only
   (`127.0.0.1:9091` awesome, `9092` aitesters, `14991` gate preview), reflection off in prod.
 

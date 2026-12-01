@@ -685,8 +685,9 @@ includes the local outbox.
 - **Paths:**
   - `/v3/api-docs` (JSON) and `/v3/api-docs.yaml`. There are no groups.
   - Swagger UI at `/swagger-ui/index.html` (`/swagger-ui.html` redirects).
-  - `swagger-ui.urls`: "OpenAPI JSON" `/v3/api-docs` (primary), "OpenAPI YAML" `/v3/api-docs.yaml`, "Warehouse
-    service" `/warehouse/v3/api-docs`, "Payment service" `/payment/v3/api-docs`.
+  - `swagger-ui.urls`: "Backend" `/v3/api-docs` (primary), "Payment service" `/payment/v3/api-docs`,
+    "Warehouse service" `/warehouse/v3/api-docs`, "Notification service" `/notification/v3/api-docs`.
+    The YAML document stays served but is not listed (1.0.2).
   - `oauth2-redirect-url` comes from `SWAGGER_UI_OAUTH2_REDIRECT_URL`.
 - **Exclusions and defaults:** `packages-to-exclude: com.awesome.testing.internal`, `paths-to-exclude:
   /internal/**`, `override-with-generic-response: false` (advice-inferred responses are not added), and

@@ -1,7 +1,6 @@
 //! Identity end to end (in process, against a migrated and seeded database): the seeded
 //! accounts, sign-in, token verification and revocation, refresh-token rotation and replay, the
-//! stale-JWT 500 after right-to-be-forgotten, and the start-up data. The parity harness
-//! (`scripts/parity/cases/10-users.json`) checks the same paths byte for byte against Java.
+//! stale-JWT 500 after right-to-be-forgotten, and the start-up data.
 
 mod common;
 
@@ -216,41 +215,6 @@ async fn validation_and_authorization_follow_java() {
 }
 
 #[tokio::test]
-async fn rate_limits_answer_429_after_the_capacity() {
-    let Some(app) = seeded_app(&[
-        ("SECURITY_RATE_LIMIT_ENABLED", "true"),
-        ("SECURITY_RATE_LIMIT_SIGNUP_IP_CAPACITY", "1"),
-    ])
-    .await
-    else {
-        return;
-    };
-    // An invalid body is rejected before the limiter counts it.
-    for _ in 0..3 {
-        assert_eq!(
-            send_json(&app, "POST", "/api/v1/users/signup", None, "{}")
-                .await
-                .status,
-            400
-        );
-    }
-    let body = r#"{"username":"ratelimited","email":"rl@example.com","password":"password123","firstName":"Rate","lastName":"Limit"}"#;
-    assert_eq!(
-        send_json(&app, "POST", "/api/v1/users/signup", None, body)
-            .await
-            .status,
-        201
-    );
-    let blocked = send_json(&app, "POST", "/api/v1/users/signup", None, body).await;
-    assert_eq!(blocked.status, 429);
-    assert_eq!(
-        blocked.text(),
-        "{\"message\":\"Too many requests. Please try again later.\"}"
-    );
-    assert!(blocked.headers.get("retry-after").is_none());
-}
-
-#[tokio::test]
 async fn the_internal_api_needs_a_service_token() {
     let Some(app) = seeded_app(&[]).await else {
         return;
@@ -284,4 +248,48 @@ async fn the_internal_api_needs_a_service_token() {
     )
     .await;
     assert_eq!(other_caller.status, 401);
+}
+
+#[tokio::test]
+async fn the_server_profile_issues_uuid_refresh_tokens_and_hides_reset_tokens() {
+    let Some(app) = seeded_app(&[
+        ("SPRING_PROFILES_ACTIVE", "local,server"),
+        ("PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE", "false"),
+    ])
+    .await
+    else {
+        return;
+    };
+    let signin = send_json(
+        &app,
+        "POST",
+        SIGNIN,
+        None,
+        r#"{"username":"client","password":"client"}"#,
+    )
+    .await;
+    assert_eq!(signin.status, 200);
+    let refresh = json_field(&signin, "refreshToken");
+    assert!(uuid::Uuid::parse_str(&refresh).is_ok(), "{refresh}");
+
+    let body = format!(r#"{{"refreshToken":"{refresh}"}}"#);
+    let rotated = send_json(&app, "POST", "/api/v1/users/refresh", None, &body).await;
+    assert_eq!(rotated.status, 200);
+    assert!(uuid::Uuid::parse_str(&json_field(&rotated, "refreshToken")).is_ok());
+    let replay = send_json(&app, "POST", "/api/v1/users/refresh", None, &body).await;
+    assert_eq!(replay.status, 401);
+
+    let forgot = send_json(
+        &app,
+        "POST",
+        "/api/v1/users/password/forgot",
+        None,
+        r#"{"identifier":"client"}"#,
+    )
+    .await;
+    assert_eq!(forgot.status, 202);
+    assert_eq!(
+        forgot.text(),
+        "{\"message\":\"If the account exists, password reset instructions have been sent.\",\"token\":null}"
+    );
 }

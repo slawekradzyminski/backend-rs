@@ -214,6 +214,13 @@ pub async fn request(
 /// A migrated and seeded database (Flyway and the start-up data of `vars`' profile) and the
 /// application on it; `None` without Docker.
 pub async fn seeded_app(extra: &[(&str, &str)]) -> Option<axum::Router> {
+    let (state, _) = seeded_state(extra).await?;
+    Some(routes::router(&state))
+}
+
+/// [`seeded_app`]'s state and a pool on its database, for tests that start the background
+/// jobs or change rows directly.
+pub async fn seeded_state(extra: &[(&str, &str)]) -> Option<(AppState, sqlx::PgPool)> {
     let (_, url) = fresh_database().await?;
     let config = Config::from_vars(local_env(&url, extra)).unwrap();
     backend_rs::flyway::migrate(&config.datasource, &config.flyway)
@@ -221,7 +228,7 @@ pub async fn seeded_app(extra: &[(&str, &str)]) -> Option<axum::Router> {
         .unwrap();
     let pool = db::pool(&config.datasource);
     backend_rs::seed::run(&config, &pool).await.unwrap();
-    Some(routes::router(&AppState::new(config, pool)))
+    Some((AppState::new(config, pool.clone()), pool))
 }
 
 pub async fn send_json(

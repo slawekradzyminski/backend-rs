@@ -1,6 +1,5 @@
 //! The Flyway-compatible migrator against a disposable PostgreSQL 16: fresh databases,
-//! baselines, validation failures, future versions and concurrent starts. The parity harness
-//! (`scripts/parity/run.py --schema`) compares the result with the Java image's.
+//! baselines, validation failures, future versions and concurrent starts.
 
 mod common;
 
