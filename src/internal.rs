@@ -29,20 +29,25 @@ pub(crate) enum Caller {
     Payment,
     Notification,
     Llm,
+    Delivery,
 }
 
-use Caller::{Llm, Notification, Payment, Warehouse};
+use Caller::{Delivery, Llm, Notification, Payment, Warehouse};
 
 /// `InternalApiConfig.internalRoutes`, first full match wins; other paths are the warehouse's.
 static ROUTES: LazyLock<Vec<(Regex, &'static [Caller])>> = LazyLock::new(|| {
     let rules: [(&str, &'static [Caller]); 9] = [
         (r"/internal/v1/orders/\d+/payment", &[Payment]),
-        (r"/internal/v1/orders/\d+", &[Warehouse, Payment]),
+        // GET only is mapped on this path, so delivery-service can only read the order.
+        (r"/internal/v1/orders/\d+", &[Warehouse, Payment, Delivery]),
         (
             r"/internal/v1/jwks\.json",
-            &[Warehouse, Payment, Notification],
+            &[Warehouse, Payment, Notification, Delivery],
         ),
-        (r"/internal/v1/events", &[Warehouse, Payment, Notification]),
+        (
+            r"/internal/v1/events",
+            &[Warehouse, Payment, Notification, Delivery],
+        ),
         (r"/internal/v1/webhooks/export", &[Notification]),
         (r"/internal/v1/inventory/(levels|export)", &[Warehouse]),
         (r"/internal/v1/orders/by-reservation/[^/]+", &[Warehouse]),
@@ -98,6 +103,7 @@ impl ServiceTokenGuard {
             (Payment, &tokens.payment),
             (Notification, &tokens.notification),
             (Llm, &tokens.llm),
+            (Delivery, &tokens.delivery),
         ] {
             if !crate::validation::is_blank(token) {
                 digests.push((caller, Sha256::digest(token.as_bytes()).into()));
@@ -200,8 +206,11 @@ mod tests {
     #[test]
     fn routes_pick_the_first_full_match() {
         assert_eq!(callers_for("/internal/v1/orders/12/payment"), &[Payment]);
-        assert_eq!(callers_for("/internal/v1/orders/12"), &[Warehouse, Payment]);
-        assert_eq!(callers_for("/internal/v1/jwks.json").len(), 3);
+        assert_eq!(
+            callers_for("/internal/v1/orders/12"),
+            &[Warehouse, Payment, Delivery]
+        );
+        assert_eq!(callers_for("/internal/v1/jwks.json").len(), 4);
         assert_eq!(callers_for("/internal/v1/jwksxjson"), &[Warehouse]);
         assert_eq!(callers_for("/internal/v1/orders/12/x"), &[Warehouse]);
         assert!(!is_internal_path("/internalx"));
@@ -219,6 +228,7 @@ mod tests {
             payment: "  ".into(),
             notification: "n".into(),
             llm: "".into(),
+            delivery: "".into(),
         });
         assert_eq!(guard.check(&[Payment], Some(b"w")), Decision::Disabled);
         assert_eq!(guard.check(&[Warehouse], None), Decision::Rejected);
@@ -236,6 +246,7 @@ mod tests {
             payment: "p-token".into(),
             notification: "".into(),
             llm: "".into(),
+            delivery: "".into(),
         })
     }
 
@@ -249,7 +260,7 @@ mod tests {
     fn every_internal_route_names_its_callers() {
         assert_eq!(
             callers_for("/internal/v1/events"),
-            &[Warehouse, Payment, Notification]
+            &[Warehouse, Payment, Notification, Delivery]
         );
         assert_eq!(callers_for("/internal/v1/webhooks/export"), &[Notification]);
         assert_eq!(callers_for("/internal/v1/inventory/levels"), &[Warehouse]);
@@ -332,6 +343,7 @@ mod tests {
             payment: "".into(),
             notification: "".into(),
             llm: "".into(),
+            delivery: "".into(),
         });
         assert_eq!(padded.check(&[Warehouse], Some(b" w ")), Decision::Accepted);
         assert_eq!(padded.check(&[Warehouse], Some(b"w")), Decision::Rejected);
