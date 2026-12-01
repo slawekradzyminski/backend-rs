@@ -3,10 +3,7 @@
   "oauth2RedirectUrl" : "http://localhost:8081/swagger-ui/oauth2-redirect.html",
   "urls" : [ {
     "url" : "/v3/api-docs",
-    "name" : "OpenAPI JSON"
-  }, {
-    "url" : "/v3/api-docs.yaml",
-    "name" : "OpenAPI YAML"
+    "name" : "Backend"
   }, {
     "url" : "/payment/v3/api-docs",
     "name" : "Payment service"
@@ -17,6 +14,6 @@
     "url" : "/notification/v3/api-docs",
     "name" : "Notification service"
   } ],
-  "urls.primaryName" : "OpenAPI JSON",
+  "urls.primaryName" : "Backend",
   "validatorUrl" : ""
 }
