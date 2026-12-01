@@ -898,4 +898,92 @@ mod tests {
         assert_eq!(truncate_utf16("abcdef", 3), "abc");
         assert_eq!(limit_body("x"), "x");
     }
+
+    #[test]
+    fn signatures_are_hmac_sha256_of_time_and_body() {
+        assert_eq!(
+            signature_header("whsec_test", 1_700_000_000, r#"{"a":1}"#),
+            "t=1700000000,v1=38877139021993b830af32feea6e18a8da83eb2f6e49ee50bd9e4cf4ca4d3789"
+        );
+        // Another time, body or secret changes the digest.
+        let base = signature_header("s", 1, "b");
+        assert_ne!(signature_header("s", 2, "b")[4..], base[4..]);
+        assert_ne!(signature_header("s", 1, "c"), base);
+        assert_ne!(signature_header("t", 1, "b"), base);
+        assert!(signature_header("", 0, "").starts_with("t=0,v1="));
+    }
+
+    #[test]
+    fn backoff_doubles_from_the_initial_delay_and_stops_doubling_after_twenty() {
+        let initial = Duration::from_secs(30);
+        assert_eq!(backoff(0, initial), initial);
+        assert_eq!(backoff(-3, initial), initial);
+        assert_eq!(backoff(2, initial), Duration::from_mins(1));
+        assert_eq!(backoff(21, initial), initial * (1 << 20));
+        assert_eq!(backoff(i32::MAX, initial), initial * (1 << 20));
+    }
+
+    #[test]
+    fn snippets_keep_500_utf16_units() {
+        assert_eq!(snippet(""), None);
+        assert_eq!(snippet("ok").as_deref(), Some("ok"));
+        assert_eq!(snippet(&"a".repeat(600)).unwrap().len(), 500);
+        // A surrogate pair that would straddle the limit is left out whole.
+        let text = format!("{}\u{1F600}", "a".repeat(499));
+        assert_eq!(snippet(&text).unwrap(), "a".repeat(499));
+        assert_eq!(truncate_utf16("é€", 1), "é");
+        assert_eq!(truncate_utf16("abc", 0), "");
+        assert_eq!(truncate_utf16("abc", 10), "abc");
+    }
+
+    #[test]
+    fn outcomes_say_whether_to_retry() {
+        let delivered = Outcome::delivered(204, "", 12);
+        assert!(delivered.success);
+        assert!(!delivered.retryable);
+        assert_eq!(delivered.status_code, Some(204));
+        assert_eq!(delivered.snippet, None);
+        let failed = Outcome::failed(Some(503), "HTTP 503".into(), Some("busy"), 5);
+        assert!(!failed.success);
+        assert!(failed.retryable);
+        assert_eq!(failed.snippet.as_deref(), Some("busy"));
+        let timeout = Outcome::failed(None, "timeout".into(), None, 5);
+        assert_eq!(timeout.status_code, None);
+        let rejected = Outcome::rejected("blocked address".into(), 0);
+        assert!(!rejected.retryable);
+        assert_eq!(rejected.error.as_deref(), Some("blocked address"));
+    }
+
+    #[test]
+    fn inbox_bodies_are_cut_at_16_kib_on_a_character_boundary() {
+        let exact = "x".repeat(MAX_INBOX_BODY_BYTES);
+        assert_eq!(limit_body(&exact).len(), MAX_INBOX_BODY_BYTES);
+        let long = "x".repeat(MAX_INBOX_BODY_BYTES + 10);
+        assert_eq!(limit_body(&long).len(), MAX_INBOX_BODY_BYTES);
+        // A two-byte character across the limit is dropped whole.
+        let split = format!("{}é", "x".repeat(MAX_INBOX_BODY_BYTES - 1));
+        assert_eq!(limit_body(&split).len(), MAX_INBOX_BODY_BYTES - 1);
+    }
+
+    #[test]
+    fn payload_data_keys_are_sorted_and_nested_values_kept() {
+        let mut data = Map::new();
+        data.insert(
+            "z".into(),
+            serde_json::from_str(r#"{"b":1,"a":[1.50]}"#).unwrap(),
+        );
+        data.insert("a".into(), Value::Null);
+        let body = payload_body(
+            Uuid::nil(),
+            "webhook.test",
+            "2026-11-10T20:40:33Z".parse().unwrap(),
+            &data,
+        );
+        assert!(
+            body.ends_with(
+                r#""createdAt":"2026-11-10T20:40:33Z","data":{"a":null,"z":{"b":1,"a":[1.50]}}}"#
+            ),
+            "{body}"
+        );
+    }
 }

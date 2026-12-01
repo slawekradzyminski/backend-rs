@@ -304,4 +304,133 @@ mod tests {
         );
         assert!(check(&config, "https://1.1.1.1/hook").await.is_ok());
     }
+
+    fn config(allow_http: bool, allowed_ports: Vec<u16>) -> WebhookConfig {
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap();
+        WebhookConfig {
+            allow_http,
+            allowed_ports,
+            ..config.webhooks
+        }
+    }
+
+    #[test]
+    fn ipv4_ranges_cover_their_edges() {
+        let reason = |text: &str| blocked_reason(text.parse().unwrap());
+        assert_eq!(reason("0.0.0.0"), Some("an unspecified address"));
+        assert_eq!(reason("100.64.0.0"), Some("a carrier-grade NAT address"));
+        assert_eq!(
+            reason("100.127.255.255"),
+            Some("a carrier-grade NAT address")
+        );
+        assert_eq!(reason("100.128.0.0"), None);
+        assert_eq!(reason("172.15.255.255"), None);
+        assert_eq!(reason("172.16.0.0"), Some("a private address"));
+        assert_eq!(reason("172.31.255.255"), Some("a private address"));
+        assert_eq!(reason("172.32.0.0"), None);
+        assert_eq!(reason("192.0.0.8"), Some("a reserved address"));
+        assert_eq!(reason("192.0.2.1"), Some("a documentation address"));
+        assert_eq!(reason("198.19.255.255"), Some("a reserved address"));
+        assert_eq!(reason("198.20.0.0"), None);
+        assert_eq!(reason("203.0.113.9"), Some("a documentation address"));
+        assert_eq!(reason("224.0.0.1"), Some("a multicast address"));
+        assert_eq!(reason("239.255.255.255"), Some("a multicast address"));
+        assert_eq!(reason("240.0.0.1"), Some("a reserved address"));
+        assert_eq!(reason("127.255.255.254"), Some("a loopback address"));
+        assert_eq!(reason("8.8.8.8"), None);
+    }
+
+    #[test]
+    fn ipv6_ranges_and_embedded_ipv4_addresses() {
+        let reason = |text: &str| blocked_reason(text.parse().unwrap());
+        assert_eq!(reason("::"), Some("an unspecified address"));
+        assert_eq!(reason("fe80::1"), Some("a link-local address"));
+        assert_eq!(reason("febf::1"), Some("a link-local address"));
+        assert_eq!(reason("fec0::1"), Some("a site-local address"));
+        assert_eq!(reason("ff02::1"), Some("a multicast address"));
+        assert_eq!(reason("2001:db8::1"), Some("a documentation address"));
+        assert_eq!(reason("2001::1"), Some("a reserved address"));
+        assert_eq!(reason("100::1"), Some("a reserved address"));
+        assert_eq!(reason("fbff::1"), None);
+        // IPv4-compatible, NAT64 and 6to4 forms are judged by their IPv4 address.
+        assert_eq!(reason("::10.0.0.1"), Some("a private address"));
+        assert_eq!(reason("64:ff9b::a9fe:a9fe"), Some("a link-local address"));
+        assert_eq!(reason("64:ff9b::808:808"), None);
+        assert_eq!(reason("2002:c0a8:101::"), Some("a private address"));
+        assert_eq!(reason("2002:808:808::"), None);
+        assert_eq!(reason("::ffff:8.8.8.8"), None);
+    }
+
+    #[test]
+    fn raw_hosts_are_taken_as_written() {
+        assert_eq!(raw_host("https://Example.COM:8443/x"), Some("Example.COM"));
+        assert_eq!(raw_host("https://u:p@h.io/x"), Some("h.io"));
+        assert_eq!(raw_host("https://[::1]:443/x"), Some("[::1]"));
+        assert_eq!(raw_host("https://[::1"), None);
+        assert_eq!(raw_host("https://h.io?x#y"), Some("h.io"));
+        assert_eq!(raw_host("no-scheme"), None);
+    }
+
+    #[tokio::test]
+    async fn internal_names_and_malformed_urls_are_refused() {
+        let strict = config(false, vec![]);
+        let refused = |url: &'static str| {
+            let config = strict.clone();
+            async move { check(&config, url).await.unwrap_err() }
+        };
+        assert_eq!(refused("  ").await, "URL is required");
+        assert_eq!(
+            refused("https://svc.internal/x").await,
+            "Host svc.internal is internal; webhooks can only call public hosts"
+        );
+        assert_eq!(
+            refused("https://printer.local./x").await,
+            "Host printer.local is internal; webhooks can only call public hosts"
+        );
+        assert_eq!(
+            refused("https://app.localhost/x").await,
+            "Host app.localhost is internal; webhooks can only call public hosts"
+        );
+        assert_eq!(
+            refused("https://LOCALHOST/x").await,
+            "Host localhost is internal; webhooks can only call public hosts"
+        );
+        assert_eq!(refused("https://exa mple.com").await, "URL is not valid");
+        assert_eq!(refused("https://a.com/\u{0007}x").await, "URL is not valid");
+        assert_eq!(refused("https://").await, "URL is not valid");
+        assert_eq!(
+            refused("mailto:a@b.com").await,
+            "URL must be absolute, for example https://example.com/hook"
+        );
+        assert_eq!(
+            refused("https://user@example.com").await,
+            "URL must not contain credentials"
+        );
+        let long: &'static str =
+            Box::leak(format!("https://a.com/{}", "x".repeat(2040)).into_boxed_str());
+        assert_eq!(refused(long).await, "URL must be at most 2048 characters");
+    }
+
+    #[tokio::test]
+    async fn http_and_extra_ports_follow_the_configuration() {
+        let relaxed = config(true, vec![8443]);
+        let target = check(&relaxed, " http://1.1.1.1/hook ").await.unwrap();
+        assert_eq!(target.host, "1.1.1.1");
+        assert_eq!(target.addresses, vec!["1.1.1.1:80".parse().unwrap()]);
+        let target = check(&relaxed, "https://1.1.1.1:8443/hook").await.unwrap();
+        assert_eq!(target.addresses[0].port(), 8443);
+        assert_eq!(
+            check(&relaxed, "https://1.1.1.1:9000/").await.unwrap_err(),
+            "URL port 9000 is not allowed; use 80 or 443"
+        );
+        let target = check(&relaxed, "https://[2606:4700::1111]/").await.unwrap();
+        assert_eq!(target.host, "2606:4700::1111");
+        assert_eq!(
+            check(&relaxed, "http://127.0.0.1/").await.unwrap_err(),
+            "Host 127.0.0.1 resolves to a loopback address; webhooks can only call public addresses"
+        );
+    }
 }

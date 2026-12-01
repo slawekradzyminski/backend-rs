@@ -1002,4 +1002,188 @@ mod tests {
         assert_eq!(random_token(24).len(), 32);
         assert!(new_secret().starts_with("whsec_"));
     }
+
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    fn violations(body: &str) -> Vec<(String, String)> {
+        match bind_subscription(&json_headers(), body.as_bytes()) {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("{body} bound"),
+        }
+    }
+
+    #[test]
+    fn event_types_list_the_offered_events_then_the_ping() {
+        let names: Vec<&str> = event_type_list()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names.first(), Some(&"order.created"));
+        assert_eq!(names.last(), Some(&PING));
+        assert_eq!(names.len(), 9);
+        assert!(!names.contains(&"notification.requested"));
+        assert!(
+            event_type_list()
+                .iter()
+                .all(|(_, description)| !description.is_empty())
+        );
+    }
+
+    #[test]
+    fn null_or_unknown_event_names_are_refused() {
+        let error = normalize_events(&[None]).unwrap_err();
+        assert!(
+            error.to_string().starts_with("Unknown event type ''."),
+            "{error}"
+        );
+        let error = normalize_events(&[Some("ORDER.PAID".into())]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .ends_with("order.reservation-expired, webhook.ping"),
+            "{error}"
+        );
+        assert_eq!(normalize_events(&[]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn subscriptions_bind_and_validate() {
+        let bound = bind_subscription(
+            &json_headers(),
+            br#"{"url":"https://a.io/h","events":["order.paid",null],"description":"d","active":"false"}"#,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(bound.url, "https://a.io/h");
+        assert_eq!(bound.events, vec![Some("order.paid".to_owned()), None]);
+        assert_eq!(bound.description.as_deref(), Some("d"));
+        assert_eq!(bound.active, Some(false));
+        assert_eq!(
+            violations("{}"),
+            vec![
+                (
+                    "events".to_owned(),
+                    "At least one event type is required".to_owned()
+                ),
+                ("url".to_owned(), "URL is required".to_owned()),
+            ]
+        );
+        assert_eq!(
+            violations(r#"{"url":"https://a.io","events":[]}"#),
+            vec![(
+                "events".to_owned(),
+                "At least one event type is required".to_owned()
+            )]
+        );
+        let many = vec!["\"order.paid\""; 21].join(",");
+        assert_eq!(
+            violations(&format!(r#"{{"url":"https://a.io","events":[{many}]}}"#)),
+            vec![(
+                "events".to_owned(),
+                "At most 20 event types are allowed".to_owned()
+            )]
+        );
+        let long_url = format!("https://a.io/{}", "x".repeat(2040));
+        assert_eq!(
+            violations(&format!(
+                r#"{{"url":"{long_url}","events":["order.paid"]}}"#
+            )),
+            vec![(
+                "url".to_owned(),
+                "URL must be at most 2048 characters".to_owned()
+            )]
+        );
+        let description = "d".repeat(256);
+        assert_eq!(
+            violations(&format!(
+                r#"{{"url":"https://a.io","events":["order.paid"],"description":"{description}"}}"#
+            )),
+            vec![(
+                "description".to_owned(),
+                "Description must be at most 255 characters".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn subscription_fields_must_have_their_json_types() {
+        let mismatch = |body: &str| {
+            bind_subscription(&json_headers(), body.as_bytes())
+                .err()
+                .unwrap()
+        };
+        assert_eq!(
+            mismatch(r#"{"events":"order.paid"}"#),
+            body::mismatch("events", "Must be an array")
+        );
+        assert_eq!(
+            mismatch(r#"{"events":[1]}"#),
+            body::mismatch("events[0]", "Must be a string")
+        );
+        assert_eq!(
+            mismatch(r#"{"active":"maybe"}"#),
+            body::mismatch("active", "Must be true or false")
+        );
+    }
+
+    #[test]
+    fn inbox_tokens_need_the_whole_prefix() {
+        assert_eq!(inbox_token("inbox://"), Some(""));
+        assert_eq!(inbox_token("Inbox://t-1"), Some("t-1"));
+        assert_eq!(inbox_token("inbox:/t"), None);
+        assert_eq!(inbox_token("inb"), None);
+        assert_eq!(inbox_token("ińbox://t"), None);
+    }
+
+    #[test]
+    fn delivery_ids_and_pages_are_parsed_from_the_request() {
+        let id = Uuid::new_v4();
+        let uri: Uri = format!("/api/v1/webhooks/7/deliveries/{id}/redeliver")
+            .parse()
+            .unwrap();
+        assert_eq!(subscription_id(&uri).unwrap(), 7);
+        assert_eq!(delivery_id(&uri).unwrap(), id);
+        let bad: Uri = "/api/v1/webhooks/x/deliveries/nope/redeliver"
+            .parse()
+            .unwrap();
+        assert_eq!(
+            delivery_id(&bad).unwrap_err(),
+            ApiError::Argument("Invalid deliveryId 'nope': must be a valid UUID".into())
+        );
+        assert_eq!(
+            subscription_id(&bad).unwrap_err(),
+            ApiError::Argument("Invalid id 'x': must be a whole number".into())
+        );
+        let page = |query: &str| {
+            page_of(
+                &Query::of(&format!("/x?{query}").parse::<Uri>().unwrap()),
+                20,
+            )
+        };
+        assert_eq!(page("").unwrap(), (0, 20));
+        assert_eq!(page("page=-3&size=0").unwrap(), (0, 1));
+        assert_eq!(page("page=2&size=1000").unwrap(), (2, 100));
+        assert!(page("size=big").is_err());
+    }
+
+    #[test]
+    fn timestamps_have_microsecond_precision() {
+        assert_eq!(now().timestamp_subsec_nanos() % 1000, 0);
+        let secret = new_secret();
+        assert_eq!(secret.len(), "whsec_".len() + 43);
+        assert!(
+            secret["whsec_".len()..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+        assert_ne!(new_secret(), secret);
+    }
 }
