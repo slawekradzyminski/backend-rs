@@ -573,3 +573,131 @@ async fn moderate(
     tx.commit().await?;
     json(&headers, &review.dto(true))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    fn bind(json: &str) -> ApiResult<(i32, String, String)> {
+        bind_request(&json_headers(), json.as_bytes())
+    }
+
+    fn errors(json: &str) -> Vec<(String, String)> {
+        match bind(json) {
+            Err(ApiError::Validation(errors)) => errors,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn reviews_are_trimmed() {
+        assert_eq!(
+            bind(r#"{"rating":5,"title":"  Great ","body":" Works really well \n"}"#).unwrap(),
+            (5, "Great".to_owned(), "Works really well".to_owned())
+        );
+    }
+
+    #[test]
+    fn ratings_are_one_to_five() {
+        for rating in ["0", "6", "-1"] {
+            assert_eq!(
+                errors(&format!(
+                    r#"{{"rating":{rating},"title":"Nice","body":"Long enough text"}}"#
+                )),
+                [(
+                    "rating".to_owned(),
+                    "Rating must be between 1 and 5".to_owned()
+                )]
+            );
+        }
+        assert_eq!(
+            errors(r#"{"title":"Nice","body":"Long enough text"}"#),
+            [("rating".to_owned(), "Rating is required".to_owned())]
+        );
+    }
+
+    #[test]
+    fn title_and_body_lengths() {
+        assert_eq!(
+            errors(r#"{"rating":1,"title":"ab","body":"too short"}"#),
+            [
+                ("body".to_owned(), BODY_LENGTH.to_owned()),
+                ("title".to_owned(), TITLE_LENGTH.to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(r#"{"rating":1,"title":" ","body":""}"#),
+            [
+                ("body".to_owned(), "Review text is required".to_owned()),
+                ("title".to_owned(), "Title is required".to_owned()),
+            ]
+        );
+        let long = format!(
+            r#"{{"rating":1,"title":"{}","body":"{}"}}"#,
+            "t".repeat(121),
+            "b".repeat(2001)
+        );
+        assert_eq!(
+            errors(&long),
+            [
+                ("body".to_owned(), BODY_LENGTH.to_owned()),
+                ("title".to_owned(), TITLE_LENGTH.to_owned()),
+            ]
+        );
+        // The length counts the untrimmed text.
+        assert!(bind(r#"{"rating":1,"title":"a  ","body":"x         "}"#).is_ok());
+    }
+
+    #[test]
+    fn missing_products_are_the_error_page() {
+        assert_eq!(
+            missing_product(DomainError::ProductNotFound),
+            ApiError::BootError(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(
+            missing_product(DomainError::Forbidden("no".into())),
+            ApiError::Custom(StatusCode::FORBIDDEN, "no".into())
+        );
+        assert_eq!(
+            product_id(&"/api/v1/products/77/reviews".parse().unwrap()).unwrap(),
+            77
+        );
+    }
+
+    #[test]
+    fn moderation_notes_are_shown_only_to_moderators() {
+        let at = chrono::NaiveDate::from_ymd_opt(2024, 1, 2)
+            .unwrap()
+            .and_hms_opt(3, 4, 5)
+            .unwrap();
+        let review = Review {
+            id: 1,
+            product_id: 2,
+            product_name: "P".into(),
+            username: "u".into(),
+            rating: 4,
+            title: "t".into(),
+            body: "b".into(),
+            status: "REJECTED".into(),
+            moderation_note: Some("spam".into()),
+            moderated_by: Some("admin".into()),
+            created_at: at,
+            updated_at: at,
+        };
+        assert_eq!(review.dto(true).moderation_note.as_deref(), Some("spam"));
+        let public = crate::json::to_string(&review.dto(false));
+        assert_eq!(
+            public,
+            r#"{"id":1,"productId":2,"productName":"P","username":"u","rating":4,"title":"t","body":"b","status":"REJECTED","moderationNote":null,"createdAt":"2024-01-02T03:04:05","updatedAt":"2024-01-02T03:04:05"}"#
+        );
+    }
+}

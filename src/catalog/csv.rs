@@ -761,4 +761,219 @@ mod tests {
             ApiError::BootError(StatusCode::BAD_REQUEST)
         );
     }
+    fn accept(values: &[&'static str]) -> bool {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::ACCEPT, HeaderValue::from_static(value));
+        }
+        accepts_csv(&headers)
+    }
+
+    fn multipart(content_type: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        headers
+    }
+
+    #[test]
+    fn records_split_on_every_line_ending() {
+        assert_eq!(
+            parse("a\rb\r\nc\nd").unwrap(),
+            vec![vec!["a"], vec!["b"], vec!["c"], vec!["d"]]
+        );
+        assert_eq!(parse("").unwrap(), Vec::<Vec<String>>::new());
+        assert_eq!(parse("\u{FEFF}").unwrap(), Vec::<Vec<String>>::new());
+        // A trailing line break ends the last record; an empty line is a record of one cell.
+        assert_eq!(
+            parse("a\n\nb\n").unwrap(),
+            vec![vec!["a"], vec![""], vec!["b"]]
+        );
+        assert_eq!(parse("a,").unwrap(), vec![vec!["a", ""]]);
+        assert_eq!(parse(",").unwrap(), vec![vec!["", ""]]);
+        assert_eq!(parse("\"\"").unwrap(), vec![vec![""]]);
+        assert_eq!(parse("żółw,😀").unwrap(), vec![vec!["żółw", "😀"]]);
+        assert_eq!(parse("\"a\r\nb\"").unwrap(), vec![vec!["a\r\nb"]]);
+    }
+
+    #[test]
+    fn malformed_files_name_the_line() {
+        assert_eq!(
+            parse("a\nb\nc\"").unwrap_err(),
+            "Unexpected quote on line 3"
+        );
+        assert_eq!(
+            parse("\"a\"\"").unwrap_err(),
+            "Unterminated quoted field starting before line 1"
+        );
+        assert_eq!(
+            parse("\"a\" ,b").unwrap_err(),
+            "Unexpected character after closing quote on line 1"
+        );
+        assert_eq!(
+            parse("\"a\"\"b\"x").unwrap_err(),
+            "Unexpected character after closing quote on line 1"
+        );
+    }
+
+    #[test]
+    fn cells_are_quoted_and_formulas_neutralised() {
+        assert_eq!(quote_if_needed("plain"), "plain");
+        assert_eq!(quote_if_needed("a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_if_needed("a\rb"), "\"a\rb\"");
+        assert_eq!(quote_if_needed(""), "");
+        assert_eq!(text_cell(None), "");
+        assert_eq!(text_cell(Some("+48 123")), "'+48 123");
+        assert_eq!(text_cell(Some("@cmd")), "'@cmd");
+        assert_eq!(text_cell(Some("\tx")), "'\tx");
+        assert_eq!(text_cell(Some("\rx")), "\"'\rx\"");
+        assert_eq!(text_cell(Some("a=b")), "a=b");
+        assert_eq!(text_cell(Some("say \"hi\"")), "\"say \"\"hi\"\"\"");
+        // A quoted cell parses back to the original text.
+        let quoted = text_cell(Some("x, \"y\"\nz"));
+        assert_eq!(parse(&quoted).unwrap(), vec![vec!["x, \"y\"\nz"]]);
+    }
+
+    #[test]
+    fn csv_is_acceptable_unless_the_caller_rules_it_out() {
+        assert!(accept(&[]));
+        assert!(accept(&["text/csv"]));
+        assert!(accept(&["TEXT/*"]));
+        assert!(accept(&["application/json, */*;q=0.1"]));
+        assert!(accept(&[" , "]));
+        assert!(!accept(&["application/json"]));
+        assert!(!accept(&["text/csv;q=0"]));
+        assert!(!accept(&["text/plain", "application/xml"]));
+        assert!(accept(&["application/json", "text/csv"]));
+    }
+
+    #[test]
+    fn only_multipart_bodies_with_a_boundary_are_read() {
+        assert_eq!(
+            file_part(&HeaderMap::new(), b"x").unwrap_err(),
+            ApiError::Custom(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content type application/octet-stream is not supported".into()
+            )
+        );
+        assert_eq!(
+            file_part(&multipart("Text/CSV; charset=UTF-8"), b"x").unwrap_err(),
+            ApiError::Custom(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content type text/csv is not supported".into()
+            )
+        );
+        assert_eq!(
+            file_part(&multipart("multipart/form-data"), b"x").unwrap_err(),
+            ApiError::BootError(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            file_part(
+                &multipart("multipart/form-data; boundary=b"),
+                b"no delimiter"
+            )
+            .unwrap_err(),
+            ApiError::BootError(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            file_part(
+                &multipart("multipart/form-data; boundary=b"),
+                b"--b\r\nunterminated"
+            )
+            .unwrap_err(),
+            ApiError::BootError(StatusCode::BAD_REQUEST)
+        );
+        let too_large = vec![b'x'; MAX_UPLOAD + 1];
+        assert_eq!(
+            file_part(&multipart("multipart/form-data; boundary=b"), &too_large).unwrap_err(),
+            ApiError::Custom(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Uploaded file is too large".into()
+            )
+        );
+    }
+
+    #[test]
+    fn quoted_boundaries_and_unquoted_names_are_understood() {
+        let headers = multipart("MULTIPART/FORM-DATA; BOUNDARY=\"a b\"");
+        let body = b"--a b\r\ncontent-disposition: form-data; name=file\r\n\r\n\r\n--a b--";
+        assert_eq!(file_part(&headers, body).unwrap(), b"");
+        let body = b"preamble\r\n--a b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nid\r\n--a b--";
+        assert_eq!(file_part(&headers, body).unwrap(), b"id");
+    }
+
+    #[test]
+    fn byte_search_starts_at_the_offset() {
+        assert_eq!(find(b"abcabc", b"abc", 0), Some(0));
+        assert_eq!(find(b"abcabc", b"abc", 1), Some(3));
+        assert_eq!(find(b"abc", b"abc", 1), None);
+        assert_eq!(find(b"abc", b"x", 3), None);
+        assert_eq!(find(b"abc", b"x", 4), None);
+    }
+
+    #[test]
+    fn headers_match_columns_case_insensitively() {
+        let record = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let mut report = Report::default();
+        let header = read_header(
+            &record(&[
+                " NAME ",
+                "description",
+                "Price",
+                "stockquantity",
+                "category",
+                "id",
+            ]),
+            &mut report,
+        );
+        assert_eq!(report.errors.len(), 0, "{:?}", report.errors);
+        assert_eq!(header["name"], 0);
+        assert_eq!(header["stockQuantity"], 3);
+        assert_eq!(header["id"], 5);
+
+        let mut report = Report::default();
+        read_header(&record(&["name", "name", "colour"]), &mut report);
+        let messages: Vec<&str> = report.errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "Duplicate column: name",
+                "Unknown column: colour",
+                "Missing required column: category",
+                "Missing required column: description",
+                "Missing required column: price",
+                "Missing required column: stockQuantity",
+            ]
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .all(|e| e.row == 1 && e.field == "file")
+        );
+    }
+
+    #[test]
+    fn values_come_from_the_mapped_column() {
+        let header: HashMap<&'static str, usize> = [("name", 1), ("price", 5)].into();
+        let record = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(value(&record, &header, "name"), Some("b"));
+        assert_eq!(value(&record, &header, "price"), None);
+        assert_eq!(value(&record, &header, "category"), None);
+    }
+
+    #[test]
+    fn integers_parse_like_java() {
+        assert_eq!(parse_java_int("+7"), Some(7));
+        assert_eq!(parse_java_int("-7"), Some(-7));
+        assert_eq!(parse_java_int("2147483647"), Some(i32::MAX));
+        assert_eq!(parse_java_int("2147483648"), None);
+        assert_eq!(parse_java_int("-2147483648"), Some(i32::MIN));
+        for bad in ["", "+", "-", " 1", "1.0", "1e3", "+-1", "١"] {
+            assert_eq!(parse_java_int(bad), None, "{bad}");
+            assert_eq!(parse_java_long(bad), None, "{bad}");
+        }
+        assert_eq!(parse_java_long("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(parse_java_long("9223372036854775808"), None);
+        assert_eq!(parse_java_long("007"), Some(7));
+    }
 }

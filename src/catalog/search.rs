@@ -569,4 +569,183 @@ mod tests {
             vec![("minPrice", "must not be greater than maxPrice".to_owned())]
         );
     }
+    fn criteria(query: &str) -> Result<Criteria, Vec<(&'static str, String)>> {
+        let uri: Uri = format!("/x?{query}").parse().unwrap();
+        parse(&Query::of(&uri))
+    }
+
+    fn error_keys(query: &str) -> Vec<&'static str> {
+        criteria(query)
+            .unwrap_err()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    #[test]
+    fn defaults_without_parameters() {
+        let found = criteria("").unwrap();
+        assert_eq!(
+            found,
+            Criteria {
+                like_pattern: None,
+                categories: vec![],
+                min_price: None,
+                max_price: None,
+                min_rating: None,
+                in_stock_only: false,
+                sort: "newest",
+                page: 0,
+                size: 20,
+            }
+        );
+        // Relevance stays when there is a query.
+        assert_eq!(criteria("q=mug").unwrap().sort, "relevance");
+        // Blank values count as absent.
+        assert_eq!(
+            criteria("page=%20&size=&minPrice=%20&inStock=")
+                .unwrap()
+                .size,
+            20
+        );
+    }
+
+    #[test]
+    fn folding_and_like_patterns() {
+        assert_eq!(fold("Łódź Ñandú"), "lodz nandu");
+        assert_eq!(fold("ÆØ"), "Æo");
+        assert_eq!(ACCENTED.chars().count(), PLAIN.chars().count());
+        assert_eq!(like_pattern("a\\b"), "%a\\\\b%");
+        assert_eq!(like_pattern("ŻÓŁW"), "%zolw%");
+        assert_eq!(like_pattern(""), "%%");
+    }
+
+    #[test]
+    fn every_invalid_parameter_is_reported() {
+        assert_eq!(
+            criteria("minPrice=x&maxPrice=-1&minRating=6&inStock=yes&page=-1&size=0&sort=best")
+                .unwrap_err(),
+            vec![
+                ("minPrice", "must be a number".to_owned()),
+                ("inStock", "must be true or false".to_owned()),
+                ("maxPrice", "must be zero or greater".to_owned()),
+                ("minRating", "must be between 1 and 5".to_owned()),
+                (
+                    "sort",
+                    "must be one of relevance, newest, price_asc, price_desc, name_asc, rating_desc"
+                        .to_owned()
+                ),
+                ("page", "must be zero or greater".to_owned()),
+                ("size", "must be between 1 and 100".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn integers_are_java_integers() {
+        assert_eq!(error_keys("page=1.5"), ["page"]);
+        assert_eq!(error_keys("page=2147483648"), ["page"]);
+        assert_eq!(error_keys("size=101"), ["size"]);
+        assert_eq!(criteria("page=%2B3&size=100").unwrap().page, 3);
+        assert_eq!(criteria("size=%201%20").unwrap().size, 1);
+        assert_eq!(java_integer(" -0 "), Some(0));
+        assert_eq!(java_integer("+"), None);
+        assert_eq!(java_integer("1_000"), None);
+    }
+
+    #[test]
+    fn price_and_rating_bounds() {
+        assert!(criteria("minPrice=0&maxPrice=0").is_ok());
+        assert!(criteria("minPrice=1.0&maxPrice=1").is_ok());
+        assert_eq!(
+            error_keys("minPrice=-1&maxPrice=-5"),
+            ["minPrice", "maxPrice"]
+        );
+        assert!(criteria("minRating=1").is_ok());
+        assert!(criteria("minRating=5.0").is_ok());
+        assert_eq!(error_keys("minRating=0.99"), ["minRating"]);
+        assert_eq!(error_keys("minRating=5.01"), ["minRating"]);
+        assert!(criteria("minPrice=1e2").unwrap().min_price.is_some());
+    }
+
+    #[test]
+    fn queries_and_categories_are_limited() {
+        let long = "q".repeat(101);
+        assert_eq!(error_keys(&format!("q={long}")), ["q"]);
+        assert!(criteria(&format!("q={}", "q".repeat(100))).is_ok());
+        assert_eq!(criteria("q=%20%20").unwrap().like_pattern, None,);
+        let many: Vec<String> = (0..21).map(|i| format!("c{i}")).collect();
+        assert_eq!(
+            error_keys(&format!("category={}", many.join(","))),
+            ["category"]
+        );
+        let duplicates: Vec<String> = (0..30).map(|i| format!("C{}", i % 20)).collect();
+        assert_eq!(
+            criteria(&format!("category={}", duplicates.join(",")))
+                .unwrap()
+                .categories
+                .len(),
+            20
+        );
+        assert_eq!(
+            criteria("category=,,%20,").unwrap().categories,
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn sorts_match_case_insensitively() {
+        for (value, sort) in [
+            ("NEWEST", "newest"),
+            ("Rating_Desc", "rating_desc"),
+            ("name_asc", "name_asc"),
+            ("price_desc", "price_desc"),
+        ] {
+            assert_eq!(criteria(&format!("sort={value}")).unwrap().sort, sort);
+        }
+        assert_eq!(error_keys("sort=price-asc"), ["sort"]);
+        assert!(!criteria("inStock=False").unwrap().in_stock_only);
+    }
+
+    #[test]
+    fn filters_number_their_parameters() {
+        let found = criteria(
+            "q=mug&category=Home,Office&minPrice=1&maxPrice=9.50&inStock=true&minRating=4",
+        )
+        .unwrap();
+        let mut binds = Vec::new();
+        let sql = filters(&found, true, &mut binds);
+        assert_eq!(binds.len(), 6);
+        assert!(sql.contains("LIKE $1 ESCAPE"), "{sql}");
+        assert!(sql.contains("lower(p.category) IN ($2, $3)"), "{sql}");
+        assert!(
+            sql.contains("p.price >= $4::numeric AND p.price <= $5::numeric"),
+            "{sql}"
+        );
+        assert!(sql.contains("p.stock_quantity > 0"), "{sql}");
+        assert!(sql.ends_with(">= $6::float8"), "{sql}");
+        assert!(matches!(&binds[4], Bind::Text(max) if max == "9.50"));
+        assert!(matches!(binds[5], Bind::Float(rating) if (rating - 4.0).abs() < f64::EPSILON));
+
+        let mut binds = Vec::new();
+        let without_category = filters(&found, false, &mut binds);
+        assert!(!without_category.contains("IN ("));
+        assert_eq!(binds.len(), 4);
+
+        let mut binds = Vec::new();
+        assert_eq!(filters(&criteria("").unwrap(), true, &mut binds), "TRUE");
+        assert_eq!(binds.len(), 0);
+    }
+
+    #[test]
+    fn each_sort_has_a_stable_order() {
+        let order = |query: &str| order_by(&criteria(query).unwrap(), &[Bind::Text("%x%".into())]);
+        assert!(order("q=x").starts_with("(CASE WHEN"));
+        assert!(order("q=x").ends_with(") DESC, lower(p.name) ASC, p.id ASC"));
+        assert_eq!(order("sort=price_asc"), "p.price ASC, p.id ASC");
+        assert_eq!(order("sort=price_desc"), "p.price DESC, p.id ASC");
+        assert_eq!(order("sort=name_asc"), "lower(p.name) ASC, p.id ASC");
+        assert_eq!(order(""), "p.created_at DESC, p.id DESC");
+        assert!(order("sort=rating_desc").starts_with("coalesce("));
+    }
 }
