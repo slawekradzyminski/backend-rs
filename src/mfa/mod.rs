@@ -1,12 +1,10 @@
-//! Two-factor authentication (`UserMfaController`, `MfaService`, `RecoveryCodeService`,
-//! `MfaChallengeTokenService`): TOTP enrolment, the sign-in challenge, recovery codes and
-//! disabling, with the rate limits of `AuthRateLimitGuard`.
+//! Two-factor authentication: TOTP enrolment, the sign-in challenge, recovery codes and
+//! disabling, with their rate limits.
 //!
-//! Transactions follow Java's: every operation runs in one transaction that rolls back on a
-//! failure, except `completeSignIn` (`noRollbackFor = CustomException`), whose failed attempt
-//! (and the consumption of the challenge after `max-challenge-attempts`) is committed before
-//! the 401. Rows are locked as Hibernate's `PESSIMISTIC_WRITE` does (`FOR NO KEY UPDATE`) and
-//! `@Version` columns are incremented on every update.
+//! Every operation runs in one transaction that rolls back on a failure, except the sign-in
+//! completion, whose failed attempt (and the consumption of the challenge after
+//! `max-challenge-attempts`) is committed before the 401. Rows are locked with
+//! `FOR NO KEY UPDATE` and version columns are incremented on every update.
 
 pub(crate) mod crypto;
 pub(crate) mod recovery;

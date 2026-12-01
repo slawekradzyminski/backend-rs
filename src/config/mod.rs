@@ -1,9 +1,9 @@
-//! The backend's configuration: every property of `docs/contract/data-config.md` section 2.3,
-//! bound from the same environment variables, profiles and defaults as the Java backend
-//! (`application*.yml`, `@Value` defaults and `@ConfigurationProperties` field initialisers).
+//! The backend's configuration: every setting, bound from environment variables over the
+//! defaults of the active profiles (`profiles.rs`). The variable names (`SPRING_*` included)
+//! are the ones existing deployments pass, so they stay.
 //!
-//! Later slices only read fields from [`Config`]; the start-up checks that need nothing but
-//! configuration run in [`Config::check_startup`].
+//! The rest of the crate only reads fields from [`Config`]; the start-up checks that need nothing
+//! but configuration run in [`Config::check_startup`].
 
 pub mod profiles;
 pub mod properties;
@@ -65,14 +65,14 @@ impl PartialEq<&str> for Secret {
     }
 }
 
-/// `spring.datasource.*` with the JDBC URL taken apart.
+/// The database connection (`SPRING_DATASOURCE_*`) with the JDBC URL taken apart.
 #[derive(Debug, Clone)]
 pub struct DatasourceConfig {
     pub url: String,
     pub host: String,
     pub port: u16,
     pub database: String,
-    /// `currentSchema` from the URL, if any (Flyway and Hibernate then default to it).
+    /// `currentSchema` from the URL, if any (migrations and queries then default to it).
     pub current_schema: Option<String>,
     pub username: String,
     pub password: Secret,
@@ -256,7 +256,7 @@ pub struct BootstrapAdminConfig {
 #[derive(Debug, Clone)]
 pub struct BootstrapProductsConfig {
     pub enabled: bool,
-    /// A Spring resource location (`classpath:...` or `file:...`).
+    /// A resource location (`classpath:...` for the built-in catalog, or `file:...`).
     pub catalog: String,
 }
 
@@ -365,7 +365,7 @@ pub struct ArtemisConfig {
     pub broker_url: String,
     pub user: String,
     pub password: Secret,
-    /// `activemq.destination`, the email queue (required: Java fails to start without it).
+    /// `activemq.destination`, the email queue (required: the start fails without it).
     pub email_destination: String,
 }
 
@@ -852,8 +852,8 @@ impl Config {
             || self.server.forward_headers_strategy == "native"
     }
 
-    /// The start-up checks of the Java beans that need nothing but configuration, in the order
-    /// the beans are created; the first failure stops the start with Java's message.
+    /// The start-up checks that need nothing but configuration; the first failure stops the
+    /// start with its message (the texts are kept stable for operators' runbooks).
     pub fn check_startup(&self) -> std::result::Result<(), ConfigError> {
         // JwtTokenProvider.init
         if self.jwt.signing_key.trim().is_empty() && self.jwt.require_secure_key {
@@ -942,7 +942,7 @@ fn default_policy(name: &str) -> (i64, &'static str) {
     }
 }
 
-/// The parts of a `jdbc:postgresql://` URL the port needs.
+/// The parts of a `jdbc:postgresql://` URL the backend needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JdbcUrl {
     pub host: String,
@@ -1078,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn production_profiles_compose_like_spring() {
+    fn production_profiles_compose_in_order() {
         let config = config(&[
             ("SPRING_PROFILES_ACTIVE", "docker,server"),
             ("SPRING_PROFILES_INCLUDE", "graphql,grpc"),

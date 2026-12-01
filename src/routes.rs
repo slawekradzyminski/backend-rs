@@ -1,25 +1,25 @@
-//! The HTTP front: the Java backend's filter chain as one middleware ([`pipeline`]), the route
-//! table behind Spring MVC's 404, 405 and `OPTIONS` answers, and the router.
+//! The HTTP front: the request filter chain as one middleware ([`pipeline`]), the route table
+//! behind the 404, 405 and `OPTIONS` answers, and the router.
 //!
-//! Order of the Java chain, each step observed on the v3.25.2 image:
+//! Order of the chain:
 //!
-//! 1. Tomcat rejects malformed request targets (HTML 400) and `CONNECT` (501).
-//! 2. `CorrelationFilter` keeps or generates `X-Request-Id` and returns it on every response
+//! 1. Malformed request targets are rejected (HTML 400), and so is `CONNECT` (501).
+//! 2. The correlation step keeps or generates `X-Request-Id` and returns it on every response
 //!    from here on.
-//! 3. Tomcat refuses `TRACE` (405 `/error` body, no security headers).
-//! 4. `ServiceTokenFilter` guards `/internal/**` (401 or 404 text block, no security headers).
-//! 5. `StrictHttpFirewall` rejects odd methods and unnormalised or suspiciously encoded paths
-//!    (400 `/error` body, no security headers).
-//! 6. Spring Security adds its headers to everything below; `CorsFilter` answers preflights and
-//!    refuses foreign origins; the default `LogoutFilter` redirects `/logout`; `JwtTokenFilter`
-//!    authenticates a `Bearer` token (401 text block when invalid, even on public endpoints;
-//!    500 for a deleted user); the URL rules answer 401 or 403 before any body is read.
-//! 7. Tomcat's lazy parameter parsing fails on an invalid query escape: the filter's catch-all
-//!    500 text block.
-//! 8. Spring MVC: a handler; `OPTIONS` answered from the mappings; a known path with another
-//!    method 405 with `Allow`; anything else 404 `Resource not found`.
+//! 3. `TRACE` is refused (405 `/error` body, no security headers).
+//! 4. The service-token filter guards `/internal/**` (401 or 404 text block, no security
+//!    headers).
+//! 5. The firewall rejects odd methods and unnormalised or suspiciously encoded paths (400
+//!    `/error` body, no security headers).
+//! 6. Security headers are added to everything below; CORS answers preflights and refuses
+//!    foreign origins; `/logout` redirects; the JWT filter authenticates a `Bearer` token (401
+//!    text block when invalid, even on public endpoints; 500 for a deleted user); the URL rules
+//!    answer 401 or 403 before any body is read.
+//! 7. An invalid query escape fails with the filter's catch-all 500 text block.
+//! 8. A handler; `OPTIONS` answered from the mappings; a known path with another method 405
+//!    with `Allow`; anything else 404 `Resource not found`.
 //!
-//! Tomcat closes the connection after 400, 408, 411, 413, 414, 500, 501 and 503
+//! The connection is closed after 400, 408, 411, 413, 414, 500, 501 and 503
 //! (`Connection: close`).
 
 use std::net::SocketAddr;
@@ -47,7 +47,7 @@ fn join(methods: &[Method], separator: &str) -> String {
         .join(separator)
 }
 
-/// Spring MVC's answer when no handler took the request (axum's fallback and its
+/// The answer when no handler took the request (axum's fallback and its
 /// method-not-allowed fallback both end here).
 fn unmatched(state: &AppState, method: &Method, path: &str) -> Response {
     if path == crate::graphql::PATH {
@@ -108,7 +108,7 @@ fn closes_connection(status: StatusCode) -> bool {
     )
 }
 
-/// The Java filter chain in front of every handler (see the module documentation).
+/// The filter chain in front of every handler (see the module documentation).
 pub(crate) async fn pipeline(
     State(state): State<AppState>,
     request: Request,
@@ -301,7 +301,7 @@ async fn secured(state: AppState, request: Request, next: Next) -> Response {
     if let Some(rejected) = firewall::trace(&method, &path) {
         return rejected;
     }
-    // ServiceTokenFilter sits in front of Spring Security (and its firewall).
+    // The service-token filter sits in front of the security chain (and its firewall).
     if let Some(rejected) = internal::filter(&state.service_tokens, &path, request.headers()) {
         return rejected;
     }
@@ -322,7 +322,7 @@ async fn secured(state: AppState, request: Request, next: Next) -> Response {
     response
 }
 
-/// From Spring Security's `LogoutFilter` to the handler.
+/// From the logout redirect to the handler.
 async fn authenticated(
     state: &AppState,
     mut request: Request,
@@ -384,15 +384,15 @@ async fn authenticated(
         .extensions()
         .get::<crate::traffic::Owner>()
         .cloned();
-    // Spring Boot's error page is written by the error dispatch, after the traffic filter took
-    // its copy (`sendError`): the capture sees the status without a body or content type.
+    // The error page is written after the traffic capture took its copy: the capture sees the
+    // status without a body or content type.
     let sent_error = matches!(
         response.extensions().get::<Pending>(),
         Some(Pending(ApiError::BootError(_)))
     );
     let body_unread = match response.extensions().get::<Pending>() {
-        // Spring reads the body of an unsupported but valid media type (and of none) before
-        // it refuses; a content type that does not parse is refused unread.
+        // The body of an unsupported but valid media type (and of none) is read before it is
+        // refused; a content type that does not parse is refused unread.
         Some(Pending(ApiError::Custom(status, _))) => {
             *status == axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
                 && content_type
@@ -436,7 +436,7 @@ async fn authenticated(
 }
 
 /// Every declaration of the application ([`crate::routing`]): the handlers and URL rules of
-/// each module, then the URL rules of paths whose handlers belong to later slices.
+/// each module, then the URL rules declared outside them.
 #[must_use]
 pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     let mut routes = Routes::new();
@@ -460,8 +460,8 @@ pub(crate) fn routes(config: &crate::config::Config) -> Routes {
     routes
 }
 
-/// The rest of `WebSecurityConfig`: rules for paths without a ported handler yet (each moves to
-/// its module with the slice that ports it) and the prefix rules that guard unmapped paths.
+/// URL rules declared outside the modules: paths served by generic handlers and the prefix
+/// rules that guard unmapped paths.
 fn chain_rules(routes: &mut Routes) {
     use Access::{Admin, Public};
     for path in [
@@ -497,8 +497,8 @@ pub fn router(state: &AppState) -> Router {
         .layer(middleware::from_fn_with_state(state, pipeline))
 }
 
-/// A panicking handler ends like an unhandled `RuntimeException` in Java: `JwtTokenFilter`'s
-/// catch-all 500 text block, inside the pipeline (so the security headers, `X-Request-Id` and
+/// A panicking handler ends with the JWT filter's catch-all 500 text block, inside the
+/// pipeline (so the security headers, `X-Request-Id` and
 /// `Connection: close` are added). The panic itself is logged by the hook of
 /// [`crate::logging::install_panic_hook`].
 #[must_use]
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn allow_lists_follow_spring_registration_order() {
+    fn allow_lists_follow_registration_order() {
         use crate::config::Config;
         let config =
             Config::from_vars([("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into())

@@ -1,5 +1,5 @@
-//! The wishlist (`WishlistController`, `WishlistService`): at most 50 products per user, each
-//! with an optional back-in-stock notification. An unknown product is Spring's `/error` 404.
+//! The wishlist: at most 50 products per user, each with an optional back-in-stock
+//! notification. An unknown product is the `/error` 404.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -11,7 +11,7 @@ use sqlx::{PgConnection, Row};
 
 use crate::AppState;
 use crate::body;
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::DomainError;
 use crate::error::{ApiError, ApiResult};
 use crate::params;
@@ -39,7 +39,7 @@ pub(crate) fn routes(routes: &mut Routes) {
 struct WishlistItem {
     product_id: i64,
     product_name: String,
-    price: JavaDecimal,
+    price: ScaledDecimal,
     image_url: Option<String>,
     stock_quantity: i32,
     stock_status: &'static str,
@@ -60,7 +60,7 @@ fn item_of(row: &sqlx::postgres::PgRow) -> Result<WishlistItem, sqlx::Error> {
     Ok(WishlistItem {
         product_id: row.try_get("product_id")?,
         product_name: row.try_get("name")?,
-        price: JavaDecimal::parse(&price)
+        price: ScaledDecimal::parse(&price)
             .ok_or_else(|| sqlx::Error::Decode(format!("price {price}").into()))?,
         image_url: row.try_get("image_url")?,
         stock_quantity,

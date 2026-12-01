@@ -21,7 +21,7 @@ COPY migrations ./migrations
 COPY resources ./resources
 COPY src ./src
 RUN cargo build --release --locked
-# The stack's Compose healthchecks (and the Java image's HEALTHCHECK) run
+# The stack's Compose healthchecks (and this image's HEALTHCHECK) run
 # `bash -ec 'exec 3<>/dev/tcp/127.0.0.1/4001 ...'` inside the container, so the runtime image
 # carries bash and its one library beyond libc. Debian (and distroless) merge /lib into
 # /usr/lib, so the library goes under /usr/lib. /app/logs must be writable by uid 10001.
@@ -34,7 +34,7 @@ RUN set -eu; \
     cp target/release/backend-rs /runtime/app/backend; \
     chown -R 10001:10001 /runtime/app
 
-# The Java image runs as uid/gid 10001 in /app with the binary as PID 1.
+# Runs as uid/gid 10001 in /app (the owner of existing log volumes) with the binary as PID 1.
 FROM gcr.io/distroless/cc-debian13
 COPY --from=build /runtime/ /
 WORKDIR /app
@@ -43,5 +43,5 @@ EXPOSE 4001 9091
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
     CMD ["bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/4001; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; read -r _ status _ <&3; test \"$status\" = 200"]
 ENTRYPOINT ["/app/backend"]
-# JVM options as the Java image passes them; the binary ignores them.
+# Compose files still pass `-Xmx384m` as the command; the binary ignores its arguments.
 CMD ["-Xmx384m"]

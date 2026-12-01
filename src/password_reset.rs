@@ -1,5 +1,4 @@
-//! Password reset (`PasswordResetController`, `PasswordResetService`,
-//! `PasswordResetTokenGenerator`, `PasswordResetEmailFactory`).
+//! Password reset.
 //!
 //! - `POST /api/v1/users/password/forgot` always answers 202 with the same message, so the
 //!   response does not tell whether the account exists; the raw token is included only with
@@ -9,7 +8,7 @@
 //!   `token-ttl` with the caller's address and `User-Agent`, and queues the
 //!   `PASSWORD_RESET_REQUESTED` email with the reset link.
 //! - `POST /api/v1/users/password/reset` checks the confirmation first, then the token: unknown,
-//!   expired (its deletion is rolled back with the 400, as in Java) or used. Success sets the
+//!   expired (its deletion is rolled back with the 400) or used. Success sets the
 //!   `BCrypt` hash, increments the token version (every access token dies), deletes the refresh
 //!   tokens and all reset tokens, and queues `PASSWORD_RESET_CONFIRMED`.
 
@@ -145,7 +144,7 @@ fn request_email(user: &UserRow, link: &str, ttl_minutes: i64) -> EmailDto {
         subject: Some("Password reset requested".into()),
         message: Some(message),
         template: Some("PASSWORD_RESET_REQUESTED".into()),
-        // `Map.of` iteration order in the v3.25.2 image.
+        // The order existing consumers of the notification feed have always seen.
         properties: vec![
             ("expiresInMinutes".into(), Some(ttl_minutes.to_string())),
             ("resetLink".into(), Some(link.to_owned())),

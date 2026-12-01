@@ -7,9 +7,8 @@
 //! currency endpoints. Gift card codes in request paths are masked too. Email addresses are
 //! masked only with `app.traffic.obfuscate-emails`.
 //!
-//! Java's patterns use possessive quantifiers to stay linear on long strings; the `regex` crate
-//! is linear by construction, and a JSON string body cannot contain an unescaped quote, so the
-//! greedy forms below match exactly what the possessive ones do.
+//! The `regex` crate is linear by construction, and a JSON string body cannot contain an
+//! unescaped quote, so the greedy patterns below cannot backtrack badly on long strings.
 
 use std::sync::OnceLock;
 
@@ -108,13 +107,13 @@ pub(crate) struct Sanitizer {
 }
 
 /// `String.length()`.
-fn java_len(text: &str) -> usize {
+fn utf16_units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// The first `max` UTF-16 units (`String.substring(0, max)`); a split surrogate pair keeps its
-/// high half as Java would (written out as `?` in UTF-8, here the whole character is dropped).
-fn java_prefix(text: &str, max: usize) -> &str {
+/// The first `max` UTF-16 units; a character whose surrogate pair would be split is dropped
+/// whole.
+fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut units = 0;
     for (index, c) in text.char_indices() {
         if units + c.len_utf16() > max {
@@ -128,7 +127,7 @@ fn java_prefix(text: &str, max: usize) -> &str {
 /// `isSecretName`.
 #[must_use]
 pub(crate) fn is_secret_name(path: Option<&str>, name: &str) -> bool {
-    let normalized = crate::validation::java_trim(name).to_lowercase();
+    let normalized = crate::validation::trim_controls(name).to_lowercase();
     if normalized.is_empty() || PUBLIC_NAME_SUFFIXES.iter().any(|s| normalized.ends_with(s)) {
         return false;
     }
@@ -181,10 +180,10 @@ impl Sanitizer {
             };
         }
         let sanitized = self.mask_stored_body(path, body);
-        let original = java_len(&sanitized);
+        let original = utf16_units(&sanitized);
         if original > self.max_body_length {
-            let cut = java_prefix(&sanitized, self.max_body_length).to_owned();
-            let stored = java_len(&cut);
+            let cut = utf16_prefix(&sanitized, self.max_body_length).to_owned();
+            let stored = utf16_units(&cut);
             return Body {
                 text: cut,
                 truncated: true,
@@ -291,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_masked_like_java() {
+    fn secrets_are_masked() {
         let s = sanitizer();
         assert_eq!(
             s.mask_stored_body(
@@ -440,8 +439,8 @@ mod tests {
         assert!(body.truncated);
         assert_eq!(body.text, "ab");
         assert_eq!((body.original_length, body.stored_length), (4, 2));
-        assert_eq!(java_len("\u{1F600}é"), 3);
-        assert_eq!(java_prefix("héllo", 2), "hé");
+        assert_eq!(utf16_units("\u{1F600}é"), 3);
+        assert_eq!(utf16_prefix("héllo", 2), "hé");
     }
 
     #[test]

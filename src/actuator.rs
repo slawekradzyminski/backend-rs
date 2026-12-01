@@ -1,4 +1,4 @@
-//! Spring Boot Actuator as the backend exposes it (observed on the v3.25.2 image):
+//! The actuator endpoints:
 //!
 //! * `GET /actuator/health` (also with a trailing `/`): `{"groups":["liveness","readiness"],
 //!   "status":"UP"}`, or `DOWN` with 503 when the database does not answer within the pool's
@@ -11,12 +11,12 @@
 //! * An endpoint left out of `management.endpoints.web.exposure.include` is not mapped.
 //!
 //! * `GET /actuator` (administrators only, by the URL rules): the discovery document, links to
-//!   the exposed endpoints in Spring's order, absolute URLs from the request.
+//!   the exposed endpoints in a fixed order, absolute URLs from the request.
 //!
 //! `/actuator/prometheus` is `crate::metrics`. The other administrator endpoints (`env`,
 //! `beans`, `conditions`, `configprops`, `loggers`, `mappings`, `metrics`, `scheduledtasks`,
-//! `threaddump`, `sbom`, `flyway`, `logfile`) describe the Java runtime itself and are not
-//! ported: they answer 404 (`PORTING.md` section 9).
+//! `threaddump`, `sbom`, `flyway`, `logfile`) are listed for administrators but not
+//! implemented: they answer 404.
 
 use axum::extract::State;
 use axum::http::{HeaderValue, Method, StatusCode, header};
@@ -91,7 +91,7 @@ pub(crate) fn routes(config: &Config, routes: &mut Routes) {
     routes.rule(&[], "/actuator/{*rest}", Access::Admin);
 }
 
-/// The links of `GET /actuator`: (endpoint id, link name, path), in Spring Boot's order.
+/// The links of `GET /actuator`: (endpoint id, link name, path), in their published order.
 const LINKS: [(&str, &str, &str); 21] = [
     ("beans", "beans", "/beans"),
     ("conditions", "conditions", "/conditions"),

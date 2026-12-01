@@ -1,7 +1,6 @@
-//! Coupons (`AdminCouponController`, `CartCouponController`, `CouponService`, `CouponPricing`):
-//! the administrators' CRUD, applying a coupon to the cart and the cart's discount preview.
-//! Codes are case-insensitive and stored upper-case. A coupon is checked when applied and again
-//! whenever the cart is shown; checkout (slice 6) checks it a third time under a row lock.
+//! Coupons: the administrators' CRUD, applying a coupon to the cart and the cart's discount
+//! preview. Codes are case-insensitive and stored upper-case. A coupon is checked when applied and
+//! again whenever the cart is shown; checkout checks it a third time under a row lock.
 
 use std::cmp::Ordering;
 
@@ -18,7 +17,7 @@ use sqlx::{PgConnection, Row};
 use crate::AppState;
 use crate::body;
 use crate::catalog::{PageDto, local_date_time, local_now, optional_local_date_time};
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::money;
@@ -92,7 +91,7 @@ impl Coupon {
 
 /// `CouponService.normalize`.
 fn normalize(code: &str) -> String {
-    crate::validation::java_trim(code).to_uppercase()
+    crate::validation::trim_controls(code).to_uppercase()
 }
 
 /// `CouponPricing.discount`: a percentage of the subtotal (half-up to cents) or the fixed
@@ -389,8 +388,8 @@ struct CouponRequest {
     active: Option<bool>,
 }
 
-fn decimal(text: &str) -> JavaDecimal {
-    JavaDecimal::parse(text).expect("a constant decimal")
+fn decimal(text: &str) -> ScaledDecimal {
+    ScaledDecimal::parse(text).expect("a constant decimal")
 }
 
 fn code_pattern() -> &'static Regex {
@@ -476,8 +475,8 @@ fn bind_request(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<CouponRequest> {
         code: normalize(&code.unwrap_or_default()),
         description,
         kind: kind.unwrap_or("PERCENTAGE"),
-        value: value.as_ref().map_or(Decimal::ZERO, money::from_java),
-        min_order_amount: min_order.as_ref().map(money::from_java),
+        value: value.as_ref().map_or(Decimal::ZERO, money::from_scaled),
+        min_order_amount: min_order.as_ref().map(money::from_scaled),
         valid_from: from,
         valid_until: until,
         max_redemptions: max,
@@ -846,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn normalisation_is_java_trim_and_unicode_upper_case() {
+    fn normalisation_is_trim_and_unicode_upper_case() {
         assert_eq!(normalize("\tsave-10\n"), "SAVE-10");
         assert_eq!(normalize("straße"), "STRASSE");
         assert_eq!(normalize(""), "");

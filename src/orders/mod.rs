@@ -1,4 +1,4 @@
-//! Orders (`OrderController`, `AdminOrderController`, `OrderService`, `OrderDto`).
+//! Orders.
 //!
 //! * [`checkout`]: the checkout saga against warehouse-service's stock ledger, with
 //!   idempotency keys.
@@ -170,8 +170,8 @@ impl Order {
     }
 }
 
-/// How the items are read, matching the row order of Java's two code paths (neither sorts):
-/// Hibernate's fetch join (`orders LEFT JOIN order_items LEFT JOIN products`) for the order
+/// How the items are read (neither shape sorts, so the row order is the plan's): a join
+/// (`orders LEFT JOIN order_items LEFT JOIN products`) for the order
 /// reads, and the lazy collection (`order_items` alone) for orders loaded by id or locked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Items {
@@ -206,7 +206,7 @@ async fn load_items(conn: &mut PgConnection, orders: &mut [Order], how: Items) -
     let ids: Vec<i64> = orders.iter().map(|order| order.id).collect();
     let rows = match how {
         Items::FetchJoin => {
-            // One order is bound as `o.id = $1` like Hibernate's `findWithItemsById`: the plan,
+            // One order is bound as `o.id = $1`: the plan,
             // and with it the row order, differs from `= ANY`.
             let filter = if ids.len() == 1 {
                 "o.id = $1"
@@ -244,8 +244,8 @@ async fn load_items(conn: &mut PgConnection, orders: &mut [Order], how: Items) -
     Ok(())
 }
 
-/// One order with its items; `lock` takes `FOR NO KEY UPDATE` (Hibernate's `PESSIMISTIC_WRITE`
-/// on PostgreSQL, which inserts referencing the row do not block) and reads the items lazily.
+/// One order with its items; `lock` takes `FOR NO KEY UPDATE` (which inserts referencing the
+/// row do not block) and reads the items separately.
 pub(crate) async fn find(
     conn: &mut PgConnection,
     id: i64,
@@ -528,7 +528,7 @@ fn page_request(page: i32, size: i32) -> ApiResult<(i64, i64)> {
     Ok((i64::from(size), i64::from(page) * i64::from(size)))
 }
 
-/// A page of orders: the ids first (no sort, as Spring Data's unsorted `PageRequest`), then the
+/// A page of orders: the ids first (unsorted), then the
 /// orders with their items in that order.
 /// `filter` is one of the callers' constant `WHERE` clauses with `$1`; values are bound.
 async fn page_of(
@@ -765,7 +765,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn page_requests_follow_spring_data() {
+    fn page_requests_become_limit_and_offset() {
         assert_eq!(page_request(0, 20).unwrap(), (20, 0));
         assert_eq!(page_request(3, 10).unwrap(), (10, 30));
         assert_eq!(

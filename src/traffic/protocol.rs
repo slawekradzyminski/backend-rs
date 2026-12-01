@@ -67,7 +67,7 @@ impl Traffic {
         details.insert("correlationId".into(), Value::from(trace.id.clone()));
         let details = Value::Object(details);
         // `ProtocolTrafficRecorder` writes the summary with the application's indenting mapper.
-        let text = crate::json::to_jackson_pretty(&details);
+        let text = crate::json::to_pretty_json(&details);
         self.push_event(TrafficEvent {
             protocol_details: Some(details),
             client_session_id: Some(trace.session.clone()),

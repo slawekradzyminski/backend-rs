@@ -1,7 +1,7 @@
-//! Request errors in graphql-java's words: the parser's `InvalidSyntax`, the validator's
-//! `Validation error (<Rule>@[<path>]) : ...` texts, variable coercion and operation selection.
-//! async-graphql finds the same problems at the same places; this module rewrites its messages
-//! (and, where graphql-java points elsewhere, the location) for the cases consumers meet.
+//! Request errors in the API's documented wording (the style clients and the course match):
+//! `InvalidSyntax`, `Validation error (<Rule>@[<path>]) : ...`, variable
+//! coercion and operation selection. async-graphql finds the problems; this module rewrites its
+//! messages (and, where the documented wording points elsewhere, the location).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -15,7 +15,7 @@ use async_graphql::parser::{Pos, Positioned};
 use regex::Regex;
 use serde_json::{Map, Value};
 
-/// A request error: `locations` absent for errors graphql-java reports without one.
+/// A request error: `locations` absent for errors reported without one.
 pub(crate) fn error(message: &str, locations: Option<Vec<Pos>>, classification: &str) -> Value {
     let mut map = Map::new();
     map.insert("message".into(), Value::from(message));
@@ -217,7 +217,7 @@ fn rule(rule: &str, located: Option<&Located<'_>>) -> String {
     }
 }
 
-/// The text of the token graphql-java's lexer reads at `pos`.
+/// The text of the token at `pos`, as the error messages quote it.
 fn token_at(query: &str, pos: Pos) -> Result<String, String> {
     static PATTERNS: OnceLock<[Regex; 3]> = OnceLock::new();
     let Some(line) = query.split('\n').nth(pos.line.saturating_sub(1)) else {
@@ -283,7 +283,7 @@ fn position(query: &str, offset: usize) -> Pos {
     Pos { line, column }
 }
 
-/// A document that does not parse (or, for graphql-java, does not validate as one document).
+/// A document that does not parse (or does not validate as one document).
 pub(crate) fn syntax(query: &str, failure: &async_graphql::parser::Error) -> Value {
     use async_graphql::parser::Error as ParseError;
     match failure {
@@ -371,8 +371,9 @@ pub(crate) fn syntax(query: &str, failure: &async_graphql::parser::Error) -> Val
     }
 }
 
-/// The Java class name of a JSON variable value as graphql-java reports it.
-fn java_class(value: &Value) -> &'static str {
+/// The type name of a JSON variable value as the coercion messages print it
+/// (`Integer`, `Long`, `String`, ...).
+fn value_type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "Boolean",
@@ -408,7 +409,7 @@ fn coercion(
         }
         None => return None,
         Some(value) => {
-            let class = java_class(value);
+            let class = value_type_name(value);
             match &ty.base {
                 BaseType::Named(scalar) if scalar.as_str() == "Int" => {
                     if matches!(class, "Integer") {
@@ -434,7 +435,7 @@ fn coercion(
                     }
                     format!("Expected a Boolean input, but it was a '{class}'")
                 }
-                // graphql-java's `ID` takes any scalar (the resolver then refuses what is not
+                // `ID` takes any scalar (the resolver then refuses what is not
                 // a number).
                 BaseType::Named(scalar) if scalar.as_str() == "ID" => return None,
                 BaseType::Named(name) => {
@@ -459,7 +460,7 @@ fn coercion(
     ))
 }
 
-/// The first variable of the operation graphql-java's coercion refuses.
+/// The first variable of the operation that coercion refuses.
 pub(crate) fn first_coercion_error(
     operation: &OperationDefinition,
     variables: &Map<String, Value>,
@@ -584,7 +585,7 @@ fn patterns() -> &'static Patterns {
     })
 }
 
-/// async-graphql's validation and selection errors rewritten as graphql-java's.
+/// async-graphql's validation and selection errors rewritten in the documented wording.
 pub(crate) fn rewrite(
     document: &ExecutableDocument,
     operation: Option<&OperationDefinition>,
@@ -767,7 +768,7 @@ pub(crate) fn rewrite(
                 variable_argument(located.as_ref(), &argument).map(|variable| (argument, variable))
             })
         {
-            // A variable argument: graphql-java refuses the variable's value when coercing, or
+            // A variable argument: the variable's value is refused when coercing, or
             // an explicit null for a non-null argument when resolving the arguments.
             if coerced {
                 continue;
@@ -921,7 +922,7 @@ fn type_name_pos(document: &ExecutableDocument, pos: Pos, name: &str) -> Option<
     None
 }
 
-/// Literal arguments graphql-java's validation refuses and async-graphql accepts: an `Int` over
+/// Literal arguments the API refuses and async-graphql accepts: an `Int` over
 /// 32 bits, a string for an enum.
 pub(crate) fn literal_checks(
     document: &ExecutableDocument,
@@ -1031,7 +1032,7 @@ pub(crate) fn literal_checks(
     )
 }
 
-/// Variables of type `ID` as graphql-java coerces them: any scalar becomes its text.
+/// Variables of type `ID`: any scalar becomes its text.
 pub(crate) fn coerce_ids(operation: &OperationDefinition, variables: &mut Map<String, Value>) {
     for definition in &operation.variable_definitions {
         let ty = &definition.node.var_type.node;

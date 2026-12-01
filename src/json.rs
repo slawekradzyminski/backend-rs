@@ -1,7 +1,7 @@
-//! JSON output and the identifier and date formats of the JDK.
+//! JSON output and the identifier and date formats of the API.
 //!
-//! Bodies are plain compact `serde_json` output: consumers parse JSON, so Jackson's text layout
-//! is not reproduced (`PORTING.md` section 9). Field order, value types and values still match.
+//! Bodies are plain compact `serde_json` output in every profile; field order follows the
+//! struct declarations.
 //! Decimals keep their scale (`arbitrary_precision`), so money prints exactly as stored.
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Timelike, Utc};
@@ -22,10 +22,10 @@ pub(crate) fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
     String::from_utf8(to_bytes(value)).expect("serde_json writes UTF-8")
 }
 
-/// Jackson's `INDENT_OUTPUT` layout (`DefaultPrettyPrinter`): two-space indented objects with
+/// The indented layout stored in some text columns: two-space indented objects with
 /// `"key" : value`, arrays on one line as `[ a, b ]`, empty containers as `{ }` and `[ ]`.
 #[must_use]
-pub(crate) fn to_jackson_pretty(value: &serde_json::Value) -> String {
+pub(crate) fn to_pretty_json(value: &serde_json::Value) -> String {
     fn write(value: &serde_json::Value, indent: usize, out: &mut String) {
         match value {
             serde_json::Value::Object(map) if map.is_empty() => out.push_str("{ }"),
@@ -64,7 +64,7 @@ pub(crate) fn to_jackson_pretty(value: &serde_json::Value) -> String {
     out
 }
 
-/// `LocalDateTime` as Jackson writes it (`ISO_LOCAL_DATE_TIME`): seconds always, fraction
+/// A local date-time in ISO form: seconds always, fraction
 /// digits only as needed (`2026-11-10T12:00:00`, `2026-11-10T12:00:00.12345`).
 #[must_use]
 pub(crate) fn format_local_date_time(value: NaiveDateTime) -> String {
@@ -77,14 +77,14 @@ pub(crate) fn format_local_date_time(value: NaiveDateTime) -> String {
     format!("{base}.{}", fraction.trim_end_matches('0'))
 }
 
-/// `Instant` as Jackson writes it (`ISO_INSTANT`): the fraction in groups of three digits, none
+/// An instant in ISO form: the fraction in groups of three digits, none
 /// for a whole second (`2026-11-29T18:29:32.637877Z`, `2026-11-29T18:29:32Z`).
 #[must_use]
 pub(crate) fn format_instant(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
-/// `java.util.Date` as Jackson writes it (Spring Boot's `/error` timestamp): always
+/// The `/error` body timestamp: always
 /// milliseconds (`2026-11-29T22:23:27.000Z`).
 #[must_use]
 pub(crate) fn format_date(value: DateTime<Utc>) -> String {
@@ -100,9 +100,10 @@ pub(crate) fn name_uuid_from_bytes(bytes: &[u8]) -> Uuid {
     Uuid::from_bytes(hash)
 }
 
-/// Java's `String.hashCode()` over UTF-16 code units.
+/// The 31-polynomial string hash over UTF-16 code units (`s[0]*31^(n-1) + ... + s[n-1]`),
+/// wrapping at 32 bits.
 #[must_use]
-pub(crate) fn java_hash_code(text: &str) -> i32 {
+pub(crate) fn utf16_hash_code(text: &str) -> i32 {
     text.encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     })
@@ -142,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn dates_print_like_jackson() {
+    fn dates_print_in_iso_form() {
         let at = |text: &str| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap();
         assert_eq!(
             format_local_date_time(at("2026-11-10T12:00:00")),
@@ -180,17 +181,17 @@ mod tests {
     }
 
     #[test]
-    fn hash_codes_match_java() {
-        assert_eq!(java_hash_code(""), 0);
-        assert_eq!(java_hash_code("abc"), 96354);
-        assert_eq!(java_hash_code("1234567890"), -2_054_162_789);
+    fn hash_codes_are_stable() {
+        assert_eq!(utf16_hash_code(""), 0);
+        assert_eq!(utf16_hash_code("abc"), 96354);
+        assert_eq!(utf16_hash_code("1234567890"), -2_054_162_789);
     }
 
     #[test]
-    fn pretty_output_matches_jackson() {
+    fn pretty_output_layout() {
         let value = serde_json::json!({"a": "x", "codes": [], "list": ["A", "B"], "nested": {}});
         assert_eq!(
-            super::to_jackson_pretty(&value),
+            super::to_pretty_json(&value),
             "{\n  \"a\" : \"x\",\n  \"codes\" : [ ],\n  \"list\" : [ \"A\", \"B\" ],\n  \"nested\" : { }\n}"
         );
     }
@@ -220,20 +221,20 @@ mod tests {
 
     #[test]
     fn hash_codes_wrap_and_count_utf16_units() {
-        assert_eq!(java_hash_code(""), 0);
-        assert_eq!(java_hash_code("a"), 97);
+        assert_eq!(utf16_hash_code(""), 0);
+        assert_eq!(utf16_hash_code("a"), 97);
         // Known JDK values: overflow wraps, and an emoji hashes as two surrogates.
-        assert_eq!(java_hash_code("polygenelubricants"), i32::MIN);
-        assert_eq!(java_hash_code("\u{1F600}"), 31 * 0xD83D + 0xDE00);
+        assert_eq!(utf16_hash_code("polygenelubricants"), i32::MIN);
+        assert_eq!(utf16_hash_code("\u{1F600}"), 31 * 0xD83D + 0xDE00);
     }
 
     #[test]
     fn pretty_output_nests_objects_and_escapes_keys() {
         let value = serde_json::json!({"a": {"b": [ {}, []], "c\"d": null}});
         assert_eq!(
-            to_jackson_pretty(&value),
+            to_pretty_json(&value),
             "{\n  \"a\" : {\n    \"b\" : [ { }, [ ] ],\n    \"c\\\"d\" : null\n  }\n}"
         );
-        assert_eq!(to_jackson_pretty(&serde_json::json!("x")), "\"x\"");
+        assert_eq!(to_pretty_json(&serde_json::json!("x")), "\"x\"");
     }
 }

@@ -1,7 +1,6 @@
-//! `app_user` and `user_entity_roles` the way `UserRepository` and `UserIdentity` read and write
-//! them. Lists keep the table's physical order (Hibernate's `findAll` has no `ORDER BY`), and
-//! rows are only updated when a value changes (Hibernate's dirty checking), so both sides
-//! keep the same physical order too.
+//! Reads and writes of `app_user` and `user_entity_roles`. Lists keep the table's physical
+//! order (no `ORDER BY`), and rows are only updated when a value changes, so that order stays
+//! stable.
 
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 
@@ -202,7 +201,7 @@ pub(crate) async fn email_taken_by_another<'e>(
     .await
 }
 
-/// A new account as Hibernate inserts it (identity id, then the role rows).
+/// A new account (identity id, then the role rows).
 #[derive(Debug, Clone)]
 pub(crate) struct NewUser<'a> {
     pub username: &'a str,

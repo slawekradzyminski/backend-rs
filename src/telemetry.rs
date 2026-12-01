@@ -1,6 +1,5 @@
 //! OpenTelemetry tracing (`TRACING_ENABLED`), off by default: OTLP HTTP/protobuf export to
-//! `TRACING_OTLP_ENDPOINT`, service name `backend`, a parent-based ratio sampler for new
-//! traces (`TracingConfiguration`, `TracingSampler`).
+//! `TRACING_OTLP_ENDPOINT`, service name `backend`, a parent-based ratio sampler for new traces.
 
 use opentelemetry_otlp::{Protocol, WithExportConfig};
 use opentelemetry_sdk::Resource;

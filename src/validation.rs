@@ -1,9 +1,8 @@
-//! Bean Validation as the Java DTOs use it: the constraint checks (Hibernate Validator's
-//! semantics and default messages, plus the backend's own `VisibleText`, `MinLengthUnlessBlank`
-//! and `MaxUtf8Bytes`) and `ValidationMessages.byField`, which turns the violations into the
-//! one-message-per-field 400 body.
+//! Request validation: the constraint checks with their default messages (`NotBlank`, `Size`,
+//! `Email`, ..., plus `VisibleText`, `MinLengthUnlessBlank` and `MaxUtf8Bytes`) and the
+//! reduction of the violations to the one-message-per-field 400 body.
 //!
-//! Lengths are Java `String.length()`: UTF-16 code units.
+//! Lengths are counted in UTF-16 code units.
 //!
 //! ```ignore
 //! let mut v = Violations::new();
@@ -144,7 +143,7 @@ impl Field<'_> {
 
     /// `@NotBlank`: not null and something left after `String.trim()`.
     pub(crate) fn not_blank(&mut self, message: &str) -> &mut Self {
-        let ok = self.value.is_some_and(|v| !java_trim(v).is_empty());
+        let ok = self.value.is_some_and(|v| !trim_controls(v).is_empty());
         self.check(ok, "NotBlank", message)
     }
 
@@ -183,7 +182,7 @@ impl Field<'_> {
         self.check(ok, "Pattern", message)
     }
 
-    /// `@Email` (Hibernate Validator): null and empty pass.
+    /// `@Email`: null and empty pass.
     pub(crate) fn email(&mut self, message: &str) -> &mut Self {
         let ok = self.value.is_none_or(is_valid_email);
         self.check(ok, "Email", message)
@@ -193,7 +192,7 @@ impl Field<'_> {
     pub(crate) fn min_length_unless_blank(&mut self, min: usize, message: &str) -> &mut Self {
         let ok = self
             .value
-            .is_none_or(|v| java_is_blank(v) || utf16_len(v) >= min);
+            .is_none_or(|v| is_blank(v) || utf16_len(v) >= min);
         self.check(ok, "MinLengthUnlessBlank", message)
     }
 
@@ -204,21 +203,22 @@ impl Field<'_> {
     }
 }
 
-/// `String.length()`.
+/// Length in UTF-16 code units, the unit every length limit of the API uses.
 #[must_use]
 pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// `String.trim()`: strips code points up to U+0020 at both ends.
+/// Strips code points up to U+0020 (spaces and control characters) at both ends.
 #[must_use]
-pub(crate) fn java_trim(text: &str) -> &str {
+pub(crate) fn trim_controls(text: &str) -> &str {
     text.trim_matches(|c: char| c <= ' ')
 }
 
-/// `Character.isWhitespace`.
+/// Whitespace for blank checks: Unicode separators and ASCII control whitespace, but not the
+/// non-breaking spaces.
 #[must_use]
-pub(crate) fn java_is_whitespace(c: char) -> bool {
+pub(crate) fn is_whitespace_char(c: char) -> bool {
     match c {
         '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{001C}'..='\u{001F}' => true,
         '\u{00A0}' | '\u{2007}' | '\u{202F}' => false,
@@ -231,29 +231,29 @@ pub(crate) fn java_is_whitespace(c: char) -> bool {
     }
 }
 
-/// `String.isBlank()`.
+/// Empty or only whitespace (see [`is_whitespace_char`]).
 #[must_use]
-pub(crate) fn java_is_blank(text: &str) -> bool {
-    text.chars().all(java_is_whitespace)
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.chars().all(is_whitespace_char)
 }
 
-/// `String.strip()`.
+/// Strips [`is_whitespace_char`] characters at both ends.
 #[must_use]
-pub(crate) fn java_strip(text: &str) -> &str {
-    text.trim_matches(java_is_whitespace)
+pub(crate) fn strip_whitespace(text: &str) -> &str {
+    text.trim_matches(is_whitespace_char)
 }
 
-/// `StringUtils.hasText`: at least one non-whitespace character.
+/// At least one non-whitespace character.
 #[must_use]
 pub(crate) fn has_text(text: &str) -> bool {
-    !java_is_blank(text)
+    !is_blank(text)
 }
 
 /// `VisibleTextValidator.hasVisibleCharacter`.
 #[must_use]
 pub(crate) fn has_visible_character(text: &str) -> bool {
     text.chars().any(|c| {
-        if java_is_whitespace(c)
+        if is_whitespace_char(c)
             || matches!(
                 get_general_category(c),
                 GeneralCategory::SpaceSeparator
@@ -299,7 +299,7 @@ static DOMAIN_PART: LazyLock<Regex> = LazyLock::new(|| {
     .expect("domain pattern")
 });
 
-/// Hibernate Validator's `EmailValidator`: split at the last `@`; a local part of at most 64
+/// Email syntax: split at the last `@`; a local part of at most 64
 /// characters matching the RFC atom pattern; a domain matching the domain pattern without a
 /// trailing dot, whose labels fit IDN (at most 63 characters) and whose total length is at
 /// most 255.
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn emails_follow_hibernate() {
+    fn emails_follow_the_rfc_patterns() {
         for ok in [
             "a@b",
             "alice.smith@yahoo.com",
@@ -387,8 +387,8 @@ mod tests {
         assert!(has_visible_character("中"));
         assert!(!has_visible_character(" \t\u{3000}\u{3164}\u{200B}"));
         assert!(!has_visible_character("\u{E000}"));
-        assert!(java_is_blank(" \u{2003}"));
-        assert!(!java_is_blank("\u{00A0}"));
+        assert!(is_blank(" \u{2003}"));
+        assert!(!is_blank("\u{00A0}"));
         assert_eq!(utf16_len("😀"), 2);
     }
     fn violations(build: impl FnOnce(&mut Violations)) -> Vec<(&'static str, String)> {
@@ -547,15 +547,15 @@ mod tests {
     }
 
     #[test]
-    fn java_string_helpers() {
-        assert_eq!(java_trim("\u{0001} a \u{001F}"), "a");
-        assert_eq!(java_trim("\u{00A0}a"), "\u{00A0}a");
-        assert_eq!(java_strip("\u{2003}a\u{3000}"), "a");
-        assert_eq!(java_strip("\u{00A0}a"), "\u{00A0}a");
-        assert!(java_is_whitespace('\u{001C}'));
-        assert!(java_is_whitespace('\u{2028}'));
-        assert!(!java_is_whitespace('\u{200B}'));
-        assert!(java_is_blank(""));
+    fn string_helpers() {
+        assert_eq!(trim_controls("\u{0001} a \u{001F}"), "a");
+        assert_eq!(trim_controls("\u{00A0}a"), "\u{00A0}a");
+        assert_eq!(strip_whitespace("\u{2003}a\u{3000}"), "a");
+        assert_eq!(strip_whitespace("\u{00A0}a"), "\u{00A0}a");
+        assert!(is_whitespace_char('\u{001C}'));
+        assert!(is_whitespace_char('\u{2028}'));
+        assert!(!is_whitespace_char('\u{200B}'));
+        assert!(is_blank(""));
         assert!(!has_text(""));
         assert!(has_text(" a "));
         assert_eq!(utf16_len(""), 0);

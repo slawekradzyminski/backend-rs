@@ -26,7 +26,7 @@ use crate::AppState;
 use crate::body;
 use crate::cart::{coupons, gift_cards, loyalty, tax};
 use crate::catalog::local_now;
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Effects, Event, Kind};
@@ -56,13 +56,13 @@ fn verify(secret: &str, header: Option<&str>, raw_body: &str, now: i64) -> bool 
         let Some(eq) = part.find('=').filter(|eq| *eq > 0) else {
             continue;
         };
-        let key = crate::validation::java_trim(&part[..eq]);
-        let value = crate::validation::java_trim(&part[eq + 1..]);
+        let key = crate::validation::trim_controls(&part[..eq]);
+        let value = crate::validation::trim_controls(&part[eq + 1..]);
         if key == "t" {
             if timestamp.is_some() {
                 return false;
             }
-            match java_parse_long(value) {
+            match parse_i64(value) {
                 Some(t) => timestamp = Some(t),
                 None => return false,
             }
@@ -94,7 +94,7 @@ fn verify(secret: &str, header: Option<&str>, raw_body: &str, now: i64) -> bool 
 }
 
 /// `Long.parseLong`.
-fn java_parse_long(text: &str) -> Option<i64> {
+fn parse_i64(text: &str) -> Option<i64> {
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -137,17 +137,17 @@ fn malformed() -> ApiError {
     )]))
 }
 
-/// Jackson's default `UUID` binding: a canonical string; `""` is null.
+/// A lenient `UUID`: a canonical string; `""` is null.
 fn lenient_uuid(value: &Value) -> Result<Option<Uuid>, ()> {
     match value {
         Value::Null => Ok(None),
         Value::String(text) if text.is_empty() => Ok(None),
-        Value::String(text) => body::parse_jackson_uuid(text).map(Some).ok_or(()),
+        Value::String(text) => body::parse_uuid_lenient(text).map(Some).ok_or(()),
         _ => Err(()),
     }
 }
 
-/// Jackson's default `String` binding: scalars are coerced to text.
+/// A lenient `String`: scalars are coerced to text.
 fn lenient_string(value: &Value) -> Result<Option<String>, ()> {
     match value {
         Value::Null => Ok(None),
@@ -227,7 +227,7 @@ fn parse(raw: &str) -> ApiResult<PaymentResult> {
         request_id: request_id.unwrap_or_default(),
         payment_id: payment_id.unwrap_or_default(),
         status: status.unwrap_or("FAILED"),
-        amount: amount.as_ref().map_or(Decimal::ZERO, money::from_java),
+        amount: amount.as_ref().map_or(Decimal::ZERO, money::from_scaled),
         currency,
         failure_code,
     })
@@ -698,7 +698,7 @@ fn bind_refund(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<RefundRequest> {
     let object = body::read_object(headers, bytes)?;
     let (mut request_id, mut amount, mut reference): (
         Option<Uuid>,
-        Option<JavaDecimal>,
+        Option<ScaledDecimal>,
         Option<String>,
     ) = (None, None, None);
     for (key, value) in &object.fields {
@@ -717,7 +717,7 @@ fn bind_refund(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<RefundRequest> {
         None => v.add("amount", "NotNull", "amount is required"),
         Some(value) => {
             if value
-                .compare(&JavaDecimal::parse("0.01").expect("a constant decimal"))
+                .compare(&ScaledDecimal::parse("0.01").expect("a constant decimal"))
                 .is_lt()
             {
                 v.add("amount", "DecimalMin", "amount must be at least 0.01");
@@ -737,8 +737,8 @@ fn bind_refund(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<RefundRequest> {
     v.finish()?;
     Ok(RefundRequest {
         request_id: request_id.unwrap_or_default(),
-        amount: amount.as_ref().map_or(Decimal::ZERO, money::from_java),
-        reference: crate::validation::java_trim(&reference.unwrap_or_default()).to_owned(),
+        amount: amount.as_ref().map_or(Decimal::ZERO, money::from_scaled),
+        reference: crate::validation::trim_controls(&reference.unwrap_or_default()).to_owned(),
     })
 }
 
@@ -851,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn results_bind_like_jackson() {
+    fn results_bind_leniently() {
         let parsed = parse(
             r#"{"requestId":"6f1c7a1e-0000-4000-8000-000000000001","paymentId":"6f1c7a1e-0000-4000-8000-000000000002","status":"CAPTURED","amount":"12.5"}"#,
         )
@@ -952,17 +952,17 @@ mod tests {
     }
 
     #[test]
-    fn hex_and_longs_follow_java() {
+    fn hex_and_longs_parse() {
         assert_eq!(parse_hex(""), Some(vec![]));
         assert_eq!(parse_hex("00ffA0"), Some(vec![0, 255, 160]));
         assert_eq!(parse_hex("abc"), None);
         assert_eq!(parse_hex("+f"), None);
         assert_eq!(parse_hex("éé"), None);
-        assert_eq!(java_parse_long("-5"), Some(-5));
-        assert_eq!(java_parse_long("+5"), Some(5));
-        assert_eq!(java_parse_long("9223372036854775808"), None);
-        assert_eq!(java_parse_long(" 5"), None);
-        assert_eq!(java_parse_long("-"), None);
+        assert_eq!(parse_i64("-5"), Some(-5));
+        assert_eq!(parse_i64("+5"), Some(5));
+        assert_eq!(parse_i64("9223372036854775808"), None);
+        assert_eq!(parse_i64(" 5"), None);
+        assert_eq!(parse_i64("-"), None);
     }
 
     #[test]

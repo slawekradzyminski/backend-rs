@@ -1,7 +1,7 @@
-//! `/actuator/prometheus` in Micrometer's Prometheus text format: Spring's HTTP server timer,
-//! the process and system gauges, the connection pool, the log event counter and the backend's
-//! own meters (event relay, traffic buffers, rate limiting, password resets). JVM, Tomcat,
-//! executor and Spring Security internals have no equivalent and are not published.
+//! `/actuator/prometheus` in the Prometheus text format: the HTTP server timer, the process and
+//! system gauges, the connection pool, the log event counter and the backend's own meters
+//! (event relay, traffic buffers, rate limiting, password resets). Meter names, labels and
+//! help texts are the ones the existing Grafana dashboards query, so they stay as they are.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 
-/// The Spring pattern of the handler that answered (`/api/v1/products/{id}`).
+/// The route pattern of the handler that answered (`/api/v1/products/{id}`).
 #[derive(Debug, Clone)]
 pub(crate) struct RouteTemplate(pub std::sync::Arc<str>);
 
@@ -137,9 +137,10 @@ impl Default for Metrics {
     }
 }
 
-/// Micrometer prints values as Java doubles (`0.0`, `3.0`, `1.796065133356E9`).
+/// Sample values always carry a fraction and switch to scientific notation outside
+/// [1e-3, 1e7) (`0.0`, `3.0`, `1.796065133356E9`).
 #[must_use]
-pub(crate) fn java_double(value: f64) -> String {
+pub(crate) fn format_double(value: f64) -> String {
     if value == 0.0 {
         return "0.0".into();
     }
@@ -184,8 +185,8 @@ fn method_label(method: &Method) -> &'static str {
     }
 }
 
-/// The `uri` label as Spring's observation convention gives it: the handler's pattern, with the
-/// resource handlers' own patterns; `/**` for Spring MVC's 404; `UNKNOWN` when no handler ran.
+/// The `uri` label: the handler's pattern, with the static resource handlers' own patterns;
+/// `/**` for an unmatched 404; `UNKNOWN` when no handler ran.
 fn uri_label(template: Option<&str>, path: &str, status: u16, unmatched: bool) -> String {
     if path.starts_with("/swagger-ui/") {
         return if template.is_some() && status == 200 && path.ends_with("index.html") {
@@ -251,7 +252,7 @@ impl Metrics {
             let _ = writeln!(out, "# HELP {name} {help}");
             let _ = writeln!(out, "# TYPE {name} {kind}");
             for (labels, value) in samples {
-                let _ = writeln!(out, "{name}{labels} {}", java_double(*value));
+                let _ = writeln!(out, "{name}{labels} {}", format_double(*value));
             }
         };
         let plain = |value: f64| vec![(String::new(), value)];
@@ -498,12 +499,20 @@ impl Metrics {
             let _ = writeln!(out, "# TYPE {name}_seconds summary");
             for (labels, stat) in &series {
                 let _ = writeln!(out, "{name}_seconds_count{labels} {}", stat.count);
-                let _ = writeln!(out, "{name}_seconds_sum{labels} {}", java_double(stat.sum));
+                let _ = writeln!(
+                    out,
+                    "{name}_seconds_sum{labels} {}",
+                    format_double(stat.sum)
+                );
             }
             let _ = writeln!(out, "# HELP {name}_seconds_max  ");
             let _ = writeln!(out, "# TYPE {name}_seconds_max gauge");
             for (labels, stat) in &series {
-                let _ = writeln!(out, "{name}_seconds_max{labels} {}", java_double(stat.max));
+                let _ = writeln!(
+                    out,
+                    "{name}_seconds_max{labels} {}",
+                    format_double(stat.max)
+                );
             }
         }
 
@@ -532,7 +541,7 @@ impl Metrics {
                     out,
                     "http_server_requests_seconds_sum{} {}",
                     labels(key),
-                    java_double(stat.sum)
+                    format_double(stat.sum)
                 );
             }
             let _ = writeln!(out, "# HELP http_server_requests_seconds_max  ");
@@ -542,7 +551,7 @@ impl Metrics {
                     out,
                     "http_server_requests_seconds_max{} {}",
                     labels(key),
-                    java_double(stat.max)
+                    format_double(stat.max)
                 );
             }
         }
@@ -673,17 +682,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn values_print_like_java_doubles() {
-        assert_eq!(java_double(0.0), "0.0");
-        assert_eq!(java_double(3.0), "3.0");
-        assert_eq!(java_double(0.25), "0.25");
-        assert_eq!(java_double(1_796_065_133.356), "1.796065133356E9");
-        assert_eq!(java_double(10_000_000.0), "1.0E7");
-        assert_eq!(java_double(0.000_5), "5.0E-4");
+    fn values_always_carry_a_fraction() {
+        assert_eq!(format_double(0.0), "0.0");
+        assert_eq!(format_double(3.0), "3.0");
+        assert_eq!(format_double(0.25), "0.25");
+        assert_eq!(format_double(1_796_065_133.356), "1.796065133356E9");
+        assert_eq!(format_double(10_000_000.0), "1.0E7");
+        assert_eq!(format_double(0.000_5), "5.0E-4");
     }
 
     #[test]
-    fn uri_labels_follow_spring() {
+    fn uri_labels_use_route_patterns() {
         assert_eq!(
             uri_label(
                 Some("/api/v1/products/{id}"),
@@ -721,14 +730,14 @@ mod tests {
     }
 
     #[test]
-    fn java_doubles_switch_to_scientific_at_the_jdk_bounds() {
-        assert_eq!(java_double(-0.0), "0.0");
-        assert_eq!(java_double(-2.5), "-2.5");
-        assert_eq!(java_double(0.001), "0.001");
-        assert_eq!(java_double(0.000_999), "9.99E-4");
-        assert_eq!(java_double(9_999_999.0), "9999999.0");
-        assert_eq!(java_double(-12_345_678.0), "-1.2345678E7");
-        assert_eq!(java_double(1e21), "1.0E21");
+    fn doubles_switch_to_scientific_at_the_bounds() {
+        assert_eq!(format_double(-0.0), "0.0");
+        assert_eq!(format_double(-2.5), "-2.5");
+        assert_eq!(format_double(0.001), "0.001");
+        assert_eq!(format_double(0.000_999), "9.99E-4");
+        assert_eq!(format_double(9_999_999.0), "9999999.0");
+        assert_eq!(format_double(-12_345_678.0), "-1.2345678E7");
+        assert_eq!(format_double(1e21), "1.0E21");
     }
 
     #[test]

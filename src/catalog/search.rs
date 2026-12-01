@@ -1,7 +1,5 @@
-//! `GET /api/v1/products/search` (`ProductSearchController`, `ProductSearchCriteria`,
-//! `ProductSearchService`, `ProductSearchSpecifications`): every parameter is bound as a string
-//! and validated at once; the 400 body is the map of every problem, keyed by parameter (in
-//! insertion order; Java prints `Map.copyOf`'s hash order, which no consumer reads).
+//! `GET /api/v1/products/search`: every parameter is bound as a string and validated at once; the
+//! 400 body is the map of every problem, keyed by parameter (in insertion order).
 //!
 //! One page query with the filters and the order in SQL, one aggregate query for the ratings of
 //! the page, one grouped query for the facets, which ignore the category filter. Text matching
@@ -20,10 +18,10 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query as SqlQuery;
 
 use crate::AppState;
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::error::ApiResult;
 use crate::params::Query;
-use crate::validation::{java_is_blank, java_trim, utf16_len};
+use crate::validation::{is_blank, trim_controls, utf16_len};
 
 use super::{PRODUCT_COLUMNS, Product, local_date_time};
 
@@ -70,9 +68,9 @@ fn like_pattern(query: &str) -> String {
 struct Criteria {
     like_pattern: Option<String>,
     categories: Vec<String>,
-    min_price: Option<JavaDecimal>,
-    max_price: Option<JavaDecimal>,
-    min_rating: Option<JavaDecimal>,
+    min_price: Option<ScaledDecimal>,
+    max_price: Option<ScaledDecimal>,
+    min_rating: Option<ScaledDecimal>,
     in_stock_only: bool,
     sort: &'static str,
     page: i32,
@@ -80,12 +78,12 @@ struct Criteria {
 }
 
 fn is_absent(value: Option<&str>) -> bool {
-    value.is_none_or(java_is_blank)
+    value.is_none_or(is_blank)
 }
 
 /// `Integer.valueOf(value.trim())`.
-fn java_integer(value: &str) -> Option<i32> {
-    let text = java_trim(value);
+fn parse_integer(value: &str) -> Option<i32> {
+    let text = trim_controls(value);
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -109,7 +107,7 @@ fn parse(query: &Query) -> Result<Criteria, Vec<(&'static str, String)>> {
         if is_absent(value.as_deref()) {
             return None;
         }
-        let parsed = JavaDecimal::parse(java_trim(value.as_deref().unwrap_or("")));
+        let parsed = ScaledDecimal::parse(trim_controls(value.as_deref().unwrap_or("")));
         if parsed.is_none() {
             put(errors, name, "must be a number".into());
         }
@@ -122,7 +120,7 @@ fn parse(query: &Query) -> Result<Criteria, Vec<(&'static str, String)>> {
     let in_stock_only = if is_absent(in_stock.as_deref()) {
         false
     } else {
-        let flag = java_trim(in_stock.as_deref().unwrap_or(""));
+        let flag = trim_controls(in_stock.as_deref().unwrap_or(""));
         if flag.eq_ignore_ascii_case("false") {
             false
         } else if flag.eq_ignore_ascii_case("true") {
@@ -137,7 +135,7 @@ fn parse(query: &Query) -> Result<Criteria, Vec<(&'static str, String)>> {
         if is_absent(value.as_deref()) {
             return None;
         }
-        let parsed = java_integer(value.as_deref().unwrap_or(""));
+        let parsed = parse_integer(value.as_deref().unwrap_or(""));
         if parsed.is_none() {
             put(errors, name, "must be an integer".into());
         }
@@ -146,14 +144,14 @@ fn parse(query: &Query) -> Result<Criteria, Vec<(&'static str, String)>> {
     let page = integer(&mut errors, "page");
     let size = integer(&mut errors, "size");
     let q = query.string("q").unwrap_or_default();
-    let q = java_trim(&q).to_owned();
+    let q = trim_controls(&q).to_owned();
     if utf16_len(&q) > 100 {
         put(&mut errors, "q", "must be at most 100 characters".into());
     }
     let mut categories: Vec<String> = Vec::new();
     for value in query.values("category") {
         for name in value.split(',') {
-            let name = java_trim(name);
+            let name = trim_controls(name);
             if name.is_empty() {
                 continue;
             }
@@ -183,15 +181,15 @@ fn parse(query: &Query) -> Result<Criteria, Vec<(&'static str, String)>> {
         errors.push(("minPrice", "must not be greater than maxPrice".into()));
     }
     if let Some(rating) = &min_rating
-        && (rating.compare(&JavaDecimal::from_i64(1)) == std::cmp::Ordering::Less
-            || rating.compare(&JavaDecimal::from_i64(5)) == std::cmp::Ordering::Greater)
+        && (rating.compare(&ScaledDecimal::from_i64(1)) == std::cmp::Ordering::Less
+            || rating.compare(&ScaledDecimal::from_i64(5)) == std::cmp::Ordering::Greater)
     {
         put(&mut errors, "minRating", "must be between 1 and 5".into());
     }
     let sort_value = query.string("sort");
     let mut sort = "relevance";
     if !is_absent(sort_value.as_deref()) {
-        let normalized = java_trim(sort_value.as_deref().unwrap_or("")).to_uppercase();
+        let normalized = trim_controls(sort_value.as_deref().unwrap_or("")).to_uppercase();
         match SORTS
             .iter()
             .find(|candidate| candidate.to_uppercase() == normalized)
@@ -344,7 +342,7 @@ struct SearchItem {
     id: i64,
     name: String,
     description: String,
-    price: JavaDecimal,
+    price: ScaledDecimal,
     stock_quantity: i32,
     category: String,
     image_url: Option<String>,
@@ -352,7 +350,7 @@ struct SearchItem {
     created_at: chrono::NaiveDateTime,
     #[serde(serialize_with = "local_date_time")]
     updated_at: chrono::NaiveDateTime,
-    average_rating: Option<JavaDecimal>,
+    average_rating: Option<ScaledDecimal>,
     review_count: i64,
 }
 
@@ -364,8 +362,8 @@ struct CategoryFacet {
 
 #[derive(Debug, Serialize)]
 struct PriceRange {
-    min: Option<JavaDecimal>,
-    max: Option<JavaDecimal>,
+    min: Option<ScaledDecimal>,
+    max: Option<ScaledDecimal>,
 }
 
 #[derive(Debug, Serialize)]
@@ -468,7 +466,7 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
         .map(|product| {
             let (average_rating, review_count) = match ratings.get(&product.id) {
                 Some((sum, count)) if *count > 0 => {
-                    (Some(JavaDecimal::divide_half_up(*sum, *count, 1)), *count)
+                    (Some(ScaledDecimal::divide_half_up(*sum, *count, 1)), *count)
                 }
                 _ => (None, 0),
             };
@@ -502,8 +500,8 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
     .await?;
     conn.commit().await?;
     let mut categories = Vec::new();
-    let mut min: Option<JavaDecimal> = None;
-    let mut max: Option<JavaDecimal> = None;
+    let mut min: Option<ScaledDecimal> = None;
+    let mut max: Option<ScaledDecimal> = None;
     let mut in_stock = 0;
     for row in rows {
         let value: String = row.try_get(0)?;
@@ -511,14 +509,14 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
         let low: Option<String> = row.try_get(2)?;
         let high: Option<String> = row.try_get(3)?;
         in_stock += row.try_get::<Option<i64>, _>(4)?.unwrap_or(0);
-        if let Some(low) = low.as_deref().and_then(JavaDecimal::parse)
+        if let Some(low) = low.as_deref().and_then(ScaledDecimal::parse)
             && min
                 .as_ref()
                 .is_none_or(|m| low.compare(m) == std::cmp::Ordering::Less)
         {
             min = Some(low);
         }
-        if let Some(high) = high.as_deref().and_then(JavaDecimal::parse)
+        if let Some(high) = high.as_deref().and_then(ScaledDecimal::parse)
             && max
                 .as_ref()
                 .is_none_or(|m| high.compare(m) == std::cmp::Ordering::Greater)
@@ -552,7 +550,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn criteria_parse_like_java() {
+    fn criteria_trim_normalise_and_split() {
         let uri: Uri = "/x?q=%20Za%C5%BC%C3%B3%C5%82%C4%87_%25%20&category=Beauty,%20beauty&category=Home&inStock=TRUE&sort=%20Price_Asc"
             .parse()
             .unwrap();
@@ -642,15 +640,15 @@ mod tests {
     }
 
     #[test]
-    fn integers_are_java_integers() {
+    fn integers_are_32_bit() {
         assert_eq!(error_keys("page=1.5"), ["page"]);
         assert_eq!(error_keys("page=2147483648"), ["page"]);
         assert_eq!(error_keys("size=101"), ["size"]);
         assert_eq!(criteria("page=%2B3&size=100").unwrap().page, 3);
         assert_eq!(criteria("size=%201%20").unwrap().size, 1);
-        assert_eq!(java_integer(" -0 "), Some(0));
-        assert_eq!(java_integer("+"), None);
-        assert_eq!(java_integer("1_000"), None);
+        assert_eq!(parse_integer(" -0 "), Some(0));
+        assert_eq!(parse_integer("+"), None);
+        assert_eq!(parse_integer("1_000"), None);
     }
 
     #[test]

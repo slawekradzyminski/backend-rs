@@ -1,10 +1,9 @@
-//! Commerce domain events (`CommerceEvent`, `CommerceEvents`, `DomainEventRecorder`,
-//! `FeedPositions`, `EventFeedService`, `DomainEventRetentionJob`, `InternalEventController`).
+//! Commerce domain events: recording, the internal feed and retention.
 //!
 //! An event is published inside the transaction that changed the order: [`publish`] appends it
 //! to `domain_events` first (the recorder runs at the highest precedence), then runs the
-//! synchronous listeners Java registers with `@EventListener` in that same transaction (tender
-//! ledger rows, card refunds, refund legs). Listeners Java runs `AFTER_COMMIT` are queued on
+//! synchronous listeners in that same transaction (tender ledger rows, card refunds, refund
+//! legs). After-commit listeners are queued on
 //! [`Effects`] and run by [`Effects::run`] once the caller committed, each in its own
 //! transaction (fully tendered orders, loyalty earning, emails).
 //!
@@ -204,7 +203,7 @@ pub(crate) fn decimal(value: Decimal) -> Value {
     )
 }
 
-/// Work Java does in `AFTER_COMMIT` listeners, queued by the transaction that published it.
+/// After-commit work, queued by the transaction that published it.
 #[derive(Debug, Clone)]
 pub(crate) enum AfterCommit {
     /// `FullyTenderedOrderListener`.
@@ -471,7 +470,7 @@ fn bad_request(message: &str) -> DomainError {
 fn parse_after(after: Option<&str>) -> DomainResult<i64> {
     let Some(after) = after else { return Ok(0) };
     let message = "after must be a non-negative integer";
-    let value: i64 = java_trim_parse(after).ok_or_else(|| bad_request(message))?;
+    let value: i64 = trim_parse(after).ok_or_else(|| bad_request(message))?;
     if value < 0 {
         return Err(bad_request(message));
     }
@@ -484,17 +483,16 @@ fn parse_limit(limit: Option<&str>) -> DomainResult<i64> {
         return Ok(DEFAULT_LIMIT);
     };
     let message = format!("limit must be between 1 and {MAX_LIMIT}");
-    let value: i32 = java_trim_parse(limit).ok_or_else(|| bad_request(&message))?;
+    let value: i32 = trim_parse(limit).ok_or_else(|| bad_request(&message))?;
     if !(1..=MAX_LIMIT).contains(&i64::from(value)) {
         return Err(bad_request(&message));
     }
     Ok(i64::from(value))
 }
 
-/// `Long.parseLong(text.trim())` / `Integer.parseInt(text.trim())`: an optional sign and ASCII
-/// digits (Java's parsers also take other Unicode digits, which no consumer sends).
-fn java_trim_parse<T: std::str::FromStr>(text: &str) -> Option<T> {
-    let trimmed = crate::validation::java_trim(text);
+/// A trimmed integer: an optional sign and ASCII digits.
+fn trim_parse<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let trimmed = crate::validation::trim_controls(text);
     let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -512,7 +510,7 @@ fn parse_types(types: Option<&str>) -> DomainResult<Vec<String>> {
         return Ok(result);
     }
     for part in types.split(',') {
-        let name = crate::validation::java_trim(part);
+        let name = crate::validation::trim_controls(part);
         if Kind::from_wire_name(name).is_none() {
             return Err(bad_request(&format!("Unknown event type '{name}'")));
         }
@@ -771,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn feed_parameters_trim_like_java_and_refuse_overflow() {
+    fn feed_parameters_trim_and_refuse_overflow() {
         assert_eq!(parse_after(Some("+5")).unwrap(), 5);
         assert_eq!(parse_after(Some("0")).unwrap(), 0);
         assert_eq!(parse_after(Some("9223372036854775807")).unwrap(), i64::MAX);

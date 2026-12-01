@@ -1,7 +1,6 @@
-//! `TotpService` with otp-java 2.2.0's generator: RFC 6238 TOTP with HMAC-SHA1, 6 digits and a
-//! 30-second period. The secret is otp-java's `SecretGenerator.generate(bits)`: random bytes in
-//! Apache commons-codec Base32 (RFC 4648 alphabet, `=` padding), and the generator Base32-decodes
-//! the ASCII text again before using it as the HMAC key.
+//! RFC 6238 TOTP with HMAC-SHA1, 6 digits and a 30-second period. The secret is random bytes in
+//! Base32 (RFC 4648 alphabet, `=` padding), and the HMAC key is the Base32-decoded secret text,
+//! so secrets enrolled in authenticator apps keep working.
 
 use std::fmt::Write;
 
@@ -90,7 +89,7 @@ pub(crate) fn code_at_step(secret: &str, step: u64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// `submittedCode.matches("\\d{6}")` (Java's `\d` is ASCII only).
+/// Exactly six ASCII digits.
 #[must_use]
 pub(crate) fn is_six_digits(code: &str) -> bool {
     code.len() == PASSWORD_LENGTH && code.bytes().all(|b| b.is_ascii_digit())
@@ -130,7 +129,7 @@ pub(crate) fn find_matching_step(
     None
 }
 
-/// `URLEncoder.encode(value, UTF_8)` with `+` turned into `%20` (otp-java's `URIHelper`).
+/// Form URL encoding with `%20` for spaces (instead of `+`).
 #[must_use]
 pub(crate) fn url_encode(value: &str) -> String {
     let mut out = String::new();
@@ -148,8 +147,8 @@ pub(crate) fn url_encode(value: &str) -> String {
     out
 }
 
-/// `TOTPGenerator.getURI(issuer, account)`: the label is `issuer:account`, the query keeps the
-/// iteration order of otp-java's `HashMap` for these keys.
+/// The `otpauth://` URI: the label is `issuer:account`, the query keeps the
+/// fixed key order existing enrolments were printed with.
 #[must_use]
 pub(crate) fn otp_auth_uri(
     secret: &str,
@@ -182,13 +181,13 @@ mod tests {
     }
 
     #[test]
-    fn codes_match_rfc_6238_and_the_java_image() {
+    fn codes_match_rfc_6238() {
         // RFC 6238 appendix B, SHA1 key "12345678901234567890", 8 digits truncated to 6.
         let secret = base32_encode(b"12345678901234567890");
         assert_eq!(code_at_step(&secret, 59 / 30), "287082");
         assert_eq!(code_at_step(&secret, 1_111_111_109 / 30), "081804");
         assert_eq!(code_at_step(&secret, 2_000_000_000 / 30), "279037");
-        // Accepted by the v3.25.2 image for a secret it generated (step 59867391).
+        // A code an authenticator app produced for this secret (step 59867391).
         assert_eq!(
             code_at_step("2E7SPMJI3GPZ5PZR6XPBFFIJIT2AUIDT", 59_867_391),
             "707608"
@@ -230,9 +229,8 @@ mod tests {
     }
 
     #[test]
-    fn uris_match_otp_java() {
+    fn uris_have_the_documented_layout() {
         let secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        // Printed by otp-java 2.2.0 `TOTPGenerator.getURI`.
         assert_eq!(
             otp_auth_uri(secret, "Awesome Testing", "client", 30),
             "otpauth://totp/Awesome%20Testing:client?period=30&digits=6&secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&issuer=Awesome%20Testing&algorithm=SHA1"
@@ -340,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn url_encoding_is_javas_with_percent_20() {
+    fn url_encoding_uses_percent_20() {
         assert_eq!(url_encode("a b+c*d~e"), "a%20b%2Bc*d%7Ee");
         assert_eq!(url_encode(""), "");
         assert_eq!(url_encode("😀"), "%F0%9F%98%80");

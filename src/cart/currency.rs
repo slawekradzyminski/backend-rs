@@ -1,6 +1,5 @@
-//! Display currencies with fixed demo rates (`CurrencyController`, `AdminCurrencyController`,
-//! `CurrencyService`, `CurrencyConverter`). Prices and orders stay in USD; `rateToUsd` is the
-//! USD value of one unit.
+//! Display currencies with fixed demo rates. Prices and orders stay in USD; `rateToUsd` is the USD
+//! value of one unit.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -14,13 +13,13 @@ use sqlx::Row;
 use crate::AppState;
 use crate::body;
 use crate::catalog::{local_date_time, local_now};
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::error::{ApiError, ApiResult};
 use crate::money;
 use crate::params::{self, Query};
 use crate::routing::{Access, Routes};
 use crate::users::{json, json_status};
-use crate::validation::{Violations, java_is_blank, java_trim};
+use crate::validation::{Violations, is_blank, trim_controls};
 
 const BASE: &str = "/api/v1/currencies";
 const BASE_CURRENCY: &str = "USD";
@@ -79,10 +78,10 @@ fn bad_request(message: String) -> ApiError {
 /// `CurrencyService.normaliseCode`: a trimmed three-letter code, upper-cased.
 fn normalise_code(code: Option<&str>, name: &str) -> ApiResult<String> {
     let code = code.unwrap_or("");
-    if java_is_blank(code) {
+    if is_blank(code) {
         return Err(bad_request(format!("{name} is required")));
     }
-    let trimmed = java_trim(code);
+    let trimmed = trim_controls(code);
     if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
         Ok(trimmed.to_ascii_uppercase())
     } else {
@@ -95,10 +94,10 @@ fn normalise_code(code: Option<&str>, name: &str) -> ApiResult<String> {
 /// `CurrencyService.parseAmount`: 0 or more, at most two decimals, at most [`MAX_AMOUNT`].
 fn parse_amount(amount: Option<&str>) -> ApiResult<Decimal> {
     let amount = amount.unwrap_or("");
-    if java_is_blank(amount) {
+    if is_blank(amount) {
         return Err(bad_request("amount is required".into()));
     }
-    let trimmed = java_trim(amount);
+    let trimmed = trim_controls(amount);
     let digits = |text: &str| {
         let (whole, fraction) = text
             .split_once('.')
@@ -114,7 +113,7 @@ fn parse_amount(amount: Option<&str>) -> ApiResult<Decimal> {
     if !digits(unsigned) {
         return Err(bad_request("amount must be a number".into()));
     }
-    let value = JavaDecimal::parse(unsigned)
+    let value = ScaledDecimal::parse(unsigned)
         .ok_or_else(|| bad_request("amount must be a number".into()))?;
     let fraction = unsigned
         .split_once('.')
@@ -123,11 +122,11 @@ fn parse_amount(amount: Option<&str>) -> ApiResult<Decimal> {
     if fraction.len() > 2 {
         return Err(bad_request("amount must have at most 2 decimals".into()));
     }
-    let max = JavaDecimal::parse(MAX_AMOUNT).expect("a constant decimal");
+    let max = ScaledDecimal::parse(MAX_AMOUNT).expect("a constant decimal");
     if value.compare(&max).is_gt() {
         return Err(bad_request(format!("amount must not exceed {MAX_AMOUNT}")));
     }
-    Ok(money::set_scale(money::from_java(&value), 2))
+    Ok(money::set_scale(money::from_scaled(&value), 2))
 }
 
 async fn find(state: &AppState, code: Option<&str>, parameter: &str) -> ApiResult<Currency> {
@@ -240,9 +239,9 @@ fn bind_currency(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(String, String
     }
     v.finish()?;
     Ok((
-        java_trim(&name.unwrap_or_default()).to_owned(),
-        java_trim(&symbol.unwrap_or_default()).to_owned(),
-        rate.as_ref().map_or(Decimal::ZERO, money::from_java),
+        trim_controls(&name.unwrap_or_default()).to_owned(),
+        trim_controls(&symbol.unwrap_or_default()).to_owned(),
+        rate.as_ref().map_or(Decimal::ZERO, money::from_scaled),
     ))
 }
 

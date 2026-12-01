@@ -1,6 +1,6 @@
-//! Order status changes after checkout (`OrderService`): the admin status change, cancellation
-//! by the customer, an admin, the warehouse, reservation expiry or account erasure, the
-//! warehouse's fulfilment steps, settling fully tendered orders and the reservation expiry job.
+//! Order status changes after checkout: the admin status change, cancellation by the customer, an
+//! admin, the warehouse, reservation expiry or account erasure, the warehouse's fulfilment steps,
+//! settling fully tendered orders and the reservation expiry job.
 //!
 //! Every change locks the order row, writes it with a new `updated_at` and publishes its event in
 //! the same transaction; after-commit work runs once the caller committed.

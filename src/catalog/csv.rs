@@ -1,7 +1,6 @@
-//! CSV export and import of products (`AdminCatalogController`, `ProductCsvService`,
-//! `CsvCodec`). The import validates every row first and applies all or nothing: stock changes
-//! of existing products are ledger adjustments made before the write transaction and reversed
-//! when anything later fails.
+//! CSV export and import of products. The import validates every row first and applies all or
+//! nothing: stock changes of existing products are ledger adjustments made before the write
+//! transaction and reversed when anything later fails.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -14,7 +13,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::DomainError;
 use crate::error::{ApiError, ApiResult};
 use crate::params::Query;
@@ -29,7 +28,7 @@ use super::{
 };
 
 const MAX_BYTES: usize = 1024 * 1024;
-/// `spring.servlet.multipart.max-request-size`.
+/// The multipart request limit (the base profile's `SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE`).
 const MAX_UPLOAD: usize = 2 * 1024 * 1024;
 const MAX_ROWS: i32 = 1000;
 const COLUMNS: [&str; 7] = [
@@ -274,7 +273,7 @@ fn file_part(headers: &HeaderMap, body: &[u8]) -> ApiResult<Vec<u8>> {
         }
         position = content_end + 2;
     }
-    // MissingServletRequestPartException: Spring's `/error` 400.
+    // No file part: the `/error`-shaped 400.
     Err(ApiError::BootError(StatusCode::BAD_REQUEST))
 }
 
@@ -500,7 +499,7 @@ async fn apply(
 fn read_header(record: &[String], report: &mut Report) -> HashMap<&'static str, usize> {
     let mut header = HashMap::new();
     for (index, name) in record.iter().enumerate() {
-        let name = crate::validation::java_trim(name);
+        let name = crate::validation::trim_controls(name);
         match COLUMNS
             .iter()
             .find(|c| c.to_lowercase() == name.to_lowercase())
@@ -553,10 +552,7 @@ async fn plan(
     let mut plan = Vec::new();
     let mut seen: HashSet<i64> = HashSet::new();
     for (index, record) in records.iter().enumerate().skip(1) {
-        if record
-            .iter()
-            .all(|cell| crate::validation::java_is_blank(cell))
-        {
+        if record.iter().all(|cell| crate::validation::is_blank(cell)) {
             continue;
         }
         let line = i32::try_from(index + 1).unwrap_or(i32::MAX);
@@ -610,20 +606,19 @@ async fn plan_row(
         price: None,
         stock_quantity: None,
         category: text("category"),
-        image_url: text("imageUrl").filter(|url| !crate::validation::java_is_blank(url)),
+        image_url: text("imageUrl").filter(|url| !crate::validation::is_blank(url)),
     };
-    if let Some(price) =
-        value(record, header, "price").filter(|p| !crate::validation::java_is_blank(p))
+    if let Some(price) = value(record, header, "price").filter(|p| !crate::validation::is_blank(p))
     {
-        match JavaDecimal::parse(crate::validation::java_trim(price)) {
+        match ScaledDecimal::parse(crate::validation::trim_controls(price)) {
             Some(parsed) => data.price = Some(parsed),
             None => errors.push(RowError::new(line, "price", "Price must be a number")),
         }
     }
     if let Some(stock) =
-        value(record, header, "stockQuantity").filter(|s| !crate::validation::java_is_blank(s))
+        value(record, header, "stockQuantity").filter(|s| !crate::validation::is_blank(s))
     {
-        match parse_java_int(crate::validation::java_trim(stock)) {
+        match parse_i32(crate::validation::trim_controls(stock)) {
             Some(parsed) => data.stock_quantity = Some(parsed),
             None => errors.push(RowError::new(
                 line,
@@ -640,10 +635,8 @@ async fn plan_row(
         }
     }
     let mut existing: Option<Product> = None;
-    if let Some(raw) =
-        value(record, header, "id").filter(|id| !crate::validation::java_is_blank(id))
-    {
-        match parse_java_long(crate::validation::java_trim(raw)) {
+    if let Some(raw) = value(record, header, "id").filter(|id| !crate::validation::is_blank(id)) {
+        match parse_i64(crate::validation::trim_controls(raw)) {
             Some(id) => {
                 if !seen.insert(id) {
                     errors.push(RowError::new(
@@ -687,7 +680,7 @@ async fn plan_row(
         && product
             .image_url
             .clone()
-            .filter(|url| !crate::validation::java_is_blank(url))
+            .filter(|url| !crate::validation::is_blank(url))
             == data.image_url;
     Ok(Some(Planned {
         action: if same {
@@ -702,7 +695,7 @@ async fn plan_row(
 }
 
 /// `Integer.parseInt`.
-fn parse_java_int(text: &str) -> Option<i32> {
+fn parse_i32(text: &str) -> Option<i32> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -711,7 +704,7 @@ fn parse_java_int(text: &str) -> Option<i32> {
 }
 
 /// `Long.parseLong`.
-fn parse_java_long(text: &str) -> Option<i64> {
+fn parse_i64(text: &str) -> Option<i64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -962,18 +955,18 @@ mod tests {
     }
 
     #[test]
-    fn integers_parse_like_java() {
-        assert_eq!(parse_java_int("+7"), Some(7));
-        assert_eq!(parse_java_int("-7"), Some(-7));
-        assert_eq!(parse_java_int("2147483647"), Some(i32::MAX));
-        assert_eq!(parse_java_int("2147483648"), None);
-        assert_eq!(parse_java_int("-2147483648"), Some(i32::MIN));
+    fn integers_take_a_sign() {
+        assert_eq!(parse_i32("+7"), Some(7));
+        assert_eq!(parse_i32("-7"), Some(-7));
+        assert_eq!(parse_i32("2147483647"), Some(i32::MAX));
+        assert_eq!(parse_i32("2147483648"), None);
+        assert_eq!(parse_i32("-2147483648"), Some(i32::MIN));
         for bad in ["", "+", "-", " 1", "1.0", "1e3", "+-1", "١"] {
-            assert_eq!(parse_java_int(bad), None, "{bad}");
-            assert_eq!(parse_java_long(bad), None, "{bad}");
+            assert_eq!(parse_i32(bad), None, "{bad}");
+            assert_eq!(parse_i64(bad), None, "{bad}");
         }
-        assert_eq!(parse_java_long("9223372036854775807"), Some(i64::MAX));
-        assert_eq!(parse_java_long("9223372036854775808"), None);
-        assert_eq!(parse_java_long("007"), Some(7));
+        assert_eq!(parse_i64("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(parse_i64("9223372036854775808"), None);
+        assert_eq!(parse_i64("007"), Some(7));
     }
 }

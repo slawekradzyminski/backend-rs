@@ -16,7 +16,7 @@ const MAX_COMPLEXITY: i64 = 1000;
 const PAGED_FIELDS: [&str; 4] = ["carts", "orders", "inventory", "inventoryMovements"];
 
 /// What is checked once validation passed: the measured depth and complexity of the selected
-/// operation, and a refusal graphql-java reaches before execution that async-graphql does not
+/// operation, and refusals async-graphql does not make before execution
 /// (an `Int` literal over 32 bits, a variable value it would not coerce).
 pub(crate) struct Checked {
     pub limits: Option<(usize, i64)>,
@@ -68,7 +68,7 @@ const GUARD: usize = 256;
 
 impl Walker<'_> {
     /// The fields of a selection set with fragments expanded; a field node reached twice (the
-    /// same fragment spread twice) counts once, as graphql-java's traversal merges it.
+    /// same fragment spread twice) counts once.
     fn fields<'s>(
         &'s self,
         set: &'s SelectionSet,

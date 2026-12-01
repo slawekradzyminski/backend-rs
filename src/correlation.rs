@@ -1,11 +1,10 @@
 //! Correlation ids (`X-Request-Id`, W3C `traceparent`) and, with tracing on, the
 //! OpenTelemetry span of the current unit of work.
 //!
-//! The ids live in a task-local [`Scope`], the Rust counterpart of the Java backend's MDC
-//! (`CorrelationIds`, `CorrelationFilter`): the log formatter reads it, outbound calls copy it
+//! The ids live in a task-local [`Scope`]: the log formatter reads it, outbound calls copy it
 //! into headers, and the outboxes store it with their rows. With tracing off every id is
-//! generated or taken over from the caller as `CorrelationIds` does; with tracing on the trace
-//! and span ids are those of the current span (`ServerSpanCorrelationFilter`).
+//! generated or taken over from the caller; with tracing on the trace and span ids are those of
+//! the current span.
 
 use std::future::Future;
 use std::sync::OnceLock;
@@ -251,7 +250,7 @@ fn start_span(
 }
 
 /// Renames the span of `scope` (if any): a server span gets its route template once routing
-/// has matched, as Spring's `http post /api/v1/orders`.
+/// has matched (`http post /api/v1/orders`).
 pub(crate) fn rename_span(scope: &Scope, name: String) {
     if let Some(context) = &scope.otel {
         context.span().update_name(name);

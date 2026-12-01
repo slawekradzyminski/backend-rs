@@ -1,14 +1,14 @@
 //! Failures of the business logic, independent of the protocol that reports them. Services
 //! return [`DomainError`]; each front end maps it at its edge: REST with
-//! `impl From<DomainError> for ApiError` (`crate::error`, the exact Java bodies), and later
-//! GraphQL (graphql-java classifications) and gRPC (status codes) with their own mappers.
+//! `impl From<DomainError> for ApiError` (`crate::error`, the documented bodies), GraphQL
+//! (error classifications) and gRPC (status codes) with their own mappers.
 //!
-//! The variants follow what Java's handlers distinguish: `CustomException`'s status, the
-//! validation map, the data-access exceptions the global advice translates, and the rest.
+//! The variants are the cases the API distinguishes: a status with a message, the validation
+//! map, the translated database failures, and the rest.
 
 use thiserror::Error;
 
-/// What went wrong, in domain terms. The message is the one Java's exception carries.
+/// What went wrong, in domain terms. The message is the one clients see.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum DomainError {
     /// The input breaks a rule (`CustomException` with 400).
@@ -38,8 +38,8 @@ pub(crate) enum DomainError {
     /// A rate limit was exceeded (429).
     #[error("{0}")]
     RateLimited(String),
-    /// `ProductNotFoundException`: an `ErrorDto` 404 where a controller advice handles it
-    /// (products, cart), Spring's `/error` 404 elsewhere (reviews, wishlist).
+    /// An unknown product: an `ErrorDto` 404 on the product and cart endpoints, the `/error`
+    /// 404 elsewhere (reviews, wishlist).
     #[error("Product not found")]
     ProductNotFound,
     /// The precondition of a conditional request failed (412).
@@ -71,7 +71,7 @@ pub(crate) enum DomainError {
 pub(crate) type DomainResult<T> = Result<T, DomainError>;
 
 impl From<sqlx::Error> for DomainError {
-    /// Spring's data-access translation: `SQLState` classes 22 and 23 are integrity violations;
+    /// Database failure translation: `SQLState` classes 22 and 23 are integrity violations;
     /// serialization failures, deadlocks and lock timeouts are locking failures; an unreachable
     /// database is unavailable.
     fn from(error: sqlx::Error) -> Self {
@@ -100,7 +100,7 @@ mod tests {
     use axum::http::StatusCode;
 
     #[test]
-    fn rest_maps_each_case_to_the_java_status_and_body() {
+    fn rest_maps_each_case_to_its_status_and_body() {
         let cases = [
             (DomainError::Invalid("x".into()), 400, r#"{"message":"x"}"#),
             (
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn messages_are_the_java_messages() {
+    fn messages_are_the_client_messages() {
         assert_eq!(DomainError::Invalid("x".into()).to_string(), "x");
         assert_eq!(
             DomainError::ProductNotFound.to_string(),

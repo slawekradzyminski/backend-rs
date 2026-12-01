@@ -13,10 +13,8 @@
 //! ago are marked published without being sent. While the broker is unreachable the relay backs
 //! off from one second to 30 and logs once per outage; requests are not affected.
 //!
-//! Java sends a batch in one transacted core session; Rust sends over AMQP 1.0 (the protocol
-//! the sibling services use), each message settled by the broker before the next. A duplicate
-//! id is then dropped by the broker silently instead of failing a transaction, so the
-//! one-by-one fallback Java needs for `AMQ222059` has nothing to do here.
+//! Messages go over AMQP 1.0, each settled by the broker before the next. The broker drops a
+//! duplicate id silently, so no batch ever fails on one.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

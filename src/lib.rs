@@ -1,5 +1,5 @@
-//! Rust port of `test-secure-backend` v3.25.2. See `PORTING.md` for the plan and
-//! `docs/contract/` for the observable contract this crate reproduces.
+//! The Awesome Testing backend: REST, GraphQL, gRPC, the traffic feed and the Ollama proxy over
+//! one PostgreSQL schema. `docs/behaviour.md` describes the behaviour clients rely on.
 
 pub(crate) mod actuator;
 pub(crate) mod body;
@@ -88,7 +88,8 @@ impl Deref for AppState {
 }
 
 impl AppState {
-    /// The state of one start; fails with Java's message when the JWT signing key is unusable.
+    /// The state of one start; fails with a start-up message when the JWT signing key is
+    /// unusable.
     pub fn try_new(config: Config, pool: PgPool) -> Result<Self, String> {
         let jwt = JwtKeys::from_config(&config.jwt)?;
         Ok(Self::with_keys(config, pool, jwt))

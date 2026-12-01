@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Copied from test-secure-backend v3.25.2 (scripts/native-smoke.sh, with scripts/warehouse-stub.py
-# beside it) to hold the Rust image to the Java image's contract. Only change: the container
-# prefix (backend-rs-smoke). Keep it otherwise identical; the checks are Java's, not ours.
-# Smoke test for the published (GraalVM native) backend image. The native image fixes its bean
-# graph at build time, so this starts the same image under the production profiles (Artemis JMS,
-# bootstrap admin), under the local profile (local email outbox) and under the local profile with
-# TRACING_ENABLED=true (spans exported over OTLP to Jaeger) and checks the paths that depend on
-# runtime properties. It prints the resident memory of each run (tracing off and on, same workload).
+# Smoke test for the published backend image. It starts the image under the production profiles
+# (Artemis JMS, bootstrap admin), under the local profile (local email outbox) and under the
+# local profile with TRACING_ENABLED=true (spans exported over OTLP to Jaeger), and checks the
+# paths that depend on runtime properties. It prints the
+# resident memory of each run (tracing off and on, same workload).
 # warehouse-service owns the stock ledger (3.22.0); scripts/warehouse-stub.py plays it in memory
 # (python:3.13-slim, network alias warehouse-service:4003, the default WAREHOUSE_URL).
 #   scripts/native-smoke.sh <image>
@@ -137,8 +134,7 @@ refresh=$(sed -E 's/.*"refreshToken" *: *"([^"]+)".*/\1/' <<< "${signin#* }")
 [[ "$refresh" =~ ^[0-9a-f-]{36}$ ]] || fail "server profile must issue UUID refresh tokens: $refresh"
 echo "bootstrap admin sign-in: ok"
 
-# T-NATIVE-ARENA: the first Ollama calls of a fresh native process, fired concurrently, go through
-# Reactor Netty's shared-arena allocation, which needs -H:+SharedArenaSupport.
+# The first Ollama calls of a fresh process, fired concurrently, all succeed.
 for _ in $(seq 1 30); do
   [[ "$(call http://ollama-mock:11434/api/tags)" == 200* ]] && break
   sleep 1
@@ -156,7 +152,6 @@ for i in 1 2 3 4; do
   status=$(cat "/tmp/$RUN_ID-chat-$i" 2>/dev/null || echo none); rm -f "/tmp/$RUN_ID-chat-$i"
   [[ "$status" == 200 ]] || fail "concurrent ollama chat $i: $status"
 done
-docker logs "$RUN_ID-backend" 2>&1 | grep -q 'UnsupportedFeatureError' && fail "native image hit an UnsupportedFeatureError"
 echo "concurrent ollama chat: ok"
 
 products=$(call -H "Authorization: Bearer $token" http://backend:4001/api/v1/products)
@@ -276,8 +271,6 @@ exported=$(call -H 'X-Service-Token: local-warehouse-token' 'http://backend:4001
 receipts=$(call -X POST -H 'X-Service-Token: local-warehouse-token' -H 'Content-Type: application/json' -d '{}' \
   http://backend:4001/internal/v1/inventory/receipts)
 [[ "$receipts" == 404* ]] || fail "the receipts endpoint must be removed: $receipts"
-docker logs "$RUN_ID-backend" 2>&1 | grep -qiE 'MissingReflectionRegistrationError|InvalidDefinitionException' \
-  && fail "the stock ledger client hit a native reflection error"
 echo "level push, export and no receipts endpoint: ok"
 
 # A product created through the API can be ordered at once (its stock item is created before the
@@ -351,7 +344,7 @@ restores=$(call -H 'X-Service-Token: local-warehouse-token' 'http://backend:4001
 cancelled=$(call -H 'X-Service-Token: local-warehouse-token' 'http://backend:4001/internal/v1/events?types=order.cancelled&limit=50' | tr -d ' ')
 [[ "$cancelled" == 200* && "$cancelled" == *'"type":"order.cancelled"'* && "$cancelled" != *'stockRestore'* \
   && "$cancelled" != *'"lines"'* ]] || fail "order.cancelled must keep its 3.21 data: $cancelled"
-docker logs "$RUN_ID-backend" 2>&1 | grep -q 'Could not expire the reservation' && fail "expiry job failed in the native image"
+docker logs "$RUN_ID-backend" 2>&1 | grep -q 'Could not expire the reservation' && fail "expiry job failed"
 echo "reservations (admin time control, expiry job, feed): ok"
 echo "== local profile with tracing on (OTLP/HTTP to Jaeger)"
 docker run -d --name "$RUN_ID-jaeger" --network "$NETWORK" --network-alias jaeger \
@@ -378,8 +371,8 @@ done
 [[ "$exported" == 200* && "$exported" == *'"serviceName":"backend"'* && "$exported" == *'http post /api/v1/orders'* ]] \
   || fail "Jaeger has no backend server span for trace $trace_id: ${exported:0:300}"
 backend_logs=$(docker logs "$RUN_ID-backend" 2>&1)
-grep -qiE 'UnsupportedFeatureError|MissingReflectionRegistrationError|ClassNotFoundException|Failed to export spans' \
-  <<< "$backend_logs" && fail "tracing in the native image logged an error"
+grep -qiE 'Failed to export spans' \
+  <<< "$backend_logs" && fail "tracing logged an export error"
 echo "tracing (server span continues traceparent, feed, logs, OTLP export): ok"
 rss_on=$(rss_mib)
 echo "RSS (local profile, tracing on): ${rss_on} MiB (off: ${rss_off} MiB)"

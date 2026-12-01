@@ -47,7 +47,7 @@ pub fn active_profiles<S: std::hash::BuildHasher>(env: &HashMap<String, String, 
     profiles
 }
 
-/// Spring's comma-delimited list conversion: split on commas, trim, drop empty elements.
+/// A comma-delimited list: split on commas, trim, drop empty elements.
 #[must_use]
 pub fn split_list(value: &str) -> Vec<String> {
     value
@@ -140,13 +140,14 @@ impl Properties {
         }
     }
 
-    /// A `java.time.Duration` (ISO-8601 or Spring's simple form; bare numbers in `unit`).
+    /// A duration (ISO-8601 or the simple form; bare numbers in `unit`). The error names the
+    /// type as `java.time.Duration`, a text operators already know.
     pub fn duration_in(&self, name: &str, default: &str, unit: Unit) -> Result<Duration> {
         let text = self.string(name, default)?;
         parse_duration(&text, unit).ok_or_else(|| bind_error(name, &text, "java.time.Duration"))
     }
 
-    /// A duration whose bare numbers are milliseconds (Spring's default unit).
+    /// A duration whose bare numbers are milliseconds.
     pub fn duration(&self, name: &str, default: &str) -> Result<Duration> {
         self.duration_in(name, default, Unit::Millis)
     }
@@ -168,7 +169,7 @@ fn bind_error(name: &str, text: &str, target: &str) -> ConfigError {
     ConfigError(format!("{name}={text}: not a valid {target}"))
 }
 
-/// Spring's boolean conversion: true/on/yes/1 and false/off/no/0, any case.
+/// A boolean: true/on/yes/1 and false/off/no/0, any case.
 #[must_use]
 pub fn parse_bool(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
@@ -185,7 +186,7 @@ pub enum Unit {
     Seconds,
 }
 
-/// Spring's `DurationStyle`: ISO-8601 (`PT5S`, `P1D`, `PT0.5S`) or the simple form (`10s`,
+/// A duration: ISO-8601 (`PT5S`, `P1D`, `PT0.5S`) or the simple form (`10s`,
 /// `500ms`, `2m`, `1h`, `1d`, `10us`, `10ns`); a bare number is in `unit`. Negative durations
 /// are rejected (no property here accepts one).
 #[must_use]
@@ -220,7 +221,7 @@ pub fn parse_duration(text: &str, unit: Unit) -> Option<Duration> {
     })
 }
 
-/// `java.time.Duration.parse`: `PnDTnHnMn.nS`, every part optional but at least one present.
+/// ISO-8601 `PnDTnHnMn.nS`, every part optional but at least one present.
 fn parse_iso_duration(text: &str) -> Option<Duration> {
     let body = text.strip_prefix('P')?;
     let (days_part, time_part) = match body.split_once('T') {
@@ -281,7 +282,7 @@ fn parse_decimal_seconds(value: &str, factor: u128, fraction_allowed: bool) -> O
     Some(whole * factor * 1_000_000_000 + fraction_nanos)
 }
 
-/// Spring's `DataSize.parse`: `<number><unit>` with B, KB, MB, GB, TB (powers of 1024).
+/// A data size: `<number><unit>` with B, KB, MB, GB, TB (powers of 1024).
 #[must_use]
 pub fn parse_size(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -313,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn durations_follow_spring() {
+    fn durations_take_iso_and_simple_forms() {
         let ms = |text| parse_duration(text, Unit::Millis);
         assert_eq!(ms("PT5S"), Some(Duration::from_secs(5)));
         assert_eq!(ms("pt15s"), Some(Duration::from_secs(15)));
@@ -337,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn sizes_follow_spring() {
+    fn sizes_use_binary_units() {
         assert_eq!(parse_size("64KB"), Some(65_536));
         assert_eq!(parse_size("2MB"), Some(2_097_152));
         assert_eq!(parse_size("10"), Some(10));
@@ -432,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_take_springs_spellings() {
+    fn booleans_take_on_off_yes_no() {
         for yes in ["true", "TRUE", " on ", "Yes", "1"] {
             assert_eq!(parse_bool(yes), Some(true), "{yes}");
         }

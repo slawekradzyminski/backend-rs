@@ -128,7 +128,7 @@ async fn unknown_paths_need_authentication_first() {
         reply.text(),
         "{\n    \"message\": \"Invalid or expired token\"\n}\n"
     );
-    // Permitted prefixes reach Spring MVC and get its 404, printed by Jackson.
+    // Permitted prefixes reach the router and get its 404.
     let reply = get(&app, "/swagger-ui/nope", &[]).await;
     assert_eq!(reply.status, 404);
     assert_eq!(reply.header("content-type"), Some("application/json"));

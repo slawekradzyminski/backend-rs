@@ -1,5 +1,4 @@
-//! `@RequestBody` reading as Spring MVC and the backend's strict Jackson mapper do it
-//! (`StrictRequestJsonConfig`, `RequestFormatExceptionHandler`, `UnreadableBodyMessages`):
+//! Strict JSON request body reading:
 //!
 //! 1. The content type must be `application/json` or `application/*+json`, else 415
 //!    `Content type <type/subtype> is not supported`. Without a content type an empty body is
@@ -104,7 +103,7 @@ pub(crate) fn parses_as_media_type(value: &str) -> bool {
     media_type(value).is_some()
 }
 
-/// The media type of a header value as Spring parses it: `type/subtype`, lower-cased; `None`
+/// The media type of a header value: `type/subtype`, lower-cased; `None`
 /// when it does not parse.
 fn media_type(value: &str) -> Option<(String, String)> {
     let essence = value.split(';').next()?.trim();
@@ -125,8 +124,8 @@ pub(crate) fn read_object(headers: &HeaderMap, body: &[u8]) -> Result<Object, Ap
     let body = check_json(headers, body)?;
     let root = match parse_root(body) {
         Ok(root) => root,
-        // Jackson accepts escaped lone surrogates; Java then writes them as `?` (UTF-8 encoding
-        // of a Java string), which is what the rest of the backend sees.
+        // Escaped lone surrogates are accepted and become `?`, which is what the rest of the
+        // backend (database, password hashing) sees.
         Err(()) => match replace_lone_surrogates(body) {
             Some(fixed) => parse_root(&fixed).map_err(|()| malformed())?,
             None => return Err(malformed()),
@@ -301,7 +300,7 @@ pub(crate) fn integer(value: &Value, path: &str) -> Result<Option<i32>, ApiError
                 return Err(mismatch(path, "Must be a whole number"));
             }
             text.parse::<i32>().map(Some).or_else(|_| {
-                // "-0" and other forms Rust refuses but Jackson reads.
+                // "-0" and other forms `i32::from_str` refuses but the API accepts.
                 text.parse::<i64>()
                     .ok()
                     .and_then(|v| i32::try_from(v).ok())
@@ -368,22 +367,22 @@ pub(crate) fn local_date_time(
 pub(crate) fn decimal(
     value: &Value,
     path: &str,
-) -> Result<Option<crate::decimal::JavaDecimal>, ApiError> {
+) -> Result<Option<crate::decimal::ScaledDecimal>, ApiError> {
     let invalid = || mismatch(path, "Must be a number");
     match value {
         Value::Null => Ok(None),
         Value::Number(_) => {
             let text = number_text(value).unwrap_or_default();
-            crate::decimal::JavaDecimal::parse(&text)
+            crate::decimal::ScaledDecimal::parse(&text)
                 .map(Some)
                 .ok_or_else(invalid)
         }
         Value::String(text) => {
-            let trimmed = crate::validation::java_trim(text);
+            let trimmed = crate::validation::trim_controls(text);
             if trimmed.is_empty() {
                 return Ok(None);
             }
-            crate::decimal::JavaDecimal::parse(trimmed)
+            crate::decimal::ScaledDecimal::parse(trimmed)
                 .map(Some)
                 .ok_or_else(invalid)
         }
@@ -392,7 +391,7 @@ pub(crate) fn decimal(
 }
 
 /// A `Boolean` field: `true`/`false`, a JSON integer (non-zero is true), the strings `true` and
-/// `false` (any of Jackson's three spellings), `null` or `""` for null.
+/// `false` (lower, upper or title case), `null` or `""` for null.
 pub(crate) fn boolean(value: &Value, path: &str) -> Result<Option<bool>, ApiError> {
     let invalid = || mismatch(path, "Must be true or false");
     match value {
@@ -410,7 +409,7 @@ pub(crate) fn boolean(value: &Value, path: &str) -> Result<Option<bool>, ApiErro
                     .is_empty(),
             ))
         }
-        Value::String(text) => match crate::validation::java_trim(text) {
+        Value::String(text) => match crate::validation::trim_controls(text) {
             "" => Ok(None),
             "true" | "True" | "TRUE" => Ok(Some(true)),
             "false" | "False" | "FALSE" => Ok(Some(false)),
@@ -420,21 +419,21 @@ pub(crate) fn boolean(value: &Value, path: &str) -> Result<Option<bool>, ApiErro
     }
 }
 
-/// A `UUID` field (Jackson's `UUIDDeserializer`): the 36-character form, or 24 characters of
+/// A `UUID` field: the 36-character form, or 24 characters of
 /// Base64 for the 16 bytes; `null` or `""` for null.
 pub(crate) fn uuid(value: &Value, path: &str) -> Result<Option<uuid::Uuid>, ApiError> {
     let invalid = || mismatch(path, "Must be a valid UUID");
     match value {
         Value::Null => Ok(None),
         Value::String(text) if text.is_empty() => Ok(None),
-        Value::String(text) => parse_jackson_uuid(text).map(Some).ok_or_else(invalid),
+        Value::String(text) => parse_uuid_lenient(text).map(Some).ok_or_else(invalid),
         _ => Err(invalid()),
     }
 }
 
 /// `UUIDDeserializer._deserialize`.
 #[must_use]
-pub(crate) fn parse_jackson_uuid(text: &str) -> Option<uuid::Uuid> {
+pub(crate) fn parse_uuid_lenient(text: &str) -> Option<uuid::Uuid> {
     use base64::Engine;
     if text.len() == 24 {
         let bytes = base64::engine::general_purpose::STANDARD
@@ -487,8 +486,8 @@ pub(crate) fn enumeration(
     }
 }
 
-/// The content type of a JSON success response under this `Accept` header (Spring's content
-/// negotiation with Jackson's `application/json` and `application/*+json`): `None` when the
+/// The content type of a JSON success response under this `Accept` header (negotiated between
+/// `application/json` and `application/*+json`): `None` when the
 /// caller accepts neither (406). A concrete JSON type the caller names is used with its
 /// parameters (`application/problem+json`, `application/json;charset=UTF-8`); wildcards give
 /// `application/json`.
@@ -589,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn bodies_fail_like_spring() {
+    fn bodies_fail_with_the_documented_errors() {
         let headers = json_headers();
         assert_eq!(error(&headers, ""), missing());
         assert_eq!(error(&headers, "null"), missing());
@@ -862,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_take_jacksons_coercions() {
+    fn booleans_take_integers_and_strings() {
         use serde_json::json;
         let parse = |value: Value| boolean(&value, "b");
         assert_eq!(parse(json!(true)).unwrap(), Some(true));
@@ -892,10 +891,10 @@ mod tests {
         use serde_json::json;
         let id = uuid::Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
         assert_eq!(
-            parse_jackson_uuid("123E4567-E89B-12D3-A456-426614174000"),
+            parse_uuid_lenient("123E4567-E89B-12D3-A456-426614174000"),
             Some(id)
         );
-        assert_eq!(parse_jackson_uuid("Ej5FZ+ibEtOkVkJmFBdAAA=="), Some(id));
+        assert_eq!(parse_uuid_lenient("Ej5FZ+ibEtOkVkJmFBdAAA=="), Some(id));
         for bad in [
             "123e4567e89b12d3a456426614174000",
             "123e4567-e89b-12d3-a456-42661417400g",
@@ -904,7 +903,7 @@ mod tests {
             "Ej5FZ+ibEtOkVkJmFBdAA===",
             "",
         ] {
-            assert_eq!(parse_jackson_uuid(bad), None, "{bad}");
+            assert_eq!(parse_uuid_lenient(bad), None, "{bad}");
         }
         assert_eq!(uuid(&json!(""), "id").unwrap(), None);
         assert_eq!(

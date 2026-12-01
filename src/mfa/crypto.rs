@@ -1,15 +1,13 @@
-//! `VersionedMfaTextEncryptor`: the encryption of TOTP secrets at rest (also used for webhook
-//! signing secrets in a later slice).
+//! The encryption of TOTP secrets at rest.
 //!
 //! - New values: `"v2:" + hex(iv || AES-256-GCM(plaintext) || tag)`, a random 16-byte IV, a
 //!   128-bit tag, no associated data; the key is PBKDF2-HMAC-SHA256 of the password over the
-//!   hex-decoded salt, 600 000 rounds, 256 bits (Spring Security 7.1
-//!   `AesGcmBytesEncryptor.withPassword`).
-//! - Values without the prefix are the retired `Encryptors.delux` format: the same layout with a
+//!   hex-decoded salt, 600 000 rounds, 256 bits.
+//! - Values without the prefix are the retired format: the same layout with a
 //!   PBKDF2-HMAC-SHA1 key of 1024 rounds. They are only ever decrypted.
 //!
 //! Deriving the current key takes a noticeable fraction of a second, so both keys are derived
-//! once, on first use (the binary forces that at start-up, as Java builds the bean).
+//! once, on first use (the binary forces that at start-up).
 
 use std::sync::OnceLock;
 
@@ -18,7 +16,7 @@ use aes_gcm::aes::Aes256;
 use aes_gcm::{AesGcm, Nonce};
 use rand::Rng as _;
 
-/// AES-256-GCM with Spring's 16-byte IV.
+/// AES-256-GCM with a 16-byte IV.
 type Cipher = AesGcm<Aes256, aes_gcm::aead::consts::U16>;
 
 const PREFIX: &str = "v2:";
@@ -26,7 +24,7 @@ const IV_LENGTH: usize = 16;
 const CURRENT_ROUNDS: u32 = 600_000;
 const LEGACY_ROUNDS: u32 = 1024;
 
-/// Why a stored value cannot be decrypted (Java throws; the request ends in a 500).
+/// Why a stored value cannot be decrypted (the request ends in a 500).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DecryptError(pub String);
 
@@ -85,7 +83,7 @@ fn cipher(key: &[u8; 32]) -> Cipher {
 }
 
 impl MfaEncryptor {
-    /// Fails like the Java constructor when the salt is not hexadecimal.
+    /// Fails when the salt is not hexadecimal.
     pub(crate) fn new(password: &str, salt: &str) -> Result<Self, String> {
         Ok(MfaEncryptor {
             password: password.to_owned(),
@@ -122,7 +120,7 @@ impl MfaEncryptor {
         })
     }
 
-    /// Derives both keys now (the start-up cost Java pays when it creates the bean).
+    /// Derives both keys now, so the first request does not pay for it.
     pub(crate) fn warm_up(&self) {
         let _ = self.current();
         let _ = self.legacy();
@@ -172,18 +170,18 @@ mod tests {
     const SECRET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
     #[test]
-    fn decrypts_values_written_by_java() {
+    fn decrypts_stored_values_of_both_formats() {
         let encryptor = MfaEncryptor::new(PASSWORD, SALT).unwrap();
-        // Spring Security 7.1.2 `AesGcmBytesEncryptor.withPassword(...)`, hex, "v2:" prefix.
+        // A stored current-format value, hex, "v2:" prefix.
         let current = "v2:1476f354af3066a03f90c82b94fcda5141a2abc7663b83cc6bf88d2a2d2a496d2262355bbdbc4b6100032186211899f0b2e43a269d89dda61339e90df38d5e07";
         assert_eq!(encryptor.decrypt(current).unwrap(), SECRET);
         // The retired format: `Encryptors.delux(password, salt).encrypt(...)`.
         let delux = "f6d1b2520f751ecd1b114d6aef640126ee106cb81acf6ab6f8a2a80272e6ea6de85e3efb311c702412a8d091df73594554f1e1675a25619a6204386300e9667b";
         assert_eq!(encryptor.decrypt(delux).unwrap(), SECRET);
-        // The Java backend's own legacy decryptor key (PBKDF2WithHmacSHA1, 1024 rounds).
+        // A value under the legacy key (PBKDF2-HMAC-SHA1, 1024 rounds).
         let legacy = "217cdedf11cd7ad5fccf2c4300d99f28e4d693b36993cadf69b1b1499938a5769d326f0e578437ce1eba48009d796503388427a1be65e9eb2a7a9ec85ebfe418";
         assert_eq!(encryptor.decrypt(legacy).unwrap(), SECRET);
-        // A secret stored by the v3.25.2 image (`mfa_credential.secret_ciphertext`).
+        // A secret as stored in `mfa_credential.secret_ciphertext`.
         let stored = "v2:3d45dbf4e976b0efdbced5c1704f853a11870840c2199993cc6b0e72bc2b3611d76ac4c46fa718ea87a53e5efd45cb7676be039119183d37ee8e730142e9f82c";
         assert_eq!(
             encryptor.decrypt(stored).unwrap(),
@@ -199,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn new_values_have_the_java_layout() {
+    fn new_values_have_the_v2_layout() {
         let encryptor = MfaEncryptor::new(PASSWORD, SALT).unwrap();
         let value = encryptor.encrypt(SECRET);
         assert!(value.starts_with("v2:"));

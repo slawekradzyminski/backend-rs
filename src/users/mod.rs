@@ -1,7 +1,6 @@
-//! The users and auth endpoints (`controller/users/*`, `UserService`, `UserIdentity`,
-//! `AuthenticationHandler`): sign-up, sign-in (with the MFA challenge branch), refresh, logout,
-//! the account itself, the user directory, profile edits, deletion and right-to-be-forgotten,
-//! the system prompts, the caller's email events and the administrators' identity report.
+//! The users and auth endpoints: sign-up, sign-in (with the MFA challenge branch), refresh, logout,
+//! the account itself, the user directory, profile edits, deletion and right-to-be-forgotten, the
+//! system prompts, the caller's email events and the administrators' identity report.
 //!
 //! The MFA endpoints are in `crate::mfa`, password reset in `crate::password_reset`.
 
@@ -57,8 +56,8 @@ fn user_not_found() -> ApiError {
     ApiError::custom(StatusCode::NOT_FOUND, USER_NOT_FOUND)
 }
 
-/// The routes in Spring's registration order, which reproduces the `Allow` headers of the Java
-/// image (`PATCH /signin` gives `GET,POST,PUT,DELETE` but `PATCH /signup` `GET,PUT,DELETE,POST`
+/// The routes in registration order, which fixes the `Allow` headers (`PATCH /signin` gives
+/// `GET,POST,PUT,DELETE` but `PATCH /signup` `GET,PUT,DELETE,POST`
 /// and `PATCH /tool-system-prompt` `PUT,GET,DELETE`).
 pub(crate) fn routes(routes: &mut Routes) {
     use Access::{Admin, AdminOrSelf, Authenticated, Public};
@@ -162,7 +161,7 @@ async fn get_user_row(conn: &mut PgConnection, username: &str) -> ApiResult<Opti
     Ok(store::find_by_username(conn, username).await?)
 }
 
-/// `whoAmI` outside the user controllers' advice: Spring's `/error` 404 when the token's user
+/// `whoAmI`: the `/error` 404 when the token's user
 /// is gone (unreachable in practice: the filter answers 500 first).
 async fn who_am_i(conn: &mut PgConnection, user: &User) -> ApiResult<UserRow> {
     get_user_row(conn, &user.username)
@@ -173,7 +172,7 @@ async fn who_am_i(conn: &mut PgConnection, user: &User) -> ApiResult<UserRow> {
 /// `UserIdentity.canonicalEmail`.
 #[must_use]
 pub(crate) fn canonical_email(email: &str) -> String {
-    crate::validation::java_strip(email).to_lowercase()
+    crate::validation::strip_whitespace(email).to_lowercase()
 }
 
 async fn sign_up(
@@ -317,7 +316,7 @@ async fn sign_in(
     }
     tx.commit().await?;
     // The sign-in is recorded as traffic of the verified user, so only that user can read it,
-    // also when the answer then fails content negotiation (Java verifies first, then writes).
+    // also when the answer then fails content negotiation (verification comes first).
     let mut answer = json(&headers, &response).unwrap_or_else(IntoResponse::into_response);
     answer
         .extensions_mut()
@@ -413,7 +412,7 @@ async fn get_user(
     )
 }
 
-/// The `@PreAuthorize` 403, printed by Jackson.
+/// The method-level authorization 403.
 fn access_denied() -> ApiError {
     ApiError::custom(StatusCode::FORBIDDEN, crate::error::ACCESS_DENIED)
 }
@@ -479,8 +478,8 @@ async fn forget(state: &AppState, username: &str) -> ApiResult<()> {
     }
 }
 
-/// `UserService.forget`: everything the user owns, then the account. Locks the cart rows, then
-/// the orders, then the user row, as Java does.
+/// Right to be forgotten: everything the user owns, then the account. Locks the cart rows,
+/// then the orders, then the user row (a fixed order, so concurrent writers cannot deadlock).
 async fn forget_once(state: &AppState, username: &str) -> ApiResult<()> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT id FROM cart_items WHERE username = $1 FOR NO KEY UPDATE")
@@ -628,7 +627,7 @@ pub(crate) async fn effective_prompt(
         Prompt::Tool => (row.tool_system_prompt, DEFAULT_TOOL_SYSTEM_PROMPT),
     };
     Ok(match stored {
-        Some(text) if !crate::validation::java_is_blank(&text) => text,
+        Some(text) if !crate::validation::is_blank(&text) => text,
         _ => default.to_owned(),
     })
 }
@@ -763,7 +762,7 @@ async fn identity_issues(
         return Err(access_denied());
     }
     if !body::accepts_json(&headers) {
-        // Spring refuses it while choosing the handler (`produces`): no handler ran, so the
+        // Refused while choosing the handler (`produces`): no handler ran, so the
         // traffic recorder does not see it.
         let mut refused = body::not_acceptable().into_response();
         refused.extensions_mut().insert(crate::traffic::Unmatched);
@@ -786,7 +785,7 @@ pub(crate) fn identity_report(
     let lower = |value: &Option<String>| {
         value
             .as_deref()
-            .map(|v| crate::validation::java_strip(v).to_lowercase())
+            .map(|v| crate::validation::strip_whitespace(v).to_lowercase())
     };
     let mut usernames: HashMap<String, u64> = HashMap::new();
     let mut emails: HashMap<String, u64> = HashMap::new();
@@ -818,12 +817,12 @@ pub(crate) fn identity_report(
             issues.push("USERNAME_IS_ANOTHER_USERS_EMAIL");
         }
         let invalid = email.as_deref().is_none_or(|e| {
-            crate::validation::java_is_blank(e)
+            crate::validation::is_blank(e)
                 || e.find('@')
                     .is_none_or(|at| e[..at].encode_utf16().count() < 1)
-                || crate::validation::java_strip(e)
+                || crate::validation::strip_whitespace(e)
                     .chars()
-                    .any(crate::validation::java_is_whitespace)
+                    .any(crate::validation::is_whitespace_char)
         });
         if invalid {
             issues.push("EMAIL_INVALID");

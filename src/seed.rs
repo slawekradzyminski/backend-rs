@@ -1,4 +1,4 @@
-//! Start-up data, after Flyway, in the Java runner order:
+//! Start-up data, after the migrations, in this order:
 //!
 //! 1. `TrafficHistoryMasker`: masks stored traffic with the current rules once and brings
 //!    `traffic_masking_state` to that rules version.
@@ -11,8 +11,6 @@
 //!    demo users (existing usernames kept, taken usernames or emails skipped), legacy image URLs
 //!    normalised, the eight demo products into an empty catalog, demo orders and a cart into an
 //!    empty order table, and the four demo coupons where their code is absent.
-//!
-//! The rows match what the Java image inserts, column for column.
 
 use std::collections::HashMap;
 
@@ -26,7 +24,7 @@ use crate::security::Role;
 use crate::users::password;
 use crate::users::store::{self, NewUser};
 
-/// `bootstrap/products.json`, packaged like the Java classpath resource.
+/// The bootstrap catalog (`classpath:bootstrap/products.json`), compiled in.
 pub(crate) const PRODUCTS_JSON: &str = include_str!("../resources/products.json");
 
 /// `SetupProducts.SEED_ACTOR`.
@@ -85,7 +83,7 @@ async fn bootstrap_admin(config: &Config, pool: &PgPool) -> Result<(), String> {
         return Ok(());
     }
     let required = |value: &str, name: &str| {
-        if crate::validation::java_is_blank(value) {
+        if crate::validation::is_blank(value) {
             Err(format!(
                 "app.bootstrap-admin.{name} must be configured when bootstrap admin is enabled"
             ))
@@ -148,7 +146,7 @@ async fn bootstrap_admin(config: &Config, pool: &PgPool) -> Result<(), String> {
     Ok(())
 }
 
-/// Inserts a product as Hibernate does (creation and update timestamps taken one after the
+/// Inserts a product (creation and update timestamps taken one after the
 /// other) and its pending `INITIAL_STOCK` command; returns the id.
 async fn insert_product(
     conn: &mut PgConnection,
@@ -600,7 +598,7 @@ mod tests {
             let fields = crate::catalog::ProductFields {
                 name: Some(product.name.clone()),
                 description: Some(product.description.clone()),
-                price: crate::decimal::JavaDecimal::parse(&product.price.to_string()),
+                price: crate::decimal::ScaledDecimal::parse(&product.price.to_string()),
                 stock_quantity: Some(product.stock_quantity),
                 category: Some(product.category.clone()),
                 image_url: None,

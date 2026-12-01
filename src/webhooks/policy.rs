@@ -1,7 +1,6 @@
-//! The SSRF guard of webhook targets (`WebhookUrlPolicy`, `WebhookAddressRules`). Applied when
-//! a subscription is created or updated and again right before every delivery, which then
-//! connects to exactly the addresses it vetted, so a DNS answer that changes between the checks
-//! cannot redirect a delivery into the internal network.
+//! The SSRF guard of webhook targets. Applied when a subscription is created or updated and again
+//! right before every delivery, which then connects to exactly the addresses it vetted, so a DNS
+//! answer that changes between the checks cannot redirect a delivery into the internal network.
 //!
 //! A URL is accepted only when it is http(s) (http can be switched off), has no user info,
 //! targets port 80, 443 or a configured extra port, names a host with at least one dot that is
@@ -33,7 +32,7 @@ pub(crate) async fn check(config: &WebhookConfig, url: &str) -> Result<Target, S
     if url.encode_utf16().count() > MAX_URL_LENGTH {
         return Err(format!("URL must be at most {MAX_URL_LENGTH} characters"));
     }
-    let trimmed = crate::validation::java_trim(url);
+    let trimmed = crate::validation::trim_controls(url);
     if trimmed.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return Err("URL is not valid".into());
     }
@@ -78,8 +77,8 @@ pub(crate) async fn check(config: &WebhookConfig, url: &str) -> Result<Target, S
     })
 }
 
-/// The host as written (`URI.getHost`), lower-cased: the parser would rewrite IPv6 and
-/// numeric forms (`::ffff:10.0.0.1` to `::ffff:a00:1`), which Java's messages do not.
+/// The host as written, lower-cased: the parser would rewrite IPv6 and numeric forms
+/// (`::ffff:10.0.0.1` to `::ffff:a00:1`), and the messages quote the host as the client sent it.
 fn raw_host(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -233,7 +232,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn addresses_follow_the_java_rules() {
+    fn private_and_special_addresses_are_blocked() {
         let reason = |text: &str| blocked_reason(text.parse().unwrap());
         assert_eq!(reason("10.1.2.3"), Some("a private address"));
         assert_eq!(reason("169.254.169.254"), Some("a link-local address"));
@@ -247,7 +246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn urls_follow_the_java_rules() {
+    async fn urls_are_vetted() {
         let config = WebhookConfig {
             enabled: true,
             allow_http: false,

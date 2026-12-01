@@ -139,7 +139,7 @@ async fn a_deleted_users_token_answers_500_everywhere() {
 }
 
 #[tokio::test]
-async fn validation_and_authorization_follow_java() {
+async fn validation_and_authorization_errors() {
     let Some(app) = seeded_app(&[
         ("SPRING_PROFILES_ACTIVE", "aitesters"),
         ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "k"),
@@ -180,7 +180,7 @@ async fn validation_and_authorization_follow_java() {
     .await;
     let token = json_field(&client, "token");
     let auth = format!("Bearer {token}");
-    // URL rule: the filter's text block; @PreAuthorize: Jackson.
+    // URL rule: the filter's text block; method-level rule: `ErrorDto`.
     let url_rule = send_json(&app, "PUT", "/api/v1/users/client2", Some(&token), "{}").await;
     assert_eq!(url_rule.status, 403);
     assert_eq!(

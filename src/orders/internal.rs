@@ -1,6 +1,5 @@
-//! The internal order API of warehouse-service and payment-service (`InternalOrderController`,
-//! `InternalOrderService`, `InternalNotificationController`, `InternalNotificationService`).
-//! Not in the `OpenAPI` document; guarded by the service token filter (`crate::internal`).
+//! The internal order API of warehouse-service and payment-service. Not in the `OpenAPI` document;
+//! guarded by the service token filter (`crate::internal`).
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -166,7 +165,7 @@ async fn by_reservation(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let raw = params::segment(&uri, 5);
-    let reservation_id = body::parse_jackson_uuid(&raw).ok_or_else(|| {
+    let reservation_id = body::parse_uuid_lenient(&raw).ok_or_else(|| {
         ApiError::Argument(format!(
             "Invalid reservationId '{}': must be a valid UUID",
             params::abbreviate(&raw)

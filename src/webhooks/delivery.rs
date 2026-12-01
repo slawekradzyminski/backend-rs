@@ -637,7 +637,7 @@ fn elapsed(started: Instant) -> i64 {
     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The headers of one attempt, in Java's order.
+/// The headers of one attempt, in a fixed order.
 fn attempt_headers(attempt: &Attempt) -> Vec<(String, String)> {
     let mut headers = vec![
         ("Content-Type".to_owned(), "application/json".to_owned()),
