@@ -8,6 +8,7 @@
 //! (`X-Client-Session-Id`, or the `clientSessionId` cookie) is bound to the first user seen on it;
 //! users read their own records plus the anonymous records of their own sessions.
 
+pub(crate) mod ingest;
 pub(crate) mod protocol;
 pub(crate) mod sanitizer;
 pub(crate) mod stomp;
