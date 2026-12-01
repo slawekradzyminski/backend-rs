@@ -51,8 +51,8 @@ jobs:
       fail-fast: false
       matrix:
         profiles:
-          - local,local:ratelimit,local:mfaratelimit,local:emailretry
-          - aitesters,docker,local+server
+          - local,local+server,local:ratelimit,local:mfaratelimit,local:emailretry
+          - aitesters,docker
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -69,7 +69,7 @@ jobs:
           RUST_BINARY: target/debug/backend-rs
           PROFILES: ${{ matrix.profiles }}
           PARITY_DUMP: parity-dump
-        run: python3 scripts/parity/run.py --golden --seed
+        run: python3 scripts/parity/run.py --golden
       - name: Keep the differing answers
         if: failure()
         uses: actions/upload-artifact@v7.0.2

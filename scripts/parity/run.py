@@ -1130,6 +1130,9 @@ def main():
                 raise SystemExit(f"no recorded answers for {profile}: {golden_path(profile)} (run --record)")
             with open(golden_path(profile)) as handle:
                 EXPECTED[profile] = json.load(handle)["cases"]
+        # Recorded start-up seed rows are replayed as well.
+        global SEED
+        SEED = SEED or any(key.startswith("seed:") for answers in EXPECTED.values() for key in answers)
     for side in SIDES:
         warehouse_mock.serve(PORTS[f"{side}-ledger"], LEDGERS[side])
     try:

@@ -29,7 +29,7 @@ writes `logs/application.log` and carries bash for the Compose `/dev/tcp` health
 cargo fmt --all
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked                          # starts a disposable postgres:16 in Docker
-python3 scripts/parity/run.py --golden --seed  # every parity case against tests/golden (no Java)
+python3 scripts/parity/run.py --golden  # every parity case against tests/golden (no Java)
 python3 scripts/parity/run.py                # side by side with the Java 3.25.2 image
 ```
 

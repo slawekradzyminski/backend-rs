@@ -21,7 +21,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-- Behaviour baseline: `python3 scripts/parity/run.py --golden --seed` replays every parity case
+- Behaviour baseline: `python3 scripts/parity/run.py --golden` replays every parity case
   against Rust alone and compares it with its recorded answer in `tests/golden/` (CI's `golden`
   job; build `cargo build --bin backend-rs --example grpc_probe` first and pass
   `RUST_BINARY=target/debug/backend-rs`). A difference is a behaviour change: fix the code, or,
