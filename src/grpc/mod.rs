@@ -427,4 +427,101 @@ mod tests {
         assert!(pagination(None, Some(0)).is_err());
         assert!(pagination(None, Some(101)).is_err());
     }
+
+    fn code_and_message(error: DomainError) -> (tonic::Code, String) {
+        let status = status(error);
+        (status.code(), status.message().to_owned())
+    }
+
+    #[test]
+    fn domain_errors_map_to_grpc_statuses() {
+        use tonic::Code;
+        let invalid = (Code::InvalidArgument, INVALID.to_owned());
+        assert_eq!(code_and_message(DomainError::Invalid("x".into())), invalid);
+        assert_eq!(
+            code_and_message(DomainError::IllegalArgument("x".into())),
+            invalid
+        );
+        assert_eq!(
+            code_and_message(DomainError::NotFound("Order not found".into())),
+            (Code::NotFound, "Product not found".to_owned())
+        );
+        assert_eq!(
+            code_and_message(DomainError::ProductNotFound),
+            (Code::NotFound, "Product not found".to_owned())
+        );
+        assert_eq!(
+            code_and_message(DomainError::Conflict("x".into())),
+            (
+                Code::FailedPrecondition,
+                "Inventory adjustment conflicts with current state".to_owned()
+            )
+        );
+        assert_eq!(
+            code_and_message(DomainError::Unavailable("Warehouse down".into())),
+            (Code::Unavailable, "Warehouse down".to_owned())
+        );
+        let internal = (Code::Internal, "Inventory operation failed".to_owned());
+        for other in [
+            DomainError::Forbidden("x".into()),
+            DomainError::RateLimited("x".into()),
+            DomainError::DataIntegrity,
+            DomainError::ConcurrentModification,
+            DomainError::DatabaseUnavailable,
+            DomainError::Internal("boom".into()),
+        ] {
+            assert_eq!(code_and_message(other.clone()), internal, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn ids_statuses_and_reasons_are_checked() {
+        assert!(product_id(0).is_err());
+        assert!(product_id(-5).is_err());
+        assert_eq!(product_id(1).unwrap(), 1);
+        assert_eq!(pagination(Some(3), Some(100)).unwrap(), (3, 100));
+        assert_eq!(pagination(Some(0), Some(1)).unwrap(), (0, 1));
+        assert_eq!(
+            stock_status(proto::StockStatus::InStock.into()).unwrap(),
+            "IN_STOCK"
+        );
+        assert_eq!(
+            stock_status(proto::StockStatus::LowStock.into()).unwrap(),
+            "LOW_STOCK"
+        );
+        assert_eq!(
+            stock_status(proto::StockStatus::OutOfStock.into()).unwrap(),
+            "OUT_OF_STOCK"
+        );
+        assert_eq!(
+            stock_status(999).unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        assert!(valid_reason("restock"));
+        assert!(!valid_reason(""));
+        assert!(!valid_reason(" \t\n"));
+        assert!(valid_reason(&"x".repeat(500)));
+        assert!(!valid_reason(&"x".repeat(501)));
+        // 250 emoji are 500 UTF-16 units.
+        assert!(valid_reason(&"\u{1F600}".repeat(250)));
+        assert!(!valid_reason(&"\u{1F600}".repeat(251)));
+    }
+
+    #[test]
+    fn only_the_server_health_is_known() {
+        assert_eq!(
+            health_of("").unwrap().status,
+            i32::from(ServingStatus::Serving)
+        );
+        let error = health_of("inventory.v1.Inventory").unwrap_err();
+        assert_eq!(error.code(), tonic::Code::NotFound);
+        assert_eq!(error.message(), "unknown service inventory.v1.Inventory");
+    }
+
+    #[test]
+    fn canonical_uuids_ignore_case_but_not_layout() {
+        assert!(canonical_uuid("{123e4567-e89b-12d3-a456-426614174000}").is_none());
+        assert!(canonical_uuid("urn:uuid:123e4567-e89b-12d3-a456-426614174000").is_none());
+        assert!(canonical_uuid("123e4567-e89b-12d3-a456-42661417400").is_none());
+    }
 }

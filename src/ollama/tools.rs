@@ -467,4 +467,96 @@ mod tests {
         assert_eq!(defs[0]["function"]["name"], "get_product_snapshot");
         assert_eq!(defs[1]["function"]["parameters"]["oneOf"], Value::Null);
     }
+
+    #[test]
+    fn integer_arguments_default_truncate_or_fail() {
+        assert_eq!(int_argument(None, 10), Ok(10));
+        assert_eq!(int_argument(Some(&Value::Null), 10), Ok(10));
+        assert_eq!(int_argument(Some(&Value::from(-3)), 0), Ok(-3));
+        assert_eq!(int_argument(Some(&Value::from(-2.7)), 0), Ok(-2));
+        // `Number.intValue` keeps the low 32 bits.
+        assert_eq!(
+            int_argument(Some(&Value::from(4_294_967_301_i64)), 0),
+            Ok(5)
+        );
+        assert_eq!(
+            int_argument(Some(&Value::String("  ".into())), 0),
+            Err("Unsupported number format".into())
+        );
+        assert_eq!(
+            int_argument(Some(&Value::String("2.5".into())), 0),
+            Err("limit/offset must be numbers".into())
+        );
+        assert!(int_argument(Some(&serde_json::json!([1])), 0).is_err());
+    }
+
+    #[test]
+    fn categories_are_trimmed_and_markup_is_repaired_or_refused() {
+        let category = |value: Value| category_argument(Some(&value));
+        assert_eq!(category_argument(None), Ok((None, None)));
+        assert_eq!(category(Value::Null), Ok((None, None)));
+        assert_eq!(category(Value::String("  ".into())), Ok((None, None)));
+        assert_eq!(
+            category(Value::String(" Books ".into())),
+            Ok((Some("Books".into()), None))
+        );
+        assert_eq!(category(Value::from(7)), Ok((Some("7".into()), None)));
+        assert_eq!(
+            category(Value::String(
+                " </parameter>\n<parameter=inStockOnly> FALSE </parameter>".into()
+            )),
+            Ok((None, Some(false)))
+        );
+        assert_eq!(
+            category(Value::String("a>b".into())),
+            Err("category must be a plain category name without tool markup".into())
+        );
+    }
+
+    #[test]
+    fn boolean_arguments_accept_text() {
+        assert_eq!(bool_argument(None), Ok(None));
+        assert_eq!(bool_argument(Some(&Value::Bool(false))), Ok(Some(false)));
+        assert_eq!(
+            bool_argument(Some(&Value::String("yes".into()))),
+            Ok(Some(false))
+        );
+        assert_eq!(
+            bool_argument(Some(&Value::String(" ".into()))),
+            Err("inStockOnly must be a boolean".into())
+        );
+        assert!(bool_argument(Some(&Value::from(1))).is_err());
+        assert_eq!(as_text(&Value::String("x".into())), "x");
+        assert_eq!(as_text(&serde_json::json!({"a":1})), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn tool_messages_carry_the_tool_name_and_json_errors() {
+        let message = tool_error("list_products", "boom");
+        assert_eq!(message["role"], "tool");
+        assert_eq!(message["tool_name"], "list_products");
+        assert_eq!(message["content"], r#"{"error":"boom"}"#);
+        assert_eq!(message["toolNamePresentForToolRole"], true);
+        assert_eq!(
+            tool_calls(&serde_json::json!({"message": {"tool_calls": [{"id": "1"}]}})).len(),
+            1
+        );
+        assert_eq!(
+            tool_calls(&serde_json::json!({"message": {}})),
+            Vec::<Value>::new()
+        );
+        assert_eq!(tool_calls(&serde_json::json!({})), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn both_tool_definitions_are_functions_with_parameters() {
+        let defs = definitions();
+        let list = defs.as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        for def in list {
+            assert_eq!(def["type"], "function");
+            assert_eq!(def["function"]["parameters"]["type"], "object");
+        }
+        assert_eq!(defs[1]["function"]["name"], "list_products");
+    }
 }
