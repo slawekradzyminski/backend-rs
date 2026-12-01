@@ -1,12 +1,10 @@
-//! springdoc's `/v3/api-docs` (JSON and YAML), `/v3/api-docs/swagger-config` and Swagger UI.
+//! `/v3/api-docs` (JSON and YAML), `/v3/api-docs/swagger-config` and Swagger UI.
 //!
-//! The documents are the Java v3.25.2 image's, captured under the `local` profile with rate
-//! limiting on (`resources/openapi`), and adjusted per configuration as the Java customizers
-//! adjust them: `RateLimitOpenApiCustomizer` drops the 429 responses when rate limiting is off,
-//! `LocalEmailOutboxOpenApiCustomizer` drops the outbox path when the outbox is inactive, and
-//! `ApiContractOpenApiCustomizer` documents legacy public traffic access and the outbox access
-//! key. The server entry is the request's base URL, as springdoc generates it. The YAML is
-//! adjusted as text, so it stays byte for byte what springdoc writes.
+//! The documents in `resources/openapi` describe the API with every feature on, and are
+//! adjusted per configuration: the 429 responses go when rate limiting is off, the outbox path
+//! goes when the outbox is inactive, and legacy public traffic access and the outbox access key
+//! are documented when they apply. The server entry is the request's base URL. The YAML is
+//! adjusted as text, so its layout stays stable.
 
 use std::sync::OnceLock;
 
@@ -25,7 +23,7 @@ const SERVER_PLACEHOLDER: &str = "__SERVER_URL__";
 const OUTBOX_PATH: &str = "/api/v1/local/email/outbox";
 const SESSION_HEADER: &str = "X-Client-Session-Id";
 const OUTBOX_KEY_HEADER: &str = "X-Local-Outbox-Key";
-/// When the image's static resources were built (Spring's `Last-Modified` for them).
+/// The `Last-Modified` of the bundled static resources.
 const ASSETS_MODIFIED: &str = "Fri, 27 Nov 2026 12:17:53 GMT";
 
 /// What the customizers depend on.
@@ -374,7 +372,7 @@ fn asset(file: &str) -> Option<(&'static [u8], &'static str, bool)> {
     })
 }
 
-/// Extensions Spring MVC's reflected-file-download protection leaves alone.
+/// Extensions the reflected-file-download protection leaves alone.
 const SAFE_EXTENSIONS: [&str; 16] = [
     "txt",
     "text",
@@ -423,7 +421,7 @@ async fn swagger_ui(Path(file): Path<String>) -> Response {
             HeaderValue::from_static(ASSETS_MODIFIED),
         );
     } else {
-        // springdoc's transformed index and initializer are never cached.
+        // The transformed index and initializer are never cached.
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -431,7 +429,7 @@ async fn swagger_ui(Path(file): Path<String>) -> Response {
     response
 }
 
-/// springdoc's redirect to the UI (behind authentication: the path is not in the public list).
+/// The redirect to the UI (behind authentication: the path is not in the public list).
 async fn swagger_ui_redirect() -> Response {
     let mut response = crate::error::empty(StatusCode::FOUND);
     response.headers_mut().insert(
@@ -497,52 +495,6 @@ mod tests {
                 variant.legacy_traffic,
                 "{variant:?}"
             );
-        }
-    }
-
-    /// Against the documents captured from the Java image per profile (`CAPTURED` names the
-    /// directory with `local`, `docker`, `local-server` and `aitesters` `.json`/`.yaml`).
-    #[test]
-    #[ignore = "needs the captured Java documents"]
-    fn variants_match_the_captured_documents() {
-        let dir = std::env::var("CAPTURED").expect("CAPTURED");
-        let plain = Variant {
-            rate_limit: false,
-            ..ALL
-        };
-        for (name, variant) in [
-            ("local", plain),
-            ("local-rl", ALL),
-            (
-                "docker",
-                Variant {
-                    outbox: false,
-                    ..plain
-                },
-            ),
-            (
-                "local-server",
-                Variant {
-                    legacy_traffic: true,
-                    ..plain
-                },
-            ),
-            (
-                "aitesters",
-                Variant {
-                    outbox_key: true,
-                    ..plain
-                },
-            ),
-        ] {
-            let read = |ext: &str| {
-                std::fs::read_to_string(format!("{dir}/{name}.{ext}"))
-                    .unwrap()
-                    .replace("http://127.0.0.1:20101", SERVER_PLACEHOLDER)
-            };
-            assert_eq!(yaml_document(variant), read("yaml"), "{name}.yaml");
-            let json: Value = serde_json::from_str(&read("json")).unwrap();
-            assert_eq!(json_document(variant), json, "{name}.json");
         }
     }
 
