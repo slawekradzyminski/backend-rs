@@ -573,4 +573,92 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_application_table_guards_the_key_paths() {
+        use crate::config::Config;
+        use crate::routing::Rule::{Admin, AdminOrSelf, Authenticated, PermitAll};
+        let config =
+            Config::from_vars([("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into())
+                .unwrap();
+        let (_, table) = routes(&config).build();
+        for (method, path, rule) in [
+            (Method::POST, "/api/v1/users/signin", PermitAll),
+            (Method::POST, "/api/v1/users/signup", PermitAll),
+            (Method::POST, "/api/v1/users/refresh", PermitAll),
+            (Method::POST, "/api/v1/users/password/forgot", PermitAll),
+            (Method::POST, "/api/v1/users/signin/2fa", PermitAll),
+            (Method::GET, "/api/v1/users/me", Authenticated),
+            (Method::GET, "/api/v1/users", Authenticated),
+            (Method::DELETE, "/api/v1/users/bob", Admin),
+            (Method::GET, "/api/v1/admin/anything", Admin),
+            (Method::POST, "/api/v1/admin/products/import", Admin),
+            (Method::PUT, "/api/v1/orders/7/status", Admin),
+            (Method::GET, "/api/v1/orders/admin", Admin),
+            (Method::GET, "/internal/v1/events", PermitAll),
+            (Method::POST, "/internal/v1/unknown", PermitAll),
+            (Method::GET, "/v3/api-docs/x", PermitAll),
+            (Method::GET, "/swagger-ui/index.html", PermitAll),
+            (Method::GET, "/actuator/health", PermitAll),
+            (Method::GET, "/actuator/health/liveness", PermitAll),
+            (Method::GET, "/actuator/prometheus", PermitAll),
+            (Method::GET, "/actuator/env", Admin),
+            (Method::POST, "/api/v1/ollama/chat", Authenticated),
+            (Method::GET, "/no/such/path", Authenticated),
+        ] {
+            assert_eq!(table.access(&method, path).0, rule, "{method} {path}");
+        }
+        assert_eq!(
+            table.access(&Method::PUT, "/api/v1/users/bob"),
+            (AdminOrSelf, Some("bob"))
+        );
+        // A literal path is not a username.
+        assert_eq!(
+            table
+                .access(&Method::PUT, "/api/v1/users/chat-system-prompt")
+                .0,
+            Authenticated
+        );
+    }
+
+    #[test]
+    fn allow_lists_follow_spring_registration_order() {
+        use crate::config::Config;
+        let config =
+            Config::from_vars([("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into())
+                .unwrap();
+        let (_, table) = routes(&config).build();
+        let allow = |path: &str| table.allowed(path).map(|methods| join(&methods, ","));
+        assert_eq!(
+            allow("/api/v1/users/signin").as_deref(),
+            Some("GET,POST,PUT,DELETE")
+        );
+        assert_eq!(
+            allow("/api/v1/users/signup").as_deref(),
+            Some("GET,PUT,DELETE,POST")
+        );
+        assert_eq!(
+            allow("/api/v1/users/tool-system-prompt").as_deref(),
+            Some("PUT,GET,DELETE")
+        );
+        assert_eq!(allow("/definitely/not/here"), None);
+    }
+
+    #[test]
+    fn errors_that_close_the_connection() {
+        for code in [400, 408, 411, 413, 414, 500, 501, 503] {
+            assert!(
+                closes_connection(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
+        for code in [200, 401, 403, 404, 405, 409, 429, 502, 504] {
+            assert!(
+                !closes_connection(StatusCode::from_u16(code).unwrap()),
+                "{code}"
+            );
+        }
+        assert_eq!(join(&[Method::GET, Method::HEAD], ", "), "GET, HEAD");
+        assert_eq!(join(&[], ","), "");
+    }
 }

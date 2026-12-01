@@ -374,4 +374,249 @@ mod tests {
             "unknown".to_owned()
         );
     }
+
+    fn uniform(capacity: i64, window: Duration, max_keys: u64, ttl: Duration) -> RateLimiter {
+        let policy = RateLimitPolicy { capacity, window };
+        RateLimiter::new(RateLimitConfig {
+            enabled: true,
+            trust_forwarded_headers: false,
+            cache_maximum_size: max_keys,
+            cache_expire_after_access: ttl,
+            policies: crate::config::RATE_LIMIT_POLICIES
+                .into_iter()
+                .map(|name| (name, policy))
+                .collect(),
+        })
+    }
+
+    fn hourly(capacity: i64) -> RateLimiter {
+        uniform(
+            capacity,
+            Duration::from_secs(3600),
+            10_000,
+            Duration::from_secs(3600),
+        )
+    }
+
+    fn client(ip: &str) -> Client {
+        Client {
+            remote: Some(ip.into()),
+            forwarded_for: None,
+        }
+    }
+
+    fn limited(result: Result<(), DomainError>) -> bool {
+        match result {
+            Ok(()) => false,
+            Err(DomainError::RateLimited(message)) => {
+                assert_eq!(message, RATE_LIMIT_MESSAGE);
+                true
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_disabled_limiter_or_inactive_policy_never_limits() {
+        let mut off = hourly(1);
+        off.config.enabled = false;
+        for _ in 0..5 {
+            assert!(!limited(off.check_sign_up(&client("1.1.1.1"))));
+        }
+        for (capacity, window) in [
+            (0, Duration::from_secs(1)),
+            (5, Duration::ZERO),
+            (-1, Duration::from_secs(1)),
+        ] {
+            let limiter = uniform(capacity, window, 100, Duration::from_secs(60));
+            for _ in 0..10 {
+                assert!(!limited(limiter.check_refresh(&client("1.1.1.1"))));
+            }
+        }
+    }
+
+    #[test]
+    fn keys_are_trimmed_and_case_insensitive() {
+        let limiter = hourly(1);
+        let policy = limiter.config.policy("signin-username");
+        assert!(!limited(limiter.check_at("e", "u", "Alice", policy, 0)));
+        assert!(limited(limiter.check_at("e", "u", " alice\t", policy, 1)));
+        // Another endpoint or key type is another budget.
+        assert!(!limited(limiter.check_at("f", "u", "alice", policy, 2)));
+        assert!(!limited(limiter.check_at("e", "v", "alice", policy, 3)));
+    }
+
+    #[test]
+    fn a_window_restarts_with_the_first_request_after_it_ends() {
+        let limiter = hourly(1);
+        let policy = RateLimitPolicy {
+            capacity: 1,
+            window: Duration::from_millis(100),
+        };
+        let check = |now| limited(limiter.check_at("e", "ip", "k", policy, now));
+        assert!(!check(1_000));
+        assert!(check(1_099));
+        // Rejected requests still count but do not move the window start.
+        assert!(!check(1_100));
+        assert!(check(1_150));
+        assert!(!check(1_200));
+    }
+
+    #[test]
+    fn idle_keys_expire_and_the_cache_is_bounded() {
+        let limiter = uniform(1, Duration::from_secs(3600), 2, Duration::from_millis(50));
+        let policy = limiter.config.policy("signup-ip");
+        let check = |key, now| limited(limiter.check_at("e", "ip", key, policy, now));
+        assert!(!check("a", 0));
+        assert!(check("a", 10));
+        // After the access TTL the key is forgotten, so its budget is fresh.
+        assert!(!check("a", 100));
+        assert!(!check("b", 101));
+        // A third key evicts the least recently used one ("a").
+        assert!(!check("c", 102));
+        assert!(!check("a", 103));
+        assert_eq!(limiter.windows.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn sign_in_counts_address_username_and_both() {
+        let limiter = hourly(1);
+        let caller = client("9.9.9.9");
+        assert!(!limited(limiter.check_sign_in(&caller, Some("Bob"))));
+        // The address budget is spent.
+        assert!(limited(limiter.check_sign_in(&caller, Some("other"))));
+        // The username budget is spent from another address.
+        assert!(limited(
+            limiter.check_sign_in(&client("8.8.8.8"), Some(" BOB "))
+        ));
+        // A blank username only counts the address.
+        assert!(!limited(
+            limiter.check_sign_in(&client("7.7.7.7"), Some("  "))
+        ));
+        let keys: Vec<String> = limiter.windows.lock().unwrap().keys().cloned().collect();
+        assert!(keys.contains(&format!("{SIGNIN_ENDPOINT}|ip_username|9.9.9.9|bob")));
+        assert!(!keys.iter().any(|key| key.ends_with("|7.7.7.7| ")));
+    }
+
+    #[test]
+    fn mfa_challenges_are_counted_by_digest() {
+        let limiter = hourly(1);
+        assert!(!limited(
+            limiter.check_mfa_sign_in(&client("1.1.1.1"), Some("token"))
+        ));
+        assert!(limited(
+            limiter.check_mfa_sign_in(&client("2.2.2.2"), Some("token"))
+        ));
+        assert!(!limited(
+            limiter.check_mfa_sign_in(&client("3.3.3.3"), Some(" "))
+        ));
+        let digest = hex(&Sha256::digest(b"token"));
+        assert!(
+            limiter
+                .windows
+                .lock()
+                .unwrap()
+                .contains_key(&format!("{MFA_SIGNIN_ENDPOINT}|challenge|{digest}"))
+        );
+    }
+
+    #[test]
+    fn user_or_ip_checks_prefer_the_username() {
+        let limiter = hourly(1);
+        let caller = client("5.5.5.5");
+        assert!(!limited(limiter.check_user_or_ip(
+            &caller,
+            Some("ann"),
+            EMAIL_ENDPOINT,
+            "email-user"
+        )));
+        assert!(!limited(limiter.check_user_or_ip(
+            &caller,
+            None,
+            EMAIL_ENDPOINT,
+            "email-user"
+        )));
+        assert!(limited(limiter.check_user_or_ip(
+            &caller,
+            Some("ANN"),
+            EMAIL_ENDPOINT,
+            "email-user"
+        )));
+        assert!(limited(limiter.check_user_or_ip(
+            &caller,
+            Some(""),
+            EMAIL_ENDPOINT,
+            "email-user"
+        )));
+        assert!(!limited(limiter.check_ollama(&caller, Some("ann"))));
+        assert!(!limited(limiter.check_ollama(&caller, None)));
+        assert!(limited(limiter.check_ollama(&caller, None)));
+        assert!(!limited(limiter.check_mfa_management(None)));
+        assert!(!limited(limiter.check_mfa_management(Some("ann"))));
+        assert!(limited(limiter.check_mfa_management(Some("ann"))));
+    }
+
+    #[test]
+    fn forgot_password_counts_the_identifier_across_addresses() {
+        let limiter = hourly(1);
+        assert!(!limited(
+            limiter.check_forgot_password(&client("1.1.1.1"), Some("a@x.io"))
+        ));
+        assert!(limited(
+            limiter.check_forgot_password(&client("2.2.2.2"), Some("A@X.IO"))
+        ));
+        assert!(!limited(limiter.check_reset_password(&client("1.1.1.1"))));
+        assert!(limited(limiter.check_reset_password(&client("1.1.1.1"))));
+    }
+
+    #[test]
+    fn trusted_forwarded_headers_use_the_first_entry() {
+        let mut limiter = hourly(1);
+        limiter.config.trust_forwarded_headers = true;
+        let with = |forwarded: &str| Client {
+            remote: Some("10.0.0.1".into()),
+            forwarded_for: Some(forwarded.into()),
+        };
+        assert_eq!(
+            limiter.client_address(&with(" 1.1.1.1 , 2.2.2.2")),
+            "1.1.1.1"
+        );
+        assert_eq!(limiter.client_address(&with(" ,2.2.2.2")), "10.0.0.1");
+        assert_eq!(
+            limiter.client_address(&Client {
+                remote: Some("  ".into()),
+                forwarded_for: None
+            }),
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn clients_are_read_from_the_request() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", " 1.1.1.1, 2.2.2.2".parse().unwrap());
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let trusted = Client::from_request(&headers, Some(peer), true);
+        assert_eq!(trusted.remote.as_deref(), Some("1.1.1.1"));
+        assert_eq!(trusted.forwarded_for.as_deref(), Some(" 1.1.1.1, 2.2.2.2"));
+        let untrusted = Client::from_request(&headers, Some(peer), false);
+        assert_eq!(untrusted.remote.as_deref(), Some("127.0.0.1"));
+        let v6: SocketAddr = "[::1]:80".parse().unwrap();
+        assert_eq!(
+            Client::from_request(&HeaderMap::new(), Some(v6), true)
+                .remote
+                .as_deref(),
+            Some("::1")
+        );
+        assert_eq!(
+            Client::from_request(&HeaderMap::new(), None, true).remote,
+            None
+        );
+    }
+
+    #[test]
+    fn hex_is_lower_case_and_padded() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0, 10, 255]), "000aff");
+    }
 }

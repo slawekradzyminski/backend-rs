@@ -385,4 +385,99 @@ mod tests {
             Rule::Admin
         );
     }
+
+    #[test]
+    fn axum_catch_alls_become_spring_double_stars() {
+        assert_eq!(spring_pattern("/actuator/{*rest}"), "/actuator/**");
+        assert_eq!(spring_pattern("/a/{id}/b"), "/a/{id}/b");
+        assert_eq!(spring_pattern("/"), "/");
+        assert!(has_variables("/a/{id}"));
+        assert!(has_variables("/a/**"));
+        assert!(!has_variables("/a/b"));
+    }
+
+    #[test]
+    fn accesses_map_to_their_rules() {
+        assert_eq!(Access::Public.rule(), Rule::PermitAll);
+        assert_eq!(Access::PublicMethod.rule(), Rule::PermitAll);
+        assert_eq!(Access::ServiceToken.rule(), Rule::PermitAll);
+        assert_eq!(Access::Authenticated.rule(), Rule::Authenticated);
+        assert_eq!(Access::Admin.rule(), Rule::Admin);
+        assert_eq!(Access::AdminOrSelf.rule(), Rule::AdminOrSelf);
+    }
+
+    #[test]
+    fn a_public_method_rule_opens_only_its_method() {
+        let mut routes = Routes::new();
+        routes
+            .route(Method::GET, "/api/v1/graphiql", Access::PublicMethod, ok)
+            .route(Method::POST, "/api/v1/graphiql", Access::Admin, ok);
+        let (_, table) = routes.build();
+        assert_eq!(
+            table.access(&Method::GET, "/api/v1/graphiql").0,
+            Rule::PermitAll
+        );
+        assert_eq!(
+            table.access(&Method::POST, "/api/v1/graphiql").0,
+            Rule::Admin
+        );
+        assert_eq!(
+            table.access(&Method::PUT, "/api/v1/graphiql").0,
+            Rule::Authenticated
+        );
+    }
+
+    #[test]
+    fn any_method_rules_beat_method_rules_and_service_tokens_are_public() {
+        let mut routes = Routes::new();
+        routes
+            .route(
+                Method::GET,
+                "/api/v1/admin/users",
+                Access::Authenticated,
+                ok,
+            )
+            .rule(&[], "/api/v1/admin/{*rest}", Access::Admin)
+            .rule(&[], "/internal/{*rest}", Access::ServiceToken);
+        let (_, table) = routes.build();
+        assert_eq!(
+            table.access(&Method::GET, "/api/v1/admin/users").0,
+            Rule::Admin
+        );
+        assert_eq!(
+            table.access(&Method::DELETE, "/internal/v1/anything").0,
+            Rule::PermitAll
+        );
+        // Unmounted rules never answer `allowed`.
+        assert!(table.allowed("/internal/v1/anything").is_none());
+        assert_eq!(join(&table.allowed("/api/v1/admin/users").unwrap()), "GET");
+    }
+
+    #[test]
+    fn admin_or_self_reports_the_raw_username_segment() {
+        let mut routes = Routes::new();
+        routes.route(
+            Method::PUT,
+            "/api/v1/users/{username}",
+            Access::AdminOrSelf,
+            ok,
+        );
+        let (_, table) = routes.build();
+        assert_eq!(
+            table.access(&Method::PUT, "/api/v1/users/j%20d"),
+            (Rule::AdminOrSelf, Some("j%20d"))
+        );
+        assert_eq!(
+            table.access(&Method::PUT, "/api/v1/users"),
+            (Rule::Authenticated, None)
+        );
+    }
+
+    #[test]
+    fn an_empty_table_matches_nothing() {
+        let (_, table) = Routes::new().build();
+        assert!(table.allowed("/").is_none());
+        assert_eq!(table.access(&Method::GET, "/"), (Rule::Authenticated, None));
+        assert_eq!(table.mounted().count(), 0);
+    }
 }
