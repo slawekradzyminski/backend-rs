@@ -1,9 +1,8 @@
 # backend-rs contributor guide
 
-A Rust port of `test-secure-backend` (Java 25 / Spring Boot), tag `v3.25.2`. `PORTING.md` is
-the index and the slice plan; `docs/contract/*.md` hold the observable contract. The port
-reproduces what consumers observe: paths, status codes, headers, JSON field names and order,
-number and date formats, error texts, database schema and Flyway history, broker messages.
+The Awesome Testing backend in Rust. `docs/behaviour.md` lists what consumers rely on: paths,
+status codes, headers, JSON field names and order, number and date formats, error texts, the
+database schema and its Flyway history, broker messages, and the compatibility names that stay.
 
 ## Communication language
 
@@ -27,21 +26,16 @@ cargo test --locked
 - Use the toolchain pinned in `rust-toolchain.toml` (rustup). Homebrew's `rust` formula
   shadows rustup and ignores that file; on macOS run cargo with
   `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
-- Integration tests start a disposable `postgres:16.14-bookworm` container (pinned by digest) through `docker` (or use
-  `TEST_DATABASE_URL`). Without Docker they are skipped with a message.
+- Integration tests start a disposable `postgres:16.14-bookworm` container (pinned by digest)
+  through `docker` (or use `TEST_DATABASE_URL`). Without Docker they are skipped with a message.
 - Silence a lint with `#[expect(lint, reason = "...")]`; `#[allow]` only for generated code.
 - When the Dockerfile, migrations or runtime config change, also build the image and run
-  `scripts/smoke/native-smoke.sh <image>` (the Java repo's v3.25.2 smoke test; CI runs it too).
+  `scripts/smoke/native-smoke.sh <image>` (the image smoke test; CI runs it too).
 
-## Reading the Java original
+## Neighbouring repositories
 
-- Read v3.25.2, not the local working tree (it is behind):
-  `git -C ../test-secure-backend show v3.25.2:<path>`, or an extracted copy made with
-  `git -C ../test-secure-backend archive v3.25.2 | tar -x -C <scratch dir>`.
 - Never modify `../test-secure-backend`, `../awesome-localstack`, `../ai-testers-api` or
   `../awesome-localstack-e2e-tests`.
-- Reference image for side-by-side comparison: `slawekradzyminski/backend@sha256:bc90224a5839...`
-  (local image id `bc90224a5839`, revision 58470cf = v3.25.2).
 
 ## Environments: hard rules
 
@@ -54,20 +48,20 @@ cargo test --locked
 
 ## Behaviour contract
 
-- When Java looks wrong, compare with the Java image before changing anything: a strange
-  status or format is often what consumers depend on. Record every intentional difference in
-  `PORTING.md` section 9 together with a test.
-- Course bugs: follow production 3.25.2 (owner decision). The only one still live is the
-  500 `{"message":"Internal server error"}` for a valid JWT whose user no longer exists.
-- Public anonymous traffic endpoints stay open as Java has them.
-- `migrations/` holds the Java Flyway scripts byte for byte (V1..V29 and `beforeMigrate.sql`).
-  Never edit them; checksums are validated against `flyway_schema_history`.
-- Java/Jackson clients send unset fields as explicit `null`; accept that wherever Java does.
-- Keep `PORTING.md` in step with the code: mark slices done, record results.
+- A strange status or format is often what consumers depend on: check the e2e suite and the
+  course before changing one, and record a deliberate change in `docs/behaviour.md` together
+  with a test.
+- Course bugs: the only one kept on purpose is the 500 `{"message":"Internal server error"}`
+  for a valid JWT whose user no longer exists.
+- Public anonymous traffic endpoints stay open.
+- `migrations/` holds the Flyway scripts (V1..V29 and `beforeMigrate.sql`). Never edit an
+  applied one; checksums are validated against `flyway_schema_history`.
+- Clients send unset fields as explicit `null`; accept that wherever a field is optional.
+- Keep `docs/behaviour.md` in step with the code.
 
 ## Commits
 
-- One commit per slice (or a few, if a slice is large), on `master`, local only. Never push,
-  create a remote, or publish an image.
+- One commit per logical change. Never push, create a remote, or publish an image unless the
+  user asks for it.
 - End each commit message with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

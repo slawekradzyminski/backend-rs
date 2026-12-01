@@ -1,27 +1,26 @@
 # backend-rs
 
-A Rust port of the Awesome Testing backend (`test-secure-backend`, Java 25 / Spring Boot 4.1,
-tag `v3.25.2`). It aims to be a drop-in replacement for the `slawekradzyminski/backend` image:
-same paths, status codes, headers, JSON values, database schema and Flyway history
-(deliberate differences, such as compact JSON in every profile, are listed in `PORTING.md` §9).
+The Awesome Testing backend: the REST API, GraphQL, gRPC inventory service, live traffic feed and
+Ollama proxy behind the awesome-localstack stack, over one PostgreSQL schema. It is published as
+the `slawekradzyminski/backend-rs` image.
 
-- `PORTING.md`: index, slice plan and verification results.
-- `docs/contract/`: the observable contract of the Java backend.
-- `docs/java-vs-rust.md`: size, image, memory, CPU and latency against the Java services.
+- `docs/behaviour.md`: the behaviour clients rely on, the compatibility names that stay, and
+  the intentional course behaviour.
 - `AGENTS.md`: conventions and the checks to run.
 
 ## Run
 
 ```bash
-# A PostgreSQL 16 database; configuration uses the Java backend's env vars and profiles.
+# A PostgreSQL 16 database; profiles and env vars as in docs/behaviour.md.
 SPRING_PROFILES_ACTIVE=local \
 SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:20432/testdb \
 cargo run --release
 ```
 
-The binary listens on `server.port` (4001 with every profile) and ignores JVM arguments such
-as `-Xmx384m`. The image (`docker build -t backend-rs:local .`) runs as uid 10001 in `/app`,
-writes `logs/application.log` and carries bash for the Compose `/dev/tcp` healthcheck.
+The binary listens on `server.port` (4001 with every profile) and ignores command arguments
+(older Compose files pass `-Xmx384m`). The image (`docker build -t backend-rs:local .`) runs as
+uid 10001 in `/app`, writes `logs/application.log` and carries bash for the Compose `/dev/tcp`
+healthcheck.
 
 ## Check
 
