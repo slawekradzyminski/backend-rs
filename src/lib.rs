@@ -20,6 +20,7 @@ pub mod grpc;
 pub(crate) mod internal;
 pub(crate) mod json;
 pub mod jwt;
+pub(crate) mod llm;
 pub mod logging;
 pub(crate) mod metrics;
 pub(crate) mod mfa;

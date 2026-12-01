@@ -28,13 +28,14 @@ pub(crate) enum Caller {
     Warehouse,
     Payment,
     Notification,
+    Llm,
 }
 
-use Caller::{Notification, Payment, Warehouse};
+use Caller::{Llm, Notification, Payment, Warehouse};
 
 /// `InternalApiConfig.internalRoutes`, first full match wins; other paths are the warehouse's.
 static ROUTES: LazyLock<Vec<(Regex, &'static [Caller])>> = LazyLock::new(|| {
-    let rules: [(&str, &'static [Caller]); 7] = [
+    let rules: [(&str, &'static [Caller]); 9] = [
         (r"/internal/v1/orders/\d+/payment", &[Payment]),
         (r"/internal/v1/orders/\d+", &[Warehouse, Payment]),
         (
@@ -45,6 +46,8 @@ static ROUTES: LazyLock<Vec<(Regex, &'static [Caller])>> = LazyLock::new(|| {
         (r"/internal/v1/webhooks/export", &[Notification]),
         (r"/internal/v1/inventory/(levels|export)", &[Warehouse]),
         (r"/internal/v1/orders/by-reservation/[^/]+", &[Warehouse]),
+        (r"/internal/v1/llm/.*", &[Llm]),
+        (r"/internal/v1/traffic/records", &[Llm]),
     ];
     rules
         .into_iter()
@@ -94,6 +97,7 @@ impl ServiceTokenGuard {
             (Warehouse, &tokens.warehouse),
             (Payment, &tokens.payment),
             (Notification, &tokens.notification),
+            (Llm, &tokens.llm),
         ] {
             if !crate::validation::is_blank(token) {
                 digests.push((caller, Sha256::digest(token.as_bytes()).into()));
@@ -214,6 +218,7 @@ mod tests {
             warehouse: "w".into(),
             payment: "  ".into(),
             notification: "n".into(),
+            llm: "".into(),
         });
         assert_eq!(guard.check(&[Payment], Some(b"w")), Decision::Disabled);
         assert_eq!(guard.check(&[Warehouse], None), Decision::Rejected);
@@ -230,6 +235,7 @@ mod tests {
             warehouse: "w-token".into(),
             payment: "p-token".into(),
             notification: "".into(),
+            llm: "".into(),
         })
     }
 
@@ -325,6 +331,7 @@ mod tests {
             warehouse: " w ".into(),
             payment: "".into(),
             notification: "".into(),
+            llm: "".into(),
         });
         assert_eq!(padded.check(&[Warehouse], Some(b" w ")), Decision::Accepted);
         assert_eq!(padded.check(&[Warehouse], Some(b"w")), Decision::Rejected);

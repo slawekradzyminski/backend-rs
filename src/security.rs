@@ -107,6 +107,16 @@ pub(crate) async fn authenticate(
     let Some(token) = bearer_token(headers) else {
         return Ok(Principal::Anonymous);
     };
+    authenticate_token(jwt, pool, token).await
+}
+
+/// [`authenticate`] of a bearer token's value; llm-service asks for it through
+/// `POST /internal/v1/llm/introspect` ([`crate::llm`]).
+pub(crate) async fn authenticate_token(
+    jwt: &JwtKeys,
+    pool: &PgPool,
+    token: &str,
+) -> Result<Principal, AuthFailure> {
     let claims = jwt.verify(token).ok_or(AuthFailure::InvalidToken)?;
     // `getSubject` throws RequiredTypeException; no subject is a user that is not found.
     let Some(Ok(subject)) = claims.subject else {

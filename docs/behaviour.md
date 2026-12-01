@@ -93,6 +93,12 @@ a product a cart references is `409 Product is referenced by existing data`.
   WebSocket), which every supported browser uses.
 - **Swagger UI** lists the backend, payment, warehouse and notification
   service documents.
+- **llm-service** (`LLM_SERVICE_TOKEN`; blank turns it off) serves `/api/v1/ollama/*` behind
+  the gateway and reads through `/internal/v1/llm/*`: token introspection (this backend's
+  `JwtTokenFilter` decision, so revocation and the deleted-user 500 stay exact), the effective
+  system prompts, and the products its tool functions show. It sends the traffic record of each
+  exchange to `POST /internal/v1/traffic/records`, which stores it as if captured here. The
+  backend's own Ollama endpoints stay mapped for stacks without llm-service.
 - **Unordered lists**: `GET /api/v1/users`, a cart's items and the items inside a page of
   orders have no `ORDER BY`; clients must not depend on their order.
 - **Connection pool**: at most 10 connections, opened on demand; a request waits at most 5 s
