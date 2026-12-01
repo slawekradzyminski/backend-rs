@@ -16,6 +16,10 @@ listed in HEADERS and the body bytes are diffed after the allow-listed normalisa
              no history) on each side and compare again (slice 1).
 
   --seed     also compare the rows the start-up seeding wrote (slice 2), per profile.
+  --record   after a run with no difference, write each case's accepted answer (Rust's, equal to
+             Java's or an allow-listed difference) to tests/golden/<profile>.json.
+  --golden   Rust only, no Java image: each case's answer is compared with its recorded one
+             (tests/golden). Rust is the baseline; re-record only for a reviewed behaviour change.
   --cross    also run the slice 2 cross-checks: a shared JWT_SIGNING_KEY on both sides, tokens
              issued by one side used on the other, a Java bcrypt hash and Java refresh token rows
              used by Rust.
@@ -66,9 +70,10 @@ import warehouse_mock  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-JAVA_IMAGE = os.environ.get("JAVA_IMAGE", "bc90224a5839")
+JAVA_IMAGE = os.environ.get("JAVA_IMAGE", "slawekradzyminski/backend:3.25.2@sha256:"
+                            "bc90224a5839472ac6a8ae4daa90fb7dbca985d8afcb8285162a6e8208ac1014")
 RUST_IMAGE = os.environ.get("RUST_IMAGE")
-RUST_BINARY = os.environ.get("RUST_BINARY", os.path.join(ROOT, "target", "release", "backend-rs"))
+RUST_BINARY = os.path.abspath(os.environ.get("RUST_BINARY", os.path.join(ROOT, "target", "release", "backend-rs")))
 PROFILES = [p for p in os.environ.get(
     "PROFILES", "local,aitesters,local+server,local:ratelimit,local:mfaratelimit,local:emailretry").split(",") if p]
 KEEP = "--keep" in sys.argv
@@ -80,6 +85,20 @@ if CROSS and "local:sharedkey" not in PROFILES:
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
 # CASE_FILES=20-mfa-reset-email.json limits the run to some case files.
 CASE_FILES = [f for f in os.environ.get("CASE_FILES", "").split(",") if f]
+RECORD = "--record" in sys.argv
+GOLDEN = "--golden" in sys.argv
+if GOLDEN and (RECORD or SCHEMA or CROSS):
+    raise SystemExit("--golden replays recorded answers; --record, --schema and --cross need the Java image")
+# The sides a run starts: both for parity, Rust alone against the recorded answers.
+SIDES = ("rust",) if GOLDEN else ("java", "rust")
+GOLDEN_DIR = os.path.join(ROOT, "tests", "golden")
+if GOLDEN and "PROFILES" not in os.environ:
+    # Every recorded profile.
+    PROFILES = []
+    for file_name in sorted(os.listdir(GOLDEN_DIR)) if os.path.isdir(GOLDEN_DIR) else []:
+        if file_name.endswith(".json"):
+            with open(os.path.join(GOLDEN_DIR, file_name)) as handle:
+                PROFILES.append(json.load(handle)["profile"])
 PREFIX = "backend-rs-parity"
 NETWORK = f"{PREFIX}-net"
 PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104,
@@ -87,7 +106,8 @@ PORTS = {"java": 20101, "rust": 20102, "rust-db": 20103, "java-db": 20104,
          "rust-grpc": 20109}
 GRPC_PROBE = os.environ.get("GRPC_PROBE", os.path.join(ROOT, "target", "debug", "examples", "grpc_probe"))
 # The Ollama mock both backends stream from (slice 10).
-OLLAMA_IMAGE = os.environ.get("OLLAMA_IMAGE", "ee7f04672ea8")
+OLLAMA_IMAGE = os.environ.get("OLLAMA_IMAGE", "slawekradzyminski/ollama-mock-rs:1.1.0@sha256:"
+                              "ee7f04672ea8c4f37b871979e8647e074cdc2517152cff76cdc7fd0037135fc6")
 # One deterministic warehouse-service stock ledger per side (warehouse_mock.py).
 LEDGERS = {"java": warehouse_mock.Ledger(""), "rust": warehouse_mock.Ledger("")}
 POSTGRES_IMAGE = "postgres:16.14-bookworm"
@@ -450,6 +470,76 @@ def normalise(body):
     return body
 
 
+def canonical(value):
+    """A comparable value as stored in a golden file, with the harness's equality: dict key order
+    ignored, numbers by value (1, 1.0 and 1.00 alike), bytes as base64."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, decimal.Decimal)):
+        number = decimal.Decimal(str(value)) if isinstance(value, float) else decimal.Decimal(value)
+        if number == number.to_integral_value():
+            return {"$n": str(int(number))}
+        return {"$n": format(number.normalize(), "f")}
+    if isinstance(value, bytes):
+        import base64
+        return {"$b": base64.b64encode(value).decode()}
+    if isinstance(value, dict):
+        return {str(key): canonical(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [canonical(item) for item in value]
+    return {"$repr": repr(value)}
+
+
+# A recorded answer above this size (Swagger UI bundles, OpenAPI documents) is kept as a hash.
+GOLDEN_INLINE_LIMIT = 64 * 1024
+
+
+def stored(value):
+    """The recorded form of an answer: its canonical value, or a hash of it when large."""
+    encoded = canonical(value)
+    text = json.dumps(encoded, sort_keys=True, ensure_ascii=False)
+    if len(text) > GOLDEN_INLINE_LIMIT:
+        return {"$sha256": hashlib.sha256(text.encode()).hexdigest(), "$size": len(text)}
+    return encoded
+
+
+def golden_path(profile):
+    return os.path.join(GOLDEN_DIR, re.sub(r"[^A-Za-z0-9_-]", "_", profile) + ".json")
+
+
+RECORDED = {}   # profile -> {key: canonical answer}
+EXPECTED = {}   # profile -> {key: canonical answer} (--golden)
+KEYS = {}       # profile -> {case name: times seen}, for repeated names
+
+
+def case_key(profile, name):
+    seen = KEYS.setdefault(profile, {})
+    seen[name] = seen.get(name, 0) + 1
+    return name if seen[name] == 1 else f"{name}#{seen[name]}"
+
+
+MISSING = object()
+
+
+def KEYS_RUN(profile):  # noqa: N802 - the keys the profile's run produced
+    return [f"{name}#{n}" if n > 1 else name for name, count in KEYS.get(profile, {}).items()
+            for n in range(1, count + 1)]
+
+
+def judge(profile, key, seen):
+    """(same, reference label, reference, actual) for one case: Java against Rust, or (--golden)
+    the recorded answer against Rust. --record keeps Rust's answer."""
+    actual = seen["rust"]
+    if GOLDEN:
+        expected = EXPECTED.get(profile, {}).get(key, MISSING)
+        if expected is MISSING:
+            return False, "golden", "<not recorded>", actual
+        return stored(actual) == expected, "golden", expected, stored(actual)
+    if RECORD:
+        RECORDED.setdefault(profile, {})[key] = stored(actual)
+    return seen["java"] == actual, "java", seen["java"], actual
+
+
 VARS = {"java": {}, "rust": {}}
 TOTP_STEPS = {"java": {}, "rust": {}}
 
@@ -502,65 +592,73 @@ def db_container(side):
 
 def run_db_case(profile, case):
     name = f"{profile}:{case['name']}"
+    key = case_key(profile, case["name"])
     # "wait": rows written in the background (traffic flushes) may still be on their way; the
-    # query is read again until both sides agree or the wait is over.
+    # query is read again until the answers agree or the wait is over.
     deadline = time.time() + case.get("wait", 0)
     while True:
-        seen = {side: psql(db_container(side), substitute(side, case["db"])) for side in ("java", "rust")}
-        if seen["java"] == seen["rust"] or time.time() >= deadline:
+        seen = {side: psql(db_container(side), substitute(side, case["db"])) for side in SIDES}
+        if GOLDEN:
+            same, label, reference, actual = judge(profile, key, seen)
+        else:
+            same = seen["java"] == seen["rust"]
+        if same or time.time() >= deadline:
             break
         time.sleep(0.25)
-    same = seen["java"] == seen["rust"]
+    same, label, reference, actual = judge(profile, key, seen)
     results.append((name, same))
     if same:
-        print(f"same {name}: {len(seen['java'].splitlines())} rows")
+        print(f"same {name}: {len(seen['rust'].splitlines())} rows")
         return
     failures.append(name)
     print(f"DIFF {name}: {case['db']}")
-    java_rows, rust_rows = seen["java"].splitlines(), seen["rust"].splitlines()
-    for index in range(max(len(java_rows), len(rust_rows))):
-        java_row = java_rows[index] if index < len(java_rows) else "<none>"
+    reference_rows = reference.splitlines() if isinstance(reference, str) else [repr(reference)]
+    rust_rows = seen["rust"].splitlines()
+    for index in range(max(len(reference_rows), len(rust_rows))):
+        reference_row = reference_rows[index] if index < len(reference_rows) else "<none>"
         rust_row = rust_rows[index] if index < len(rust_rows) else "<none>"
-        if java_row != rust_row:
-            print(f"  row {index} java: {java_row}"[:1500])
+        if reference_row != rust_row:
+            print(f"  row {index} {label}: {reference_row}"[:1500])
             print(f"  row {index} rust: {rust_row}"[:1500])
 
 
 def run_ledger_case(profile, case):
     """The requests each backend sent to its ledger since the last such case."""
     name = f"{profile}:{case['name']}"
+    key = case_key(profile, case["name"])
     # Stock commands go out in the background after their commit: wait (up to 10 s) until each
     # side has none left, so a call does not land on one side of the snapshot only.
-    for side in ("java", "rust"):
+    for side in SIDES:
         for _ in range(40):
             if psql(db_container(side), "SELECT count(*) FROM stock_command_outbox "
                                         "WHERE status <> 'DONE'").strip() == "0":
                 break
             time.sleep(0.25)
     seen = {}
-    for side in ("java", "rust"):
+    for side in SIDES:
         with LEDGERS[side].lock:
             seen[side] = sorted(json.dumps(entry, sort_keys=True) for entry in LEDGERS[side].log)
             LEDGERS[side].log = []
-    same = seen["java"] == seen["rust"]
+    same, label, reference, actual = judge(profile, key, seen)
     results.append((name, same))
     if same:
-        print(f"same {name}: {len(seen['java'])} ledger calls")
+        print(f"same {name}: {len(seen['rust'])} ledger calls")
         return
     failures.append(name)
     print(f"DIFF {name}")
-    print(f"  java: {seen['java']!r}"[:3000])
-    print(f"  rust: {seen['rust']!r}"[:3000])
+    print(f"  {label}: {reference!r}"[:3000])
+    print(f"  rust: {actual!r}"[:3000])
 
 
 def run_grpc_case(profile, case):
     """One gRPC call per side through the probe (examples/grpc_probe.rs): status code,
     description, response message and whether the trailers carry x-correlation-id."""
     name = f"{profile}:{case['name']}"
+    key = case_key(profile, case["name"])
     if case.get("wait"):
         time.sleep(case["wait"])
     seen = {}
-    for side in ("java", "rust"):
+    for side in SIDES:
         metadata = {key: substitute(side, value) for key, value in case.get("metadata", {}).items()}
         if "auth" in case:
             metadata["authorization"] = "Bearer " + str(VARS[side].get(case["auth"], ""))
@@ -581,15 +679,15 @@ def run_grpc_case(profile, case):
             except (ValueError, KeyError, TypeError, IndexError):
                 VARS[side][var] = ""
         seen[side] = result
-    same = seen["java"] == seen["rust"]
+    same, label, reference, actual = judge(profile, key, seen)
     results.append((name, same))
     if same:
-        print(f"same {name}: {seen['java'].get('code')}")
+        print(f"same {name}: {seen['rust'].get('code')}")
         return
     failures.append(name)
     print(f"DIFF {name}: {case['grpc']} {case.get('request')}")
-    print(f"  java: {seen['java']!r}"[:2000])
-    print(f"  rust: {seen['rust']!r}"[:2000])
+    print(f"  {label}: {reference!r}"[:2000])
+    print(f"  rust: {actual!r}"[:2000])
 
 
 def run_case(profile, case):
@@ -603,15 +701,16 @@ def run_case(profile, case):
         run_ledger_case(profile, case)
         return
     if "ledger_mode" in case:
-        for side in ("java", "rust"):
+        for side in SIDES:
             LEDGERS[side].mode = case["ledger_mode"]
         if "method" not in case:
             return
     name = f"{profile}:{case['name']}"
+    key = case_key(profile, case["name"])
     seen = {}
     if case.get("wait"):
         time.sleep(case["wait"])
-    for side in ("java", "rust"):
+    for side in SIDES:
         if "totp" in case:
             set_totp(side, case["totp"])
         for statement in case.get("sql", []):
@@ -677,13 +776,12 @@ def run_case(profile, case):
         seen[side] = {"status": status,
                       "headers": picked_headers(raw_headers, headers.get("X-Request-Id")),
                       "body": comparable(normalise(content), case.get("exact", False))}
-    java, rust = seen["java"], seen["rust"]
-    same = java == rust
+    same, label, reference, actual = judge(profile, key, seen)
     results.append((name, same))
     if same:
-        print(f"same {name}: {java['status']}")
+        print(f"same {name}: {seen['rust']['status']}")
         return
-    if case["name"] in ALLOWED:
+    if not GOLDEN and case["name"] in ALLOWED:
         print(f"allowed {name}: {ALLOWED[case['name']]}")
         return
     failures.append(name)
@@ -693,10 +791,13 @@ def run_case(profile, case):
         os.makedirs(os.environ["PARITY_DUMP"], exist_ok=True)
         with open(os.path.join(os.environ["PARITY_DUMP"], name.replace("/", "_") + ".json"), "w") as out:
             json.dump(seen, out, indent=1, default=repr)
-    for key in ("status", "headers", "body"):
-        if java[key] != rust[key]:
-            print(f"  java {key}: {java[key]!r}"[:2000])
-            print(f"  rust {key}: {rust[key]!r}"[:2000])
+    if not isinstance(reference, dict):
+        print(f"  {label}: {reference!r}"[:2000])
+        return
+    for part in ("status", "headers", "body"):
+        if reference.get(part) != actual.get(part):
+            print(f"  {label} {part}: {reference.get(part)!r}"[:2000])
+            print(f"  rust {part}: {actual.get(part)!r}"[:2000])
 
 
 def case_runs_in(case, profile):
@@ -736,8 +837,8 @@ def compare_seed(profile):
     # The seeded INITIAL_STOCK commands go out right after start-up; wait for the first attempt.
     for _ in range(40):
         pending = [psql(db_container(side), "SELECT count(*) FROM stock_command_outbox "
-                        "WHERE status = 'PENDING' AND attempts = 0").strip() for side in ("java", "rust")]
-        if pending == ["0", "0"]:
+                        "WHERE status = 'PENDING' AND attempts = 0").strip() for side in SIDES]
+        if all(count == "0" for count in pending):
             break
         time.sleep(0.5)
     for table, query in SEED_QUERIES.items():
@@ -1022,26 +1123,34 @@ def main():
     if not RUST_IMAGE and not os.path.exists(RUST_BINARY):
         raise SystemExit(f"build the binary first (cargo build --release) or set RUST_IMAGE: {RUST_BINARY}")
     cases = [case for case in load_cases() if ONLY is None or case["name"] == ONLY]
-    for side in ("java", "rust"):
+    if GOLDEN:
+        for profile in PROFILES:
+            if not os.path.exists(golden_path(profile)):
+                raise SystemExit(f"no recorded answers for {profile}: {golden_path(profile)} (run --record)")
+            with open(golden_path(profile)) as handle:
+                EXPECTED[profile] = json.load(handle)["cases"]
+    for side in SIDES:
         warehouse_mock.serve(PORTS[f"{side}-ledger"], LEDGERS[side])
     try:
         for index, profile in enumerate(PROFILES):
             cleanup()
-            for side in ("java", "rust"):
+            for side in SIDES:
                 LEDGERS[side].reset()
                 LEDGERS[side].token = profile_env(profile, "").get("BACKEND_SERVICE_TOKEN",
                                                                     "local-backend-token" if profile.startswith("local") else "")
             docker("network", "create", NETWORK)
             docker("run", "-d", "--name", f"{PREFIX}-ollama", "--network", NETWORK, "--network-alias", "ollama-mock",
                    "-p", f"127.0.0.1:{PORTS['ollama']}:11434", OLLAMA_IMAGE)
-            start_postgres("java-db", PORTS["java-db"])
+            if "java" in SIDES:
+                start_postgres("java-db", PORTS["java-db"])
             start_postgres("rust-db", PORTS["rust-db"])
-            start_java(profile, "java-db")
+            if "java" in SIDES:
+                start_java(profile, "java-db")
             start_rust(profile, "rust-db", PORTS["rust-db"])
             started = time.time()
-            for side in ("java", "rust"):
+            for side in SIDES:
                 wait_healthy(side)
-            print(f"== profile {profile}: both healthy after {time.time() - started:.0f}s")
+            print(f"== profile {profile}: {' and '.join(SIDES)} healthy after {time.time() - started:.0f}s")
             VARS["java"].clear()
             VARS["rust"].clear()
             TOTP_STEPS["java"].clear()
@@ -1051,6 +1160,13 @@ def main():
             for case in cases:
                 if case_runs_in(case, profile):
                     run_case(profile, case)
+            if GOLDEN and not ONLY and not CASE_FILES:
+                # A recorded case no longer run is a deleted check: re-record to drop it.
+                unrun = sorted(set(EXPECTED[profile]) - set(KEYS_RUN(profile)))
+                for key in unrun:
+                    results.append((f"{profile}:{key}", False))
+                    failures.append(f"{profile}:{key}")
+                    print(f"DIFF {profile}:{key}: recorded but not run")
             if CROSS and profile == "local:sharedkey":
                 cross_checks()
                 mfa_cross_checks()
@@ -1066,11 +1182,26 @@ def main():
             stop_rust()
             cleanup()
     same = sum(1 for _, ok in results if ok)
-    print(f"\n{same}/{len(results)} checks identical")
+    print(f"\n{same}/{len(results)} checks identical" + (" to the recorded answers" if GOLDEN else ""))
     if failures:
         print("FAILED: " + ", ".join(failures))
+        if RECORD:
+            print("nothing recorded: the run had differences")
         sys.exit(1)
-    print("PARITY OK")
+    if RECORD:
+        os.makedirs(GOLDEN_DIR, exist_ok=True)
+        for profile, answers in RECORDED.items():
+            if ONLY or CASE_FILES:
+                # A partial run updates its cases and keeps the others.
+                if os.path.exists(golden_path(profile)):
+                    with open(golden_path(profile)) as handle:
+                        answers = {**json.load(handle)["cases"], **answers}
+            with open(golden_path(profile), "w") as out:
+                json.dump({"profile": profile, "java_image": JAVA_IMAGE, "cases": answers}, out,
+                          indent=1, sort_keys=True, ensure_ascii=False)
+                out.write("\n")
+            print(f"recorded {len(answers)} answers: {os.path.relpath(golden_path(profile), ROOT)}")
+    print("GOLDEN OK" if GOLDEN else "PARITY OK")
 
 
 if __name__ == "__main__":

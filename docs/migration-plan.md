@@ -45,12 +45,11 @@ No Rust repo measures coverage yet.
 
 | Step | What | Done when |
 | --- | --- | --- |
-| B1 | **Freeze the oracle into golden tests** (before A6). Record each parity case's normalised Java answer (status, headers that matter, body by value, db rows) as fixtures under `tests/golden/`. A Rust integration test replays the cases against the Rust router on a disposable Postgres and compares, with no Java image. Fixtures change only through `UPDATE_GOLDEN=1` and a reviewed diff. Same for each sidecar's parity tooling | `cargo test` covers every parity case with no Java image; backend first (largest), then warehouse, notification, payment |
+| B1 (**done for backend-rs, 2026-12-01**) | **Freeze the oracle into golden tests** (before A6). `scripts/parity/run.py --record` stores each parity case's accepted answer (status, headers that matter, body by value, db rows, ledger calls, gRPC results; answers over 64 KiB as a SHA-256) in `tests/golden/<profile>.json`; `--golden` replays them against Rust alone. CI's `golden` job runs it on every change. A behaviour change is a reviewed diff of `tests/golden/`. Next: the same for each sidecar's parity tooling | Every parity case runs in CI with no Java image; backend done, then warehouse, notification, payment |
 | B2 | **Behaviour unit tests where the logic lives**, ported from the Java test classes by behaviour, not by structure. Pure logic first: money, tax, coupons, loyalty and gift-card arithmetic; validation and Jackson-compatible errors; JWT, refresh families, TOTP and secret encryption; the traffic sanitizer; rate limiting; outbox and relay retries; webhook signing and retries; the stock dispatcher; GraphQL limits; the firewall | A generated matrix maps each Java test class to a Rust test, a golden case, or "not applicable" (Spring plumbing), with no unmapped rows |
 | B3 | **Coverage** with `cargo-llvm-cov` in CI, reported per module | A floor per repo, raised as B2 lands |
 | B4 | **Switch the reference:** the parity harness becomes an optional tool; CI gates on golden tests, unit tests and coverage; a behaviour change is a reviewed golden diff, not a diff against Java | `PORTING.md` and each AGENTS.md describe Rust as the baseline |
 
 Order and rough size:
-- **B1 for backend-rs:** about a day; the harness already normalises and compares.
 - **B1 for the sidecars:** half a day each.
 - **B2 per repo:** warehouse (largest gap) first, then backend, notification and payment.

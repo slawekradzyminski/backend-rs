@@ -21,6 +21,12 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
+- Behaviour baseline: `python3 scripts/parity/run.py --golden --seed` replays every parity case
+  against Rust alone and compares it with its recorded answer in `tests/golden/` (CI's `golden`
+  job; build `cargo build --bin backend-rs --example grpc_probe` first and pass
+  `RUST_BINARY=target/debug/backend-rs`). A difference is a behaviour change: fix the code, or,
+  when the change is intended, re-record (`--record` against the Java image, or edit the recorded
+  answer) and review the diff of `tests/golden/` in the same commit.
 - Use the toolchain pinned in `rust-toolchain.toml` (rustup). Homebrew's `rust` formula
   shadows rustup and ignores that file; on macOS run cargo with
   `PATH=/opt/homebrew/opt/rustup/bin:$PATH`.
