@@ -335,4 +335,38 @@ mod tests {
         assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
         std::fs::remove_dir_all(&base).unwrap();
     }
+
+    #[test]
+    fn unknown_date_patterns_fall_back_to_logbacks_iso_form() {
+        assert_eq!(date_format(""), "%Y-%m-%d %H:%M:%S%.3f");
+        assert_eq!(date_format("%d [%thread]"), "%Y-%m-%d %H:%M:%S%.3f");
+        // Only a leading conversion counts.
+        assert_eq!(
+            date_format("[%thread] %d{HH:mm:ss.SSS}"),
+            "%Y-%m-%d %H:%M:%S%.3f"
+        );
+    }
+
+    #[test]
+    fn levels_are_padded_to_five_and_messages_kept_verbatim() {
+        assert_eq!(
+            plain_line("d", "t", "WARN", None, "l", "line 1\nline 2"),
+            "d [t] WARN  [,] l - line 1\nline 2"
+        );
+        assert_eq!(
+            plain_line("d", "t", "ERROR", None, "l", ""),
+            "d [t] ERROR [,] l - "
+        );
+    }
+
+    #[test]
+    fn ecs_lines_without_ids_have_no_id_fields_and_escape_text() {
+        let line = ecs_line("ts", "main", "WARN", None, "l", "tab\tand \u{1F600}");
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["message"], "tab\tand \u{1F600}");
+        assert_eq!(parsed["log"]["level"], "WARN");
+        assert!(parsed.get("traceId").is_none());
+        assert!(parsed.get("requestId").is_none());
+        assert!(line.ends_with(r#""ecs":{"version":"8.11"}}"#));
+    }
 }

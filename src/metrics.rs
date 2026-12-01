@@ -719,4 +719,110 @@ mod tests {
             "/actuator/health/**"
         );
     }
+
+    #[test]
+    fn java_doubles_switch_to_scientific_at_the_jdk_bounds() {
+        assert_eq!(java_double(-0.0), "0.0");
+        assert_eq!(java_double(-2.5), "-2.5");
+        assert_eq!(java_double(0.001), "0.001");
+        assert_eq!(java_double(0.000_999), "9.99E-4");
+        assert_eq!(java_double(9_999_999.0), "9999999.0");
+        assert_eq!(java_double(-12_345_678.0), "-1.2345678E7");
+        assert_eq!(java_double(1e21), "1.0E21");
+    }
+
+    #[test]
+    fn outcomes_group_status_classes() {
+        assert_eq!(outcome(101), "INFORMATIONAL");
+        assert_eq!(outcome(200), "SUCCESS");
+        assert_eq!(outcome(299), "SUCCESS");
+        assert_eq!(outcome(304), "REDIRECTION");
+        assert_eq!(outcome(404), "CLIENT_ERROR");
+        assert_eq!(outcome(499), "CLIENT_ERROR");
+        assert_eq!(outcome(500), "SERVER_ERROR");
+        assert_eq!(outcome(599), "SERVER_ERROR");
+        assert_eq!(outcome(99), "SERVER_ERROR");
+    }
+
+    #[test]
+    fn unknown_methods_share_one_label() {
+        assert_eq!(method_label(&Method::GET), "GET");
+        assert_eq!(method_label(&Method::CONNECT), "CONNECT");
+        assert_eq!(
+            method_label(&Method::from_bytes(b"PROPFIND").unwrap()),
+            "OTHER"
+        );
+        assert_eq!(method_label(&Method::from_bytes(b"get").unwrap()), "OTHER");
+    }
+
+    #[test]
+    fn label_values_are_escaped() {
+        assert_eq!(label_text(&[]), "");
+        assert_eq!(
+            label_text(&[("a", "x".into()), ("b", r#"q"u\o"#.into())]),
+            r#"{a="x",b="q\"u\\o"}"#
+        );
+    }
+
+    #[test]
+    fn swagger_paths_without_a_handler_are_grouped() {
+        assert_eq!(
+            uri_label(None, "/swagger-ui/index.html", 200, true),
+            "/swagger-ui/**"
+        );
+        assert_eq!(
+            uri_label(
+                Some("/swagger-ui/{file}"),
+                "/swagger-ui/index.html",
+                304,
+                false
+            ),
+            "/swagger-ui/**"
+        );
+        assert_eq!(uri_label(None, "/x", 500, true), "UNKNOWN");
+    }
+
+    #[test]
+    fn requests_are_counted_per_method_status_and_template() {
+        let metrics = Metrics::default();
+        let mut found = Response::new(axum::body::Body::empty());
+        found
+            .extensions_mut()
+            .insert(RouteTemplate("/api/v1/products/{id}".into()));
+        metrics.record(
+            &Method::GET,
+            "/api/v1/products/1",
+            &found,
+            Duration::from_millis(30),
+        );
+        metrics.record(
+            &Method::GET,
+            "/api/v1/products/2",
+            &found,
+            Duration::from_millis(10),
+        );
+        let mut missing = Response::new(axum::body::Body::empty());
+        *missing.status_mut() = StatusCode::NOT_FOUND;
+        missing.extensions_mut().insert(crate::traffic::Unmatched);
+        metrics.record(&Method::POST, "/nope", &missing, Duration::from_millis(5));
+        let http = metrics.http.lock().unwrap();
+        assert_eq!(http.len(), 2);
+        let products = http
+            .get(&HttpKey {
+                method: "GET",
+                outcome: "SUCCESS",
+                status: 200,
+                uri: "/api/v1/products/{id}".into(),
+            })
+            .unwrap();
+        assert_eq!(products.count, 2);
+        assert!((products.sum - 0.04).abs() < 1e-9);
+        assert!((products.max - 0.03).abs() < 1e-9);
+        assert!(http.contains_key(&HttpKey {
+            method: "POST",
+            outcome: "CLIENT_ERROR",
+            status: 404,
+            uri: "/**".into(),
+        }));
+    }
 }
