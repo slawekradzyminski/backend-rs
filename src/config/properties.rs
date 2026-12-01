@@ -378,4 +378,147 @@ mod tests {
         ]));
         assert_eq!(profiles, ["graphql", "grpc", "docker", "server"]);
     }
+
+    #[test]
+    fn iso_durations_cover_fractions_and_reject_junk() {
+        let ms = |text| parse_duration(text, Unit::Millis);
+        assert_eq!(ms("+PT1S"), Some(Duration::from_secs(1)));
+        assert_eq!(ms("PT1,25S"), Some(Duration::from_millis(1250)));
+        assert_eq!(ms("PT0.000000001S"), Some(Duration::from_nanos(1)));
+        assert_eq!(ms("PT1H1M1S"), Some(Duration::from_secs(3661)));
+        assert_eq!(ms(" PT2M "), Some(Duration::from_mins(2)));
+        for bad in [
+            "PT0.0000000001S",
+            "P1DT",
+            "PT1S1H",
+            "PTS",
+            "PT.5S",
+            "P1W",
+            "PT1X",
+            "P-1D",
+            "PT1H2",
+        ] {
+            assert_eq!(ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn simple_durations_take_units_case_insensitively() {
+        let ms = |text| parse_duration(text, Unit::Millis);
+        assert_eq!(ms("+5s"), Some(Duration::from_secs(5)));
+        assert_eq!(ms("5S"), Some(Duration::from_secs(5)));
+        assert_eq!(ms("2d"), Some(Duration::from_hours(48)));
+        assert_eq!(ms("250MS"), Some(Duration::from_millis(250)));
+        assert_eq!(ms("7ns"), Some(Duration::from_nanos(7)));
+        assert_eq!(ms("0"), Some(Duration::ZERO));
+        assert_eq!(ms("1.5s"), None);
+        assert_eq!(ms("5 s"), None);
+        assert_eq!(ms("s"), None);
+        let huge = format!("{}d", u64::MAX);
+        assert_eq!(ms(&huge), None);
+        assert_eq!(ms("99999999999999999999"), None);
+    }
+
+    #[test]
+    fn sizes_take_spaces_bytes_and_refuse_overflow() {
+        assert_eq!(parse_size(" 1 GB "), Some(1 << 30));
+        assert_eq!(parse_size("3B"), Some(3));
+        assert_eq!(parse_size("1TB"), Some(1 << 40));
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("KB"), None);
+        assert_eq!(parse_size("-1KB"), None);
+        assert_eq!(parse_size("1.5MB"), None);
+        assert_eq!(parse_size(&format!("{}TB", u64::MAX)), None);
+    }
+
+    #[test]
+    fn booleans_take_springs_spellings() {
+        for yes in ["true", "TRUE", " on ", "Yes", "1"] {
+            assert_eq!(parse_bool(yes), Some(true), "{yes}");
+        }
+        for no in ["false", "Off", "NO", "0"] {
+            assert_eq!(parse_bool(no), Some(false), "{no}");
+        }
+        for bad in ["", "2", "y", "enabled"] {
+            assert_eq!(parse_bool(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn lists_split_on_commas_and_drop_blanks() {
+        assert_eq!(split_list(" a , ,b,"), ["a", "b"]);
+        assert_eq!(split_list(""), Vec::<String>::new());
+        assert_eq!(split_list("a b"), ["a b"]);
+        assert_eq!(
+            active_profiles(&env(&[
+                ("SPRING_PROFILES_ACTIVE", "local, docker ,local"),
+                ("SPRING_PROFILES_INCLUDE", "docker"),
+            ])),
+            ["docker", "local"]
+        );
+        assert_eq!(active_profiles(&env(&[])), Vec::<String>::new());
+    }
+
+    #[test]
+    fn typed_getters_name_the_variable_and_target_type() {
+        let props = Properties::new(env(&[
+            ("FLAG", "maybe"),
+            ("BLANK_FLAG", "  "),
+            ("NUMBER", " 42 "),
+            ("BAD_NUMBER", "4x"),
+            ("RATIO", "0.25"),
+            ("WAIT", "later"),
+            ("SIZE", "lots"),
+            ("NAMES", "a,b"),
+        ]));
+        assert_eq!(
+            props.boolean("FLAG", false).unwrap_err().0,
+            "FLAG=maybe: not a valid boolean"
+        );
+        assert!(props.boolean("BLANK_FLAG", true).unwrap());
+        assert!(!props.boolean("MISSING", false).unwrap());
+        assert_eq!(props.int::<i32>("NUMBER", 0).unwrap(), 42);
+        assert_eq!(props.int::<u16>("MISSING", 7).unwrap(), 7);
+        assert_eq!(
+            props.int::<i32>("BAD_NUMBER", 0).unwrap_err().0,
+            "BAD_NUMBER=4x: not a valid i32"
+        );
+        assert!((props.float("RATIO", 1.0).unwrap() - 0.25).abs() < f64::EPSILON);
+        assert_eq!(
+            props.float("FLAG", 1.0).unwrap_err().0,
+            "FLAG=maybe: not a valid double"
+        );
+        assert_eq!(
+            props.duration("WAIT", "1s").unwrap_err().0,
+            "WAIT=later: not a valid java.time.Duration"
+        );
+        assert_eq!(
+            props.duration("MISSING", "1s").unwrap(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            props.duration_in("MISSING", "3", Unit::Seconds).unwrap(),
+            Duration::from_secs(3)
+        );
+        assert!(
+            props
+                .size("SIZE", "1KB")
+                .unwrap_err()
+                .0
+                .ends_with("not a valid org.springframework.util.unit.DataSize")
+        );
+        assert_eq!(props.list("NAMES", "").unwrap(), ["a", "b"]);
+        assert_eq!(props.optional("MISSING").unwrap(), None);
+        assert_eq!(props.string("MISSING", "dflt").unwrap(), "dflt");
+        assert!(!props.has_profile("local"));
+    }
+
+    #[test]
+    fn an_empty_environment_value_is_still_set() {
+        let props = Properties::new(env(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("OLLAMA_BASE_URL", ""),
+        ]));
+        assert_eq!(props.get("OLLAMA_BASE_URL").unwrap(), Some(String::new()));
+    }
 }

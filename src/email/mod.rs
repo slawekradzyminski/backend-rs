@@ -694,4 +694,137 @@ mod tests {
         let back = EmailDto::from_json(&email.to_json()).unwrap();
         assert_eq!(back, email);
     }
+
+    fn bound(json: &str) -> ApiResult<EmailDto> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        bind(&body::read_object(&headers, json.as_bytes()).unwrap())
+    }
+
+    const VALID: &str = r#""to":"a@example.com","subject":"Hi","message":"Body""#;
+
+    #[test]
+    fn backoff_starts_at_a_minute_and_caps_at_an_hour() {
+        assert_eq!(backoff(0), chrono::Duration::minutes(1));
+        assert_eq!(backoff(-5), chrono::Duration::minutes(1));
+        assert_eq!(backoff(2), chrono::Duration::minutes(2));
+        assert_eq!(backoff(6), chrono::Duration::minutes(32));
+        assert_eq!(backoff(i32::MAX), chrono::Duration::hours(1));
+    }
+
+    #[test]
+    fn truncation_counts_utf16_units() {
+        assert_eq!(truncate(""), "");
+        assert_eq!(truncate(&"x".repeat(1000)), "x".repeat(1000));
+        let emoji = "\u{1F600}".repeat(500);
+        assert_eq!(truncate(&emoji), emoji);
+        let cut = truncate(&"\u{1F600}".repeat(501));
+        assert_eq!(cut.encode_utf16().count(), 1000);
+    }
+
+    #[test]
+    fn a_valid_email_binds_with_template_and_properties() {
+        let email = bound(&format!(
+            r#"{{{VALID},"template":"PAYMENT_RECEIVED","properties":{{"b":"2","a":null,"b":"3"}},"extra":1}}"#
+        ))
+        .unwrap();
+        assert_eq!(email.to.as_deref(), Some("a@example.com"));
+        assert_eq!(email.template.as_deref(), Some("PAYMENT_RECEIVED"));
+        // A repeated key keeps its first position and takes its last value.
+        assert_eq!(
+            email.properties,
+            vec![
+                ("b".to_owned(), Some("3".to_owned())),
+                ("a".to_owned(), None)
+            ]
+        );
+        let by_ordinal = bound(&format!(r#"{{{VALID},"template":0}}"#)).unwrap();
+        assert_eq!(by_ordinal.template.as_deref(), Some(TEMPLATES[0]));
+        let null = bound(&format!(r#"{{{VALID},"template":null,"properties":null}}"#)).unwrap();
+        assert_eq!(null.template, None);
+        assert_eq!(null.properties, Vec::new());
+    }
+
+    #[test]
+    fn unknown_templates_and_bad_property_types_are_refused() {
+        let allowed = format!("Must be one of: {}", TEMPLATES.join(", "));
+        for template in ["\"generic\"", "99", "-1", "1.0", "true", "\"\""] {
+            assert_eq!(
+                bound(&format!(r#"{{{VALID},"template":{template}}}"#)).unwrap_err(),
+                body::mismatch("template", &allowed),
+                "{template}"
+            );
+        }
+        assert_eq!(
+            bound(&format!(r#"{{{VALID},"properties":[]}}"#)).unwrap_err(),
+            body::mismatch("properties", "Invalid value")
+        );
+        assert_eq!(
+            bound(&format!(r#"{{{VALID},"properties":{{"n":1}}}}"#)).unwrap_err(),
+            body::mismatch("properties.n", "Must be a string")
+        );
+        assert_eq!(
+            bound(r#"{"to":5}"#).unwrap_err(),
+            body::mismatch("to", "Must be a string")
+        );
+    }
+
+    #[test]
+    fn recipient_subject_and_message_are_validated() {
+        let ApiError::Validation(errors) = bound("{}").unwrap_err() else {
+            panic!("expected validation errors");
+        };
+        let fields: Vec<&str> = errors.iter().map(|(field, _)| field.as_str()).collect();
+        assert!(fields.contains(&"to"), "{errors:?}");
+        assert!(fields.contains(&"subject"), "{errors:?}");
+        assert!(fields.contains(&"message"), "{errors:?}");
+        let ApiError::Validation(errors) =
+            bound(r#"{"to":"not-an-email","subject":"s","message":"m"}"#).unwrap_err()
+        else {
+            panic!("expected validation errors");
+        };
+        assert_eq!(
+            errors,
+            vec![("to".to_owned(), "Invalid email format".to_owned())]
+        );
+    }
+
+    #[test]
+    fn stored_payloads_tolerate_missing_and_mistyped_fields() {
+        let email =
+            EmailDto::from_json(r#"{"to":"x","subject":1,"properties":{"a":"1","b":2}}"#).unwrap();
+        assert_eq!(email.to.as_deref(), Some("x"));
+        assert_eq!(email.subject, None);
+        assert_eq!(
+            email.properties,
+            vec![
+                ("a".to_owned(), Some("1".to_owned())),
+                ("b".to_owned(), None)
+            ]
+        );
+        assert_eq!(EmailDto::from_json("[]"), None);
+        assert_eq!(EmailDto::from_json("not json"), None);
+    }
+
+    #[test]
+    fn descriptions_print_like_lombok() {
+        let email = EmailDto {
+            to: Some("a@b.c".into()),
+            subject: None,
+            message: Some("m".into()),
+            template: Some("GENERIC".into()),
+            properties: vec![("k".into(), Some("v".into())), ("n".into(), None)],
+        };
+        assert_eq!(
+            email.describe(),
+            "EmailDto(to=a@b.c, subject=null, message=m, template=GENERIC, properties={k=v, n=null})"
+        );
+        assert_eq!(
+            email.to_json(),
+            r#"{"to":"a@b.c","subject":null,"message":"m","template":"GENERIC","properties":{"k":"v","n":null}}"#
+        );
+    }
 }
