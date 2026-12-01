@@ -1,18 +1,18 @@
 //! warehouse-service owns the stock ledger; the backend keeps `products.stock_quantity` as a
-//! projection of it (`docs/contract/protocols.md`, `INVENTORY_OWNERSHIP_CONTRACT.md`).
+//! projection of it (`INVENTORY_OWNERSHIP_CONTRACT.md` in awesome-localstack).
 //!
-//! * [`ledger`]: the HTTP client of `/internal/v1/stock` (`StockLedgerClient`).
-//! * The outbox (`StockCommandOutbox`): `INITIAL_STOCK` and `DELETE` commands written in the
+//! * [`ledger`]: the HTTP client of `/internal/v1/stock`.
+//! * The outbox: `INITIAL_STOCK` and `DELETE` commands written in the
 //!   transaction of the product change, table `stock_command_outbox`.
-//! * The dispatcher (`StockCommandDispatcher`): sends due commands right after the commit that
+//! * The dispatcher: sends due commands right after the commit that
 //!   wrote them, every `warehouse.stock-commands.retry-interval` (after the initial delay), and
 //!   a new product's command before the create response ([`Stock::send_now`]). Rows are claimed
 //!   with `FOR UPDATE SKIP LOCKED` and a one-minute lease; the HTTP call runs with no
 //!   transaction open; the outcome is written in another short transaction.
-//! * The projection (`StockProjection`): applies a level only when its ledger version is newer.
+//! * The projection: applies a level only when its ledger version is newer.
 //!
 //! A level that takes a product from 0 to more is reported to the caller, which queues the
-//! back-in-stock notifications (`StockReplenishedEvent`) after its commit.
+//! back-in-stock notifications after its commit.
 
 pub(crate) mod ledger;
 
@@ -104,7 +104,7 @@ async fn record(
 
 /// `StockProjection.apply` on a product the transaction locks: `None` for an unknown product or
 /// a level that is not newer, otherwise whether the product came back in stock (0 to more,
-/// Java's `StockReplenishedEvent`, which the caller queues after commit). Only a changed
+/// a replenishment event, which the caller queues after commit). Only a changed
 /// quantity writes the row (version and `updated_at` move exactly when the stock does).
 pub(crate) async fn apply_level(
     conn: &mut PgConnection,
@@ -177,7 +177,7 @@ pub(crate) struct Stock {
     retry_interval: Duration,
     initial_delay: Duration,
     abandoned_async: bool,
-    /// Background dispatches run on Java's `app-scheduler` pool of 4 threads: at most 4 at once,
+    /// Background dispatches run at most 4 at once,
     /// the rest queue. Unbounded, a burst of commits floods warehouse-service's small pool.
     scheduler: tokio::sync::Semaphore,
 }

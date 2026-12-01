@@ -1,4 +1,4 @@
-//! The live traffic feed (`WebSocketConfig`, `TrafficWebSocketAuthorizationInterceptor`): STOMP
+//! The live traffic feed: STOMP
 //! over `SockJS` at `/api/v1/ws-traffic`, as the frontend's `sockjs-client` and `@stomp/stompjs`
 //! use it.
 //!
@@ -10,7 +10,7 @@
 //!   (or `/topic/traffic` with legacy public access), and binds the session to the user. A refusal
 //!   is an `ERROR` frame and the connection closes. Events arrive as `MESSAGE` frames.
 //!
-//! Spring's other `SockJS` transports (xhr-streaming, polling, iframes) are not offered: every
+//! The other `SockJS` transports (xhr-streaming, polling, iframes) are not offered: every
 //! browser the frontend supports opens the WebSocket transport.
 
 use std::time::Duration;
@@ -65,7 +65,7 @@ pub(crate) fn routes(routes: &mut Routes) {
         );
 }
 
-/// `SockJS` `info`: WebSocket available; Spring's default asks for the session cookie.
+/// `SockJS` `info`: WebSocket available, session cookie requested.
 async fn info() -> Response {
     let entropy: u32 = rand::rng().random();
     let body = format!(
@@ -84,7 +84,7 @@ async fn info() -> Response {
     response
 }
 
-/// An upgrade, or Spring's answer to a plain GET of a WebSocket endpoint.
+/// An upgrade, or the answer to a plain GET of a WebSocket endpoint.
 async fn upgrade(state: AppState, request: axum::extract::Request, sockjs: bool) -> Response {
     let (mut parts, _) = request.into_parts();
     match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {

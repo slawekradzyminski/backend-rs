@@ -1,23 +1,23 @@
-//! One declaration per endpoint: its method, its path, the access rule of `WebSecurityConfig`
-//! that guards it, and its handler ([`Routes::route`]). The table built from those declarations
-//! answers both Spring MVC's questions (which mappings match a path: 404, 405 with `Allow`,
-//! `OPTIONS`) and Spring Security's (which URL rule applies: [`RouteTable::access`]), so a route
-//! and its rule cannot drift apart.
+//! One declaration per endpoint: its method, its path, the access rule that guards it, and its
+//! handler ([`Routes::route`]). The table built from those declarations answers both routing
+//! questions (which mappings match a path: 404, 405 with `Allow`, `OPTIONS`) and the security
+//! question (which URL rule applies: [`RouteTable::access`]), so a route and its rule cannot
+//! drift apart.
 //!
-//! Spring evaluates the URL rules in `WebSecurityConfig`'s order, first match wins. The table
-//! reproduces that order from the declarations:
+//! URL rules are evaluated in a fixed order, first match wins. The table derives that order
+//! from the declarations:
 //!
 //! 1. [`Access::Public`] rules, any method (`ALLOWED_ENDPOINTS`, the API docs, `/internal/**`
 //!    which `ServiceTokenFilter` guards), and [`Access::PublicMethod`] rules for their method only
 //!    (`GET /api/v1/graphiql`);
 //! 2. rules declared for any method (the `/actuator/**` and `/api/v1/admin/**` prefixes);
-//! 3. method rules: patterns without variables before patterns with variables (Java lists
-//!    `PUT /api/v1/users/chat-system-prompt` before `PUT /api/v1/users/{username}`), each group
+//! 3. method rules: patterns without variables before patterns with variables
+//!    (`PUT /api/v1/users/chat-system-prompt` before `PUT /api/v1/users/{username}`), each group
 //!    in declaration order;
 //! 4. anything else: authenticated.
 //!
 //! [`Routes::rule`] declares a rule without a handler, for paths whose handlers are conditional
-//! (actuator exposure) or belong to slices that are not ported yet: Java guards them all the same.
+//! (actuator exposure): they are guarded whether or not a handler is mounted.
 
 use axum::Router;
 use axum::handler::Handler;
@@ -30,7 +30,7 @@ use crate::security::{path_matches, path_variables};
 /// The URL rule of a route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
-    /// `permitAll()` for every method on the path (Java's `ALLOWED_ENDPOINTS` are method-less).
+    /// Open for every method on the path (`ALLOWED_ENDPOINTS` are method-less).
     Public,
     /// `permitAll()` for the declared method only.
     PublicMethod,
@@ -40,8 +40,8 @@ pub(crate) enum Access {
     Admin,
     /// The `{username}` itself or an administrator (`@webSecurity.isSelfOrAdmin`).
     AdminOrSelf,
-    /// `/internal/**`: `permitAll()` for Spring Security; `ServiceTokenFilter` checks the token
-    /// before the chain runs.
+    /// `/internal/**`: open to the URL rules; the service-token filter checks the token before
+    /// they run.
     ServiceToken,
 }
 
@@ -66,7 +66,7 @@ impl Access {
     }
 }
 
-/// One Spring MVC mapping (or, unmounted, a URL rule only): a path pattern in Spring syntax
+/// One mapping (or, unmounted, a URL rule only): a path pattern in Ant-style syntax
 /// (`{var}`, trailing `/**`), its method (`None`: any), its access rule.
 #[derive(Debug, Clone)]
 struct Mapping {
@@ -82,8 +82,8 @@ pub(crate) struct RouteTable {
     mappings: Vec<Mapping>,
 }
 
-/// An axum path (`{*rest}` is Spring's `/**`) as a Spring pattern.
-fn spring_pattern(axum_path: &str) -> String {
+/// An axum path (`{*rest}` becomes `/**`) as an Ant-style pattern.
+fn path_pattern(axum_path: &str) -> String {
     match axum_path.find("/{*") {
         Some(index) => format!("{}/**", &axum_path[..index]),
         None => axum_path.to_owned(),
@@ -194,11 +194,11 @@ impl Routes {
         T: 'static,
     {
         let filter = MethodFilter::try_from(method.clone()).expect("a standard HTTP method");
-        // The declared pattern travels with the response, as Spring's best-matching pattern
-        // does, for the `uri` label of the HTTP server metrics.
-        let template: std::sync::Arc<str> = spring_pattern(path).into();
+        // The declared pattern travels with the response for the `uri` label of the HTTP
+        // server metrics.
+        let template: std::sync::Arc<str> = path_pattern(path).into();
         self.table.mappings.push(Mapping {
-            pattern: spring_pattern(path),
+            pattern: path_pattern(path),
             method: Some(method.clone()),
             access,
             mounted: true,
@@ -220,7 +220,7 @@ impl Routes {
 
     /// Declares a URL rule without a handler (`methods` empty: every method).
     pub(crate) fn rule(&mut self, methods: &[Method], path: &str, access: Access) -> &mut Self {
-        let pattern = spring_pattern(path);
+        let pattern = path_pattern(path);
         if methods.is_empty() {
             self.table.mappings.push(Mapping {
                 pattern: pattern.clone(),
@@ -241,7 +241,7 @@ impl Routes {
     }
 
     /// The router and the table. A literal path also gets the handlers of the variable patterns
-    /// that match it for the methods it does not declare itself (Spring falls back to
+    /// that match it for the methods it does not declare itself (the API falls back to
     /// `/api/v1/users/{username}` for `GET /api/v1/users/signin`; axum would answer 405).
     pub(crate) fn build(self) -> (Router<AppState>, RouteTable) {
         let mut paths: Vec<String> = Vec::new();
@@ -262,11 +262,11 @@ impl Routes {
             for (_, _, handler) in self.handlers.iter().filter(|(p, _, _)| p == path) {
                 method_router = method_router.merge(handler.clone());
             }
-            let pattern = spring_pattern(path);
+            let pattern = path_pattern(path);
             if !has_variables(&pattern) {
                 let mut added: Vec<&Method> = Vec::new();
                 for (other, method, handler) in &self.handlers {
-                    let other_pattern = spring_pattern(other);
+                    let other_pattern = path_pattern(other);
                     if other != path
                         && has_variables(&other_pattern)
                         && path_matches(&other_pattern, path)
@@ -302,8 +302,8 @@ mod tests {
 
     #[test]
     fn the_table_unions_methods_in_declaration_order() {
-        // Spring registers one mapping per handler method; the Java image answers
-        // `PATCH /api/v1/users/signin` with `Allow: GET,POST,PUT,DELETE`.
+        // One mapping per handler; `PATCH /api/v1/users/signin` is answered with
+        // `Allow: GET,POST,PUT,DELETE`.
         let mut routes = Routes::new();
         routes
             .route(
@@ -341,7 +341,7 @@ mod tests {
             table.access(&Method::GET, "/actuator/prometheus").0,
             Rule::PermitAll
         );
-        // The public path wins for every method, as in Java.
+        // The public path wins for every method.
         assert_eq!(
             table.access(&Method::DELETE, "/api/v1/users/signin").0,
             Rule::PermitAll
@@ -387,10 +387,10 @@ mod tests {
     }
 
     #[test]
-    fn axum_catch_alls_become_spring_double_stars() {
-        assert_eq!(spring_pattern("/actuator/{*rest}"), "/actuator/**");
-        assert_eq!(spring_pattern("/a/{id}/b"), "/a/{id}/b");
-        assert_eq!(spring_pattern("/"), "/");
+    fn axum_catch_alls_become_double_stars() {
+        assert_eq!(path_pattern("/actuator/{*rest}"), "/actuator/**");
+        assert_eq!(path_pattern("/a/{id}/b"), "/a/{id}/b");
+        assert_eq!(path_pattern("/"), "/");
         assert!(has_variables("/a/{id}"));
         assert!(has_variables("/a/**"));
         assert!(!has_variables("/a/b"));

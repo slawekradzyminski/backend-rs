@@ -1,13 +1,13 @@
-//! Error responses in every shape the Java backend produces (`docs/contract/rest.md` 1.3/1.4):
+//! Error responses in every shape the API documents:
 //!
 //! 1. `ErrorDto` `{"message": ...}`;
 //! 2. the validation map `{"field": "message", ...}`;
 //! 3. the argument error `{"error": ...}`;
-//! 4. the security filter's hand-written text block (`ErrorResponseDefinition`), always
+//! 4. the security filter's hand-written text block, always
 //!    `{\n    "message": "<msg>"\n}\n`, not escaped, `application/json;charset=UTF-8`;
-//! 5. Spring Boot's `/error` body `{"timestamp","status","error","path"}`.
+//! 5. the `/error` body `{"timestamp","status","error","path"}`.
 //!
-//! Tomcat's own HTML error page is here too, for requests rejected before Spring sees them.
+//! The HTML error page is here too, for requests rejected before routing.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -30,7 +30,7 @@ pub(crate) const INTERNAL_ERROR: &str = "Internal server error";
 pub(crate) const DATABASE_UNAVAILABLE: &str = "Database unavailable";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
-/// A Jackson-printed `application/json` response.
+/// An `application/json` response.
 pub(crate) fn response<T: Serialize + ?Sized>(status: StatusCode, body: &T) -> Response {
     with_type(status, APPLICATION_JSON, json::to_bytes(body).into())
 }
@@ -66,9 +66,8 @@ pub(crate) fn argument(message: &str) -> Response {
     response(StatusCode::BAD_REQUEST, &ArgumentError { error: message })
 }
 
-/// Spring Boot's `/error` body. Boot 4 ignores the `server.error.include-*` properties the
-/// profiles still set, so `message` never appears (observed under `local`, which sets
-/// `include-message: always`).
+/// The `/error` body. It never carries `message`, whatever the `server.error.include-*`
+/// settings say (they are accepted for compatibility and have no effect).
 #[must_use]
 pub(crate) fn boot_error(status: StatusCode, path: &str) -> Response {
     #[derive(Serialize)]
@@ -95,7 +94,7 @@ fn with_type(status: StatusCode, content_type: &'static str, body: Body) -> Resp
     response
 }
 
-/// Whether Spring's `/error` mapping picks `errorHtml` (`produces = text/html`): the caller's
+/// Whether the `/error` answer is the HTML page: the caller's
 /// most preferred media range (highest quality, first on a tie) is `text/html`.
 #[must_use]
 pub(crate) fn prefers_html(headers: &axum::http::HeaderMap) -> bool {
@@ -123,7 +122,7 @@ pub(crate) fn prefers_html(headers: &axum::http::HeaderMap) -> bool {
     best.is_some_and(|(_, range)| range == "text/html")
 }
 
-/// Spring Boot's Whitelabel error page (`BasicErrorController.errorHtml`, no message).
+/// The HTML ("Whitelabel") error page, no message.
 #[must_use]
 pub(crate) fn whitelabel(status: StatusCode) -> Response {
     let created = chrono::Utc::now().format("%a %b %d %H:%M:%S UTC %Y");
@@ -139,8 +138,8 @@ pub(crate) fn whitelabel(status: StatusCode) -> Response {
     response
 }
 
-/// The text block of `ErrorResponseDefinition.sendErrorResponse`. The message is inserted as is
-/// (no JSON escaping), exactly like Java's `String.formatted`.
+/// The security filter's text block. The message is inserted as is (no JSON escaping); every
+/// message it carries is a fixed text.
 #[must_use]
 pub(crate) fn filter_body(message: &str) -> String {
     format!("{{\n    \"message\": \"{message}\"\n}}\n")
@@ -171,11 +170,11 @@ pub(crate) fn tomcat_error(status: StatusCode) -> Response {
     response
 }
 
-/// What a handler can fail with, rendered by the pipeline in the profile's JSON style (the
-/// variants mirror the Java exception handlers of `rest.md` 1.4).
+/// What a handler can fail with, rendered by the pipeline (one variant per documented error
+/// shape).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApiError {
-    /// `CustomException(message, status)`: Jackson `ErrorDto`.
+    /// A message with a status: `ErrorDto`.
     Custom(StatusCode, String),
     /// `MethodArgumentNotValidException`: the validation map, already in output order.
     Validation(Vec<(String, String)>),
@@ -183,13 +182,13 @@ pub(crate) enum ApiError {
     Unreadable(String, String),
     /// `IllegalArgumentException` and argument conversion errors: `{"error": ...}`.
     Argument(String),
-    /// `UserNotFoundException` outside the user controllers' advice: Spring's `/error` body.
+    /// A user lookup that fails outside the user endpoints: the `/error` body.
     BootError(StatusCode),
     /// `DataIntegrityViolationException`: 409 `Operation conflicts with existing data`.
     Conflict,
     /// Optimistic or pessimistic locking failure: 409 `Resource was changed concurrently, please retry`.
     Concurrent,
-    /// The database cannot be reached: 503 `Database unavailable` (Jackson, from the advice).
+    /// The database cannot be reached: 503 `Database unavailable` (`ErrorDto`).
     DatabaseUnavailable,
     /// Anything unhandled: `JwtTokenFilter`'s catch-all 500 text block.
     Internal,
@@ -248,7 +247,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-/// The REST edge of [`DomainError`]: the status and body Java's advice gives each case.
+/// The REST edge of [`DomainError`]: the status and body of each case.
 impl From<DomainError> for ApiError {
     fn from(error: DomainError) -> Self {
         match error {
@@ -338,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_filter_body_is_the_java_text_block() {
+    async fn the_filter_body_is_the_fixed_text_block() {
         let response = filter_error(StatusCode::UNAUTHORIZED, UNAUTHORIZED);
         assert_eq!(response.headers()[header::CONTENT_TYPE], FILTER_JSON);
         let body = bytes(response).await;

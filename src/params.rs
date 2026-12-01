@@ -1,14 +1,12 @@
-//! Path variables and query parameters as Spring MVC binds them (`@PathVariable`,
-//! `@RequestParam`): Tomcat's query decoding, Spring's conversions (`NumberUtils.parseNumber`,
-//! `StringToBooleanConverter`, `StringToEnumConverterFactory`) and the 400 bodies of
-//! `ArgumentMismatchMessages` for a value that does not convert.
+//! Path variables and query parameters: query decoding, the conversions to numbers, booleans
+//! and enum constants, and the 400 bodies for a value that does not convert.
 
 use axum::http::Uri;
 
 use crate::error::ApiError;
 use crate::firewall::percent_decode;
 
-/// The decoded query parameters of a request, in order (Tomcat's `getParameterValues`).
+/// The decoded query parameters of a request, in order.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Query {
     pairs: Vec<(String, String)>,
@@ -41,8 +39,7 @@ impl Query {
             .collect()
     }
 
-    /// A `String` parameter: one value as sent, several joined with commas (Spring's
-    /// array-to-string conversion); `None` when absent.
+    /// A `String` parameter: one value as sent, several joined with commas; `None` when absent.
     #[must_use]
     pub(crate) fn string(&self, name: &str) -> Option<String> {
         let values = self.values(name);
@@ -53,8 +50,8 @@ impl Query {
         }
     }
 
-    /// The value a scalar non-string parameter converts (the first one), with Spring's
-    /// `defaultValue` rule: absent or empty means the default.
+    /// The value a scalar non-string parameter converts (the first one); absent or empty means
+    /// the default.
     fn scalar(&self, name: &str) -> Option<&str> {
         let values = self.values(name);
         match values.as_slice() {
@@ -118,7 +115,7 @@ impl Query {
         if value.is_empty() {
             return Ok(None);
         }
-        let trimmed = crate::validation::java_trim(value);
+        let trimmed = crate::validation::trim_controls(value);
         constants
             .iter()
             .find(|constant| **constant == trimmed)
@@ -128,8 +125,8 @@ impl Query {
 }
 
 /// Whether an argument error is a conversion failure of a path or query argument
-/// (`whole_number`, `unknown_constant`, the boolean message), which Spring raises while it
-/// resolves arguments, before the body binder runs.
+/// (`whole_number`, `unknown_constant`, the boolean message), raised while arguments are
+/// resolved, before the body is bound.
 #[must_use]
 pub(crate) fn is_conversion_error(message: &str) -> bool {
     (message.starts_with("Invalid ")
@@ -170,7 +167,7 @@ pub(crate) fn unknown_constant(name: &str, value: &str, constants: &[&str]) -> A
 /// `StringUtils.trimAllWhitespace`: every `Character.isWhitespace` removed.
 fn trim_all_whitespace(text: &str) -> String {
     text.chars()
-        .filter(|c| !crate::validation::java_is_whitespace(*c))
+        .filter(|c| !crate::validation::is_whitespace_char(*c))
         .collect()
 }
 
@@ -228,7 +225,7 @@ pub(crate) fn parse_long(text: &str) -> Option<i64> {
 
 /// `StringToBooleanConverter`: `Ok(None)` for blank, `Err` for anything unknown.
 fn parse_boolean(text: &str) -> Result<Option<bool>, ()> {
-    let value = crate::validation::java_trim(text).to_lowercase();
+    let value = crate::validation::trim_controls(text).to_lowercase();
     match value.as_str() {
         "" => Ok(None),
         "true" | "on" | "yes" | "1" => Ok(Some(true)),
@@ -255,7 +252,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_convert_like_spring() {
+    fn numbers_accept_hex_and_signs() {
         assert_eq!(parse_long("42"), Some(42));
         assert_eq!(parse_long("+42"), Some(42));
         assert_eq!(parse_long("-1"), Some(-1));
@@ -274,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn queries_bind_like_spring() {
+    fn queries_decode_and_join() {
         let uri: Uri = "/x?page=&size=5&size=7&flag=YES&q=a+b&q=c%2Cd&status=%20LOW_STOCK"
             .parse()
             .unwrap();
@@ -333,7 +330,7 @@ mod tests {
     fn whitespace_is_removed_but_unicode_digits_are_not_numbers() {
         assert_eq!(parse_int("\t1\n2\r"), Some(12));
         assert_eq!(parse_int("1\u{2003}2"), Some(12));
-        // A no-break space is not Java whitespace, so it stays and breaks the number.
+        // A no-break space is not whitespace here, so it stays and breaks the number.
         assert_eq!(parse_int("1\u{00A0}"), None);
         assert_eq!(parse_int("\u{0661}"), None);
         assert_eq!(parse_int("１"), None);
@@ -367,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn booleans_take_springs_spellings() {
+    fn booleans_take_on_off_yes_no() {
         for yes in ["true", "TRUE", "on", "Yes", "1", " true "] {
             assert!(
                 query(&format!("f={}", yes.replace(' ', "+")))

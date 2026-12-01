@@ -1,10 +1,9 @@
 //! The commerce schema (`graphql-preview/commerce.graphqls`) and its resolvers
-//! (`CommerceQueryController`, `CommerceMutationController`, `CommerceQueryService`,
-//! `CommerceOrderQueryService`, `CommerceMutationService`, `CommerceViews`, `CommerceAccess`).
+//!.
 //!
-//! Objects are JSON values the resolvers build in the shape of Java's view records; every field
-//! of an object type reads its key from the parent value. Resolver failures are classified as
-//! `CommerceGraphQlConfig.classify` does (code and classification in the extensions).
+//! Objects are JSON values the resolvers build in the shape of the view types; every field of an
+//! object type reads its key from the parent value. Resolver failures carry a code and a
+//! classification in the extensions.
 
 use async_graphql::dynamic::{
     Enum, Field, FieldFuture, FieldValue, InputObject, InputValue, Object, ResolverContext, Schema,
@@ -48,7 +47,7 @@ pub(crate) fn invalid_input() -> Error {
     )
 }
 
-/// An unclassified failure: graphql-java's `INTERNAL_ERROR for <id>`.
+/// An unclassified failure: `INTERNAL_ERROR for <id>`.
 pub(crate) fn internal(detail: &str) -> Error {
     tracing::error!("GraphQL data fetcher failed: {detail}");
     let classification = "INTERNAL_ERROR".to_owned();
@@ -181,20 +180,20 @@ pub(crate) fn validate_page(page: i64, size: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// An `ID` argument as Java's `Long`.
+/// An `ID` argument as an `i64`.
 pub(crate) fn id_argument(ctx: &ResolverContext<'_>, name: &str) -> Result<i64, Error> {
     let value = ctx.args.try_get(name)?;
     match value.as_value() {
-        GqlValue::String(text) => spring_long(text).ok_or_else(invalid_input),
+        GqlValue::String(text) => parse_long_id(text).ok_or_else(invalid_input),
         GqlValue::Number(number) => number.as_i64().ok_or_else(invalid_input),
         _ => Err(invalid_input()),
     }
 }
 
-/// Spring's `String` to `Long` conversion (`NumberUtils.parseNumber` after removing every
-/// whitespace character): hexadecimal with `0x` or `#`, and an empty text is `null`, which no
+/// An id from text (after removing every whitespace character): decimal, or hexadecimal with
+/// `0x` or `#`; an empty text is `null`, which no
 /// lookup finds (0 here: no row has that id).
-fn spring_long(text: &str) -> Option<i64> {
+fn parse_long_id(text: &str) -> Option<i64> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if text.is_empty() {
         return Some(0);
@@ -261,7 +260,7 @@ pub(crate) fn product_view(product: &crate::catalog::Product) -> Value {
         "id": product.id.to_string(),
         "name": product.name,
         "description": product.description,
-        "price": money(crate::money::from_java(&product.price)),
+        "price": money(crate::money::from_scaled(&product.price)),
         "stockQuantity": product.stock_quantity,
         "category": product.category,
         "imageUrl": product.image_url,
@@ -486,7 +485,7 @@ fn resolver(name: &'static str, ty: TypeRef, resolve: Resolve) -> Field {
         match resolve(ctx) {
             FieldFuture::Future(future) => FieldFuture::Future(Box::pin(async move {
                 let result = future.await;
-                // `graphql.datafetcher`: Spring for GraphQL observes the non-trivial fetchers.
+                // `graphql.datafetcher`: the non-trivial fetchers are timed.
                 let error_type = result.as_ref().err().map_or_else(
                     || "NONE".to_owned(),
                     |error| {
@@ -808,7 +807,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn money_and_dates_follow_java() {
+    fn money_and_dates_print_compactly() {
         assert_eq!(money("0.00".parse().unwrap()), "0");
         assert_eq!(money("12.5".parse().unwrap()), "12.50");
         assert_eq!(money("12.345".parse().unwrap()), "12.345");
@@ -943,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn local_date_times_print_like_java() {
+    fn local_date_times_print_iso() {
         let at = |text: &str| {
             local_date_time(NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap())
         };
@@ -970,26 +969,26 @@ mod tests {
     }
 
     #[test]
-    fn ids_convert_like_spring() {
-        assert_eq!(spring_long("42"), Some(42));
-        assert_eq!(spring_long(" 4 2 "), Some(42));
-        assert_eq!(spring_long("+7"), Some(7));
-        assert_eq!(spring_long("-7"), Some(-7));
-        assert_eq!(spring_long("0x1F"), Some(31));
-        assert_eq!(spring_long("#10"), Some(16));
-        assert_eq!(spring_long(""), Some(0));
-        assert_eq!(spring_long("   "), Some(0));
-        assert_eq!(spring_long("abc"), None);
-        assert_eq!(spring_long("1.0"), None);
-        assert_eq!(spring_long("9223372036854775808"), None);
+    fn ids_accept_decimal_and_hex() {
+        assert_eq!(parse_long_id("42"), Some(42));
+        assert_eq!(parse_long_id(" 4 2 "), Some(42));
+        assert_eq!(parse_long_id("+7"), Some(7));
+        assert_eq!(parse_long_id("-7"), Some(-7));
+        assert_eq!(parse_long_id("0x1F"), Some(31));
+        assert_eq!(parse_long_id("#10"), Some(16));
+        assert_eq!(parse_long_id(""), Some(0));
+        assert_eq!(parse_long_id("   "), Some(0));
+        assert_eq!(parse_long_id("abc"), None);
+        assert_eq!(parse_long_id("1.0"), None);
+        assert_eq!(parse_long_id("9223372036854775808"), None);
     }
 
     #[test]
-    #[ignore = "possible bug: spring_long accepts a second sign (`--5` is 5, `0x+1` is 1) and \
+    #[ignore = "possible bug: parse_long_id accepts a second sign (`--5` is 5, `0x+1` is 1) and \
                 refuses Long.MIN_VALUE, unlike NumberUtils.parseNumber"]
     fn ids_refuse_misplaced_signs_and_take_the_minimum() {
-        assert_eq!(spring_long("--5"), None);
-        assert_eq!(spring_long("0x+1"), None);
-        assert_eq!(spring_long("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(parse_long_id("--5"), None);
+        assert_eq!(parse_long_id("0x+1"), None);
+        assert_eq!(parse_long_id("-9223372036854775808"), Some(i64::MIN));
     }
 }

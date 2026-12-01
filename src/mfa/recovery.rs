@@ -34,8 +34,8 @@ pub(crate) fn normalize(submitted: &str) -> String {
     submitted.replace(['-', ' '], "").to_uppercase()
 }
 
-/// The selector and verifier of a submitted code, when it has the right length (Java's
-/// `String.length()`, UTF-16 units).
+/// The selector and verifier of a submitted code, when it has the right length (in UTF-16
+/// units).
 #[must_use]
 pub(crate) fn split(submitted: &str) -> Option<(String, String)> {
     let compact = normalize(submitted);
@@ -53,7 +53,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_have_the_java_shape() {
+    fn codes_have_the_documented_shape() {
         let code = generate_compact();
         assert_eq!(code.len(), RAW_LENGTH);
         assert!(code.bytes().all(|b| ALPHABET.contains(&b)));

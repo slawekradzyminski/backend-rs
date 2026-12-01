@@ -1,7 +1,6 @@
-//! Access tokens (`JwtTokenProvider`): RS256 JWTs signed with the key from
-//! `security.jwt.token.signing-key` (base64 PKCS#8 DER, PEM lines stripped, MIME base64) or an
-//! ephemeral 2048-bit key per start, the RFC 7638 thumbprint as `kid`, and the JWK set served
-//! at `/internal/v1/jwks.json`.
+//! Access tokens: RS256 JWTs signed with the key from `security.jwt.token.signing-key` (base64
+//! PKCS#8 DER, PEM lines stripped, MIME base64) or an ephemeral 2048-bit key per start, the RFC
+//! 7638 thumbprint as `kid`, and the JWK set served at `/internal/v1/jwks.json`.
 //!
 //! Tokens are byte-compatible with jjwt's: header `{"kid":..,"alg":"RS256"}`, claims in builder
 //! order `sub`, `auth` (`[{"authority":"ROLE_X"}]`), `ver`, `iat`, `exp`, compact JSON.
@@ -49,11 +48,11 @@ pub(crate) struct Claims {
     /// `sub`: `None` when absent, `Some(Err(()))` when present but not a string (jjwt then fails
     /// with `RequiredTypeException`, which ends in the filter's 500).
     pub subject: Option<Result<String, ()>>,
-    /// `ver` as Java's `Number.intValue()`, 0 when absent or not a number.
+    /// `ver` truncated to an `i32`, 0 when absent or not a number.
     pub version: i32,
 }
 
-/// Java's `BigInteger.toByteArray` without the sign byte, base64url without padding.
+/// An unsigned big-endian integer without a leading zero byte, base64url without padding.
 fn base64_url(value: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(value)
 }
@@ -263,7 +262,7 @@ impl JwtKeys {
             Some(Value::String(sub)) => Some(Ok(sub.clone())),
             Some(_) => Some(Err(())),
         };
-        let version = claims.get("ver").map_or(0, java_int_value);
+        let version = claims.get("ver").map_or(0, int_value);
         Some(Claims { subject, version })
     }
 
@@ -301,8 +300,8 @@ fn date_millis(value: &Value) -> Option<i128> {
     number.as_f64().map(|seconds| (seconds * 1000.0) as i128)
 }
 
-/// Java's `Number.intValue()` for a JSON number; 0 for anything else.
-fn java_int_value(value: &Value) -> i32 {
+/// A JSON number truncated to an `i32` (wrapping); 0 for anything else.
+fn int_value(value: &Value) -> i32 {
     let Some(number) = value.as_number() else {
         return 0;
     };
@@ -355,11 +354,11 @@ mod tests {
     }
 
     #[test]
-    fn versions_read_like_java_numbers() {
-        assert_eq!(java_int_value(&serde_json::json!(7)), 7);
-        assert_eq!(java_int_value(&serde_json::json!(1.9)), 1);
-        assert_eq!(java_int_value(&serde_json::json!("7")), 0);
-        assert_eq!(java_int_value(&serde_json::json!(4_294_967_297_i64)), 1);
+    fn versions_truncate_to_i32() {
+        assert_eq!(int_value(&serde_json::json!(7)), 7);
+        assert_eq!(int_value(&serde_json::json!(1.9)), 1);
+        assert_eq!(int_value(&serde_json::json!("7")), 0);
+        assert_eq!(int_value(&serde_json::json!(4_294_967_297_i64)), 1);
     }
 
     fn config(key: &str, require: bool) -> JwtConfig {
@@ -380,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_keys_load_like_java() {
+    fn signing_keys_load_from_pkcs8_base64() {
         let encoded = pkcs8_base64(2048);
         let pem = format!(
             "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",

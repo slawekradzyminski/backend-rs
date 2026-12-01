@@ -1,14 +1,12 @@
-//! The synchronous `@EventListener`s of commerce events, run inside the publishing transaction
-//! so a failure rolls the order change back too. Spring runs them in component-scan order,
-//! `service.payment` before `service.tender`:
+//! The synchronous listeners of commerce events, run inside the publishing transaction so a failure
+//! rolls the order change back too. Payment listeners run before tender listeners:
 //!
-//! * `order.created` (`TenderOrderEvents`): the gift card and points REDEEMED ledger rows, now
-//!   that the order has an id.
-//! * `order.cancelled`: the card refund of a captured payment (`OrderCancelledListener`), then
-//!   the gift card and points restored and the earned points revoked (`TenderOrderEvents`).
-//! * `refund.booked`: the refund split card first, then gift card and points
-//!   (`RefundBookedListener`), then the earned points revoked in proportion
-//!   (`TenderOrderEvents`).
+//! * `order.created`: the gift card and points REDEEMED ledger rows, now that the order has an
+//!   id.
+//! * `order.cancelled`: the card refund of a captured payment, then the gift card and points
+//!   restored and the earned points revoked.
+//! * `refund.booked`: the refund split card first, then gift card and points, then the earned
+//!   points revoked in proportion.
 
 use rust_decimal::Decimal;
 use sqlx::PgConnection;

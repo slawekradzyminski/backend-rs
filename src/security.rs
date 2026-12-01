@@ -1,6 +1,6 @@
-//! The Spring Security part of the filter chain (`WebSecurityConfig`, `JwtTokenFilter`):
-//! the caller ([`Principal`]), the URL authorization rules evaluated before any body is read,
-//! and the headers Spring Security and the CORS filter add to every response.
+//! The security part of the filter chain: the caller ([`Principal`]), the URL authorization
+//! rules evaluated before any body is read, and the security and CORS headers added to every
+//! response.
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -165,7 +165,7 @@ impl AuthFailure {
     }
 }
 
-/// Spring's `PathPattern` matching for the patterns the rules use: literal segments, `{var}`
+/// Pattern matching for the patterns the rules use: literal segments, `{var}`
 /// (one non-empty segment) and a trailing `/**` (zero or more segments).
 #[must_use]
 pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {
@@ -233,7 +233,7 @@ pub(crate) fn authorize(
         (_, None) => false,
         (Rule::Admin, Some(user)) => user.is_admin(),
         (Rule::AdminOrSelf, Some(user)) => {
-            // The path variable is matched decoded, as Spring's PathPattern does.
+            // The path variable is matched decoded.
             let decoded = username.and_then(|name| crate::firewall::percent_decode(name, false));
             user.is_admin() || decoded.as_deref() == Some(user.username.as_str())
         }
@@ -247,9 +247,9 @@ pub(crate) fn authorize(
     }
 }
 
-/// The response headers of Spring Security's `HeaderWriterFilter` (cache headers only when the
-/// response has none and is not a 304, so a cached representation stays usable) and the `Vary` headers of the CORS filter (not on `/internal/**`, which
-/// has no CORS configuration).
+/// The security response headers (cache headers only when the response has none and is not a
+/// 304, so a cached representation stays usable) and the `Vary` headers of CORS (not on
+/// `/internal/**`, which has no CORS configuration).
 pub(crate) fn add_headers(response: &mut Response, path: &str) {
     let headers = response.headers_mut();
     if !is_internal_path(path) {
@@ -300,9 +300,8 @@ pub(crate) fn request_base_url(config: &Config, headers: &HeaderMap) -> String {
     }
 }
 
-/// Spring Security's default `LogoutFilter` (left enabled by `WebSecurityConfig`): with CSRF
-/// disabled, GET, POST, PUT and DELETE `/logout` redirect to `/login?logout` before any token is
-/// read. Tomcat makes the location absolute.
+/// The `/logout` endpoint: GET, POST, PUT and DELETE redirect to `/login?logout` before any
+/// token is read, with an absolute location. Existing clients follow it.
 #[must_use]
 pub(crate) fn logout_filter(
     config: &Config,
@@ -323,7 +322,7 @@ pub(crate) fn logout_filter(
     Some(response)
 }
 
-/// What Spring's `CorsFilter` decided before the rest of the chain runs.
+/// What CORS decided before the rest of the chain runs.
 #[derive(Debug)]
 pub(crate) enum Cors {
     /// Go on; these headers go on whatever the request ends with.
@@ -608,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn patterns_match_like_spring() {
+    fn patterns_match_segments_and_double_stars() {
         assert!(path_matches("/actuator/health/**", "/actuator/health"));
         assert!(path_matches("/actuator/health/**", "/actuator/health/"));
         assert!(path_matches("/actuator/health/**", "/actuator/health/a/b"));
@@ -741,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn origin_patterns_follow_spring() {
+    fn origin_patterns_take_wildcards_and_ports() {
         assert!(origin_matches(
             "http://localhost:8081",
             "http://localhost:8081"

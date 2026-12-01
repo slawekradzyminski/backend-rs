@@ -1,12 +1,11 @@
-//! The query and mutation resolvers (`CommerceQueryService`, `CommerceOrderQueryService`,
-//! `CommerceMutationService`): access checks as `CommerceAccess` and `@PreAuthorize`, input
+//! The query and mutation resolvers: access checks as `CommerceAccess` and `@PreAuthorize`, input
 //! validation as `validated(...)`, and the services the REST endpoints use.
 
 use async_graphql::dynamic::{FieldValue, ResolverContext};
 use async_graphql::{Error, Value as GqlValue};
 use serde_json::Value;
 
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 
 use super::schema::{
     api, cart_view, ctx_of, db, domain, id_argument, int_argument, invalid_input,
@@ -25,7 +24,7 @@ fn some(value: Value) -> Resolved<'static> {
     Ok(Some(object(value)))
 }
 
-/// A Java `int` argument (`Int` is 32-bit).
+/// An `Int` argument (32-bit).
 fn int32(ctx: &ResolverContext<'_>, name: &str) -> Result<i32, Error> {
     i32::try_from(int_argument(ctx, name)?).map_err(|_| invalid_input())
 }
@@ -38,7 +37,7 @@ pub(crate) async fn products(ctx: ResolverContext<'_>) -> Resolved<'_> {
     let limit = int_argument(&ctx, "limit")?;
     validate_page(offset, limit)?;
     let category = optional_string(&ctx, "category")?
-        .filter(|category| !java_blank(category))
+        .filter(|category| !is_blank_text(category))
         .map(|category| category.to_lowercase());
     let in_stock = match ctx.args.get("inStockOnly") {
         Some(value) if !value.is_null() => value.boolean()?,
@@ -77,7 +76,7 @@ pub(crate) async fn products(ctx: ResolverContext<'_>) -> Resolved<'_> {
 }
 
 /// `String.isBlank`.
-fn java_blank(text: &str) -> bool {
+fn is_blank_text(text: &str) -> bool {
     text.chars().all(char::is_whitespace)
 }
 
@@ -321,7 +320,7 @@ fn input_int(ctx: &ResolverContext<'_>, input: &str, field: &str) -> Result<Opti
     }
 }
 
-/// Spring's string conversions remove every whitespace character first.
+/// String arguments converted to ids lose every whitespace character first.
 fn without_whitespace(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -367,7 +366,7 @@ pub(crate) async fn update_order_status(ctx: ResolverContext<'_>) -> Resolved<'_
 /// price is a binding failure).
 fn product_fields(ctx: &ResolverContext<'_>) -> Result<crate::catalog::ProductFields, Error> {
     let price = input_string(ctx, "input", "price")?
-        .map(|text| JavaDecimal::parse(&without_whitespace(&text)).ok_or_else(invalid_input))
+        .map(|text| ScaledDecimal::parse(&without_whitespace(&text)).ok_or_else(invalid_input))
         .transpose()?;
     Ok(crate::catalog::ProductFields {
         name: input_string(ctx, "input", "name")?,
@@ -418,8 +417,8 @@ pub(crate) async fn delete_product(ctx: ResolverContext<'_>) -> Resolved<'_> {
     Ok(Some(FieldValue::value(GqlValue::Boolean(deleted))))
 }
 
-/// `UUID.fromString` after Spring removes the whitespace: five dash-separated hex groups.
-fn java_uuid(text: &str) -> Option<uuid::Uuid> {
+/// A UUID after removing the whitespace: five dash-separated hex groups.
+fn uuid_from_text(text: &str) -> Option<uuid::Uuid> {
     let text = without_whitespace(text);
     let parts: Vec<&str> = text.split('-').collect();
     if text.len() > 36 || parts.len() != 5 {
@@ -445,14 +444,14 @@ pub(crate) async fn adjust_inventory(ctx: ResolverContext<'_>) -> Resolved<'_> {
     let delta = input_int(&ctx, "input", "delta")?;
     let reason = input_string(&ctx, "input", "reason")?;
     let request_id = match input_string(&ctx, "input", "requestId")? {
-        Some(text) => Some(java_uuid(&text).ok_or_else(invalid_input)?),
+        Some(text) => Some(uuid_from_text(&text).ok_or_else(invalid_input)?),
         None => None,
     };
     // `@NotNull delta`, `@AssertTrue isDeltaNonZero`, `@NotBlank @Size(max = 500) reason`,
     // `@NotNull requestId`.
     let reason_valid = reason
         .as_deref()
-        .is_some_and(|reason| !java_blank(reason) && reason.encode_utf16().count() <= 500);
+        .is_some_and(|reason| !is_blank_text(reason) && reason.encode_utf16().count() <= 500);
     if delta.is_none_or(|delta| delta == 0) || !reason_valid || request_id.is_none() {
         return Err(invalid_input());
     }
@@ -465,41 +464,41 @@ pub(crate) async fn adjust_inventory(ctx: ResolverContext<'_>) -> Resolved<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::java_uuid;
+    use super::uuid_from_text;
 
     #[test]
-    fn uuids_parse_like_java() {
+    fn uuids_accept_short_groups() {
         assert_eq!(
-            java_uuid("123e4567-e89b-12d3-a456-426614174000").map(|u| u.to_string()),
+            uuid_from_text("123e4567-e89b-12d3-a456-426614174000").map(|u| u.to_string()),
             Some("123e4567-e89b-12d3-a456-426614174000".into())
         );
         assert_eq!(
-            java_uuid("1-2-3-4-5").map(|u| u.to_string()),
+            uuid_from_text("1-2-3-4-5").map(|u| u.to_string()),
             Some("00000001-0002-0003-0004-000000000005".into())
         );
-        assert!(java_uuid("123e4567e89b12d3a456426614174000").is_none());
-        assert!(java_uuid("{123e4567-e89b-12d3-a456-426614174000}").is_none());
+        assert!(uuid_from_text("123e4567e89b12d3a456426614174000").is_none());
+        assert!(uuid_from_text("{123e4567-e89b-12d3-a456-426614174000}").is_none());
     }
 
     #[test]
     fn uuids_take_whitespace_and_short_groups_but_not_long_ones() {
         assert_eq!(
-            java_uuid(" 123e4567-e89b-12d3-a456-426614174000\n").map(|u| u.to_string()),
+            uuid_from_text(" 123e4567-e89b-12d3-a456-426614174000\n").map(|u| u.to_string()),
             Some("123e4567-e89b-12d3-a456-426614174000".into())
         );
-        assert!(java_uuid("1-2-3-4").is_none());
-        assert!(java_uuid("1-2-3-4-5-6").is_none());
-        assert!(java_uuid("1--3-4-5").is_none());
-        assert!(java_uuid("g-2-3-4-5").is_none());
-        assert!(java_uuid(&format!("{}-2-3-4-5", "1".repeat(32))).is_none());
-        assert!(java_uuid("").is_none());
+        assert!(uuid_from_text("1-2-3-4").is_none());
+        assert!(uuid_from_text("1-2-3-4-5-6").is_none());
+        assert!(uuid_from_text("1--3-4-5").is_none());
+        assert!(uuid_from_text("g-2-3-4-5").is_none());
+        assert!(uuid_from_text(&format!("{}-2-3-4-5", "1".repeat(32))).is_none());
+        assert!(uuid_from_text("").is_none());
     }
 
     #[test]
-    fn blanks_and_whitespace_follow_their_java_helpers() {
-        assert!(super::java_blank(""));
-        assert!(super::java_blank(" \t\n"));
-        assert!(!super::java_blank(" x "));
+    fn blanks_and_whitespace() {
+        assert!(super::is_blank_text(""));
+        assert!(super::is_blank_text(" \t\n"));
+        assert!(!super::is_blank_text(" x "));
         assert_eq!(super::without_whitespace(" a b\tc\n"), "abc");
     }
 }

@@ -14,7 +14,7 @@ tower-http = { version = "0.7", features = ["catch-panic"] }
 http-body-util = "0.1"
 serde = { version = "1", features = ["derive"] }
 # arbitrary_precision keeps decimals exact on the way in and out ("10.00" stays 10.00);
-# preserve_order keeps field order as declared, like Jackson.
+# preserve_order keeps field order as declared (clients see the documented order).
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "rust_decimal", "derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -51,15 +51,15 @@ hmac = "0.13"
 sha1 = "0.11"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 aes-gcm = "0.11"
-# ZXing's QR encoder (the same module matrix as the Java image) and zlib's deflate (the same PNG
-# bytes as java.util.zip; built from the bundled source so every platform compresses alike).
+# ZXing's QR encoder and zlib's deflate (built from the bundled source so every platform
+# produces the same PNG bytes).
 rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "encoders", "encoding_rs"] }
 flate2 = { version = "1", default-features = false, features = ["zlib"] }
 libz-sys = { version = "1", default-features = false, features = ["static", "libc"] }
-# The `email` queue on Artemis over AMQP 1.0 (Java uses the core protocol, which no Rust client
-# speaks; the broker's 61616 acceptor also speaks AMQP, as the sibling services use it).
+# The `email` queue and the event topic on Artemis over AMQP 1.0 (the broker's 61616 acceptor
+# speaks AMQP, as the sibling services use it).
 fe2o3-amqp = "0.18"
-# warehouse-service's stock ledger (plain HTTP/1.1, like the JDK client of StockLedgerClient).
+# warehouse-service's stock ledger and webhook deliveries (plain HTTP/1.1).
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
@@ -71,10 +71,10 @@ unsafe_code = "forbid"
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # The library exists for the integration tests of this one binary; its error cases are the
-# HTTP contract, documented in docs/contract rather than on every function.
+# HTTP contract, documented in the OpenAPI document rather than on every function.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-# Configuration binding and the Flyway runner mirror long Java/Flyway routines one to one.
+# Configuration binding and the Flyway runner are long, linear routines.
 too_many_lines = "allow"
 
 # 600 000 PBKDF2 rounds take seconds in an unoptimised build; the tests derive MFA keys.

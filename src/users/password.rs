@@ -1,6 +1,6 @@
-//! `BCryptPasswordEncoder(12)`: `$2a$12$` hashes (Spring's prefix; the Rust crate's default would
-//! be `$2b$`), verification of any `$2a$`, `$2b$` or `$2y$` hash. Both run on the blocking pool:
-//! one hash at strength 12 takes about a quarter of a second.
+//! `BCrypt` at strength 12: `$2a$12$` hashes (the prefix every stored hash has; the crate's default
+//! would be `$2b$`), verification of any `$2a$`, `$2b$` or `$2y$` hash. Both run on the blocking
+//! pool: one hash at strength 12 takes about a quarter of a second.
 
 use std::sync::LazyLock;
 
@@ -60,13 +60,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn hashes_are_2a_and_java_hashes_verify() {
+    async fn hashes_are_2a_and_stored_hashes_verify() {
         let hash = hash("client".into()).await.unwrap();
         assert!(hash.starts_with("$2a$12$"));
-        // Written by the Java image's seed (`client` / `client`).
-        let java = "$2a$12$21S71xm.jMiLuABkozjU.u0vitnauG3ThVvGSTlJ855kYSztcrKaq".to_owned();
-        assert!(matches("client".into(), Some(java.clone())).await);
-        assert!(!matches("client2".into(), Some(java)).await);
+        // A stored seed hash (`client` / `client`).
+        let stored = "$2a$12$21S71xm.jMiLuABkozjU.u0vitnauG3ThVvGSTlJ855kYSztcrKaq".to_owned();
+        assert!(matches("client".into(), Some(stored.clone())).await);
+        assert!(!matches("client2".into(), Some(stored)).await);
         assert!(!matches("x".into(), None).await);
         assert!(!matches("x".into(), Some("plain".into())).await);
     }
@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pattern_is_springs() {
+    fn the_hash_pattern() {
         let valid = format!("$2a$12${}", "a".repeat(53));
         assert!(BCRYPT_PATTERN.is_match(&valid));
         assert!(BCRYPT_PATTERN.is_match(&format!("$2$10${}", "./".repeat(26) + "x")));

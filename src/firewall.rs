@@ -1,12 +1,11 @@
-//! Requests the Java backend refuses before any controller runs, in the order it refuses them
-//! (all observed on the v3.25.2 image):
+//! Requests refused before any handler runs, in the order they are refused:
 //!
-//! 1. **Tomcat** (before every filter, so no `X-Request-Id`): bytes outside `0x21..=0x7E` or one
-//!    of `"<>[\]^`{|}` in the request target, an invalid `%` escape, or an encoded `/`, `\` or
-//!    NUL in the path: 400 with Tomcat's HTML page. `CONNECT`: 501, same page.
-//! 2. **Tomcat after the correlation filter** (`TRACE` is disabled): 405, `Allow: OPTIONS` and
-//!    Spring Boot's `/error` body, without the security headers.
-//! 3. **Spring Security's `StrictHttpFirewall`**: an HTTP method outside the standard seven, a
+//! 1. **Request line** (before every filter, so no `X-Request-Id`): bytes outside `0x21..=0x7E`
+//!    or one of `"<>[\]^`{|}` in the request target, an invalid `%` escape, or an encoded `/`,
+//!    `\` or NUL in the path: 400 with the HTML error page. `CONNECT`: 501, same page.
+//! 2. **After the correlation filter** (`TRACE` is disabled): 405, `Allow: OPTIONS` and the
+//!    `/error` body, without the security headers.
+//! 3. **Strict firewall**: an HTTP method outside the standard seven, a
 //!    path that is not normalised (`//`, `/./`, `/../`, a trailing `/.` or `/..`), `;`, or an
 //!    encoded `.`, `%`, `;`, CR, LF or line/paragraph separator: 400 with the `/error` body,
 //!    `X-Request-Id` but no security headers.
@@ -176,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn tomcat_rejects_what_the_java_image_rejects() {
+    fn the_request_line_check_rejects_unsafe_targets() {
         for bad in [
             "/api/v1/products/%",
             "/api/v1/a%2",

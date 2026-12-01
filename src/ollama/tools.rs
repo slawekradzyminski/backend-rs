@@ -1,6 +1,4 @@
-//! Backend function calling (`OllamaFunctionCallingService`, `OllamaToolRegistry`,
-//! `OllamaToolDefinitionCatalog`, `ProductSnapshotFunctionHandler`,
-//! `ProductCatalogFunctionHandler`).
+//! Backend function calling.
 
 use std::sync::OnceLock;
 
@@ -97,8 +95,8 @@ fn tool_error(name: &str, message: &str) -> Value {
     tool_message(name, serde_json::json!({ "error": message }).to_string())
 }
 
-/// `parseInt` of `list_products` (`Number.intValue`: truncating, like Java).
-#[expect(clippy::cast_possible_truncation, reason = "Number.intValue truncates")]
+/// An integer argument of `list_products`: numbers are truncated toward zero.
+#[expect(clippy::cast_possible_truncation, reason = "arguments truncate")]
 fn int_argument(value: Option<&Value>, default: i32) -> Result<i32, String> {
     match value {
         None | Some(Value::Null) => Ok(default),
@@ -448,7 +446,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arguments_parse_like_java() {
+    fn arguments_truncate() {
         assert_eq!(int_argument(Some(&Value::from(5.9)), 0), Ok(5));
         assert_eq!(int_argument(Some(&Value::String(" 7 ".into())), 0), Ok(7));
         assert!(int_argument(Some(&Value::Bool(true)), 0).is_err());

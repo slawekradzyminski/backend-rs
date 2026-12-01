@@ -1,7 +1,5 @@
-//! VAT (`VatRateController`, `AdminVatRateController`, `CartTaxPreviewController`,
-//! `VatRateService`, `CountryResolver`, `VatCalculator`). Prices are VAT-inclusive: the VAT in
-//! a gross amount is `gross * rate / (100 + rate)`, half-up to cents once, and the net amount
-//! is the rest.
+//! VAT. Prices are VAT-inclusive: the VAT in a gross amount is `gross * rate / (100 + rate)`,
+//! half-up to cents once, and the net amount is the rest.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -18,7 +16,7 @@ use sqlx::{PgConnection, Row};
 use crate::AppState;
 use crate::body;
 use crate::catalog::{local_date_time, local_now};
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::DomainResult;
 use crate::error::{ApiError, ApiResult};
 use crate::money;
@@ -26,7 +24,7 @@ use crate::params::{self, Query};
 use crate::routing::{Access, Routes};
 use crate::security::Principal;
 use crate::users::{caller, json, json_status};
-use crate::validation::{Violations, java_trim};
+use crate::validation::{Violations, trim_controls};
 
 const BASE: &str = "/api/v1/vat-rates";
 const ADMIN_BASE: &str = "/api/v1/admin/vat-rates";
@@ -322,7 +320,7 @@ fn bind_rate(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(String, Decimal)> 
                 v.add("rate", "DecimalMin", RATE_RANGE);
             }
             if value
-                .compare(&JavaDecimal::parse("50.00").expect("a constant decimal"))
+                .compare(&ScaledDecimal::parse("50.00").expect("a constant decimal"))
                 .is_gt()
             {
                 v.add("rate", "DecimalMax", RATE_RANGE);
@@ -334,8 +332,8 @@ fn bind_rate(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(String, Decimal)> 
     }
     v.finish()?;
     Ok((
-        java_trim(&name.unwrap_or_default()).to_owned(),
-        rate.as_ref().map_or(Decimal::ZERO, money::from_java),
+        trim_controls(&name.unwrap_or_default()).to_owned(),
+        rate.as_ref().map_or(Decimal::ZERO, money::from_scaled),
     ))
 }
 
@@ -390,7 +388,7 @@ async fn preview(
 ) -> ApiResult<Response> {
     let username = caller(&principal)?.username.clone();
     let country = Query::of(&uri).string("country").unwrap_or_default();
-    if crate::validation::java_is_blank(&country) {
+    if crate::validation::is_blank(&country) {
         return Err(ApiError::custom(
             StatusCode::BAD_REQUEST,
             "country is required",

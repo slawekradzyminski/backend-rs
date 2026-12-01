@@ -1,5 +1,4 @@
-//! Customer notifications (`CustomerNotificationRequestedEvent`, `CustomerEmailRenderer`,
-//! `NotificationFeedRecorder`, `CommerceNotificationListener`).
+//! Customer notifications.
 //!
 //! A business transaction asks for a customer email with [`request`]. With
 //! `notifications.delivery=email` the email is rendered and queued after the commit, in its own
@@ -25,10 +24,7 @@ const DEFAULT_CURRENCY: &str = "USD";
 
 /// `CustomerNotificationRequestedEvent`. Properties keep the order they were given in.
 #[derive(Debug, Clone)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "the Java record's component names"
-)]
+#[expect(clippy::struct_field_names, reason = "the event's field names")]
 pub(crate) struct Request {
     pub request_id: Option<Uuid>,
     pub username: String,
@@ -295,13 +291,13 @@ fn recipient_name(user: &UserRow) -> String {
     let first = user
         .first_name
         .as_deref()
-        .map_or("", crate::validation::java_trim);
+        .map_or("", crate::validation::trim_controls);
     let last = user
         .last_name
         .as_deref()
-        .map_or("", crate::validation::java_trim);
+        .map_or("", crate::validation::trim_controls);
     let name = format!("{first} {last}");
-    let name = crate::validation::java_trim(&name);
+    let name = crate::validation::trim_controls(&name);
     if name.is_empty() {
         user.username.clone()
     } else {
@@ -529,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_java_texts() {
+    fn renders_the_templates() {
         let email = render(
             &user(),
             "PAYMENT_RECEIVED",
@@ -802,7 +798,7 @@ mod tests {
 
     #[test]
     #[ignore = "possible bug: blank() uses Unicode whitespace, so a no-break space counts as \
-                blank, while Java's String.isBlank keeps it"]
+                blank, while validation::is_blank keeps it"]
     fn a_no_break_space_is_not_blank() {
         assert!(validate("ORDER_DELIVERED", &props(&[("orderId", "\u{00A0}")])).is_ok());
     }

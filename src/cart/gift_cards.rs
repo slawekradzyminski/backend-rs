@@ -1,7 +1,6 @@
-//! Gift cards (`GiftCardService`, `GiftCardCodes`, `GiftCardController`,
-//! `AdminGiftCardController`, `CartGiftCardController`): issuing, disabling, the customers'
-//! balance check and applying a card to the cart. Every balance change writes one
-//! `gift_card_transactions` row. Checkout spends cards ([`debit`]); cancellations and refunds restore them ([`restore`]).
+//! Gift cards: issuing, disabling, the customers' balance check and applying a card to the cart.
+//! Every balance change writes one `gift_card_transactions` row. Checkout spends cards ([`debit`]);
+//! cancellations and refunds restore them ([`restore`]).
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -17,7 +16,7 @@ use sqlx::{PgConnection, Row};
 use crate::AppState;
 use crate::body;
 use crate::catalog::{PageDto, local_date_time, local_now, optional_local_date_time};
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::money;
@@ -26,7 +25,7 @@ use crate::ratelimit::{Client, GIFT_CARD_ENDPOINT};
 use crate::routing::{Access, Routes};
 use crate::security::Principal;
 use crate::users::{caller, json, json_status};
-use crate::validation::{Violations, has_text, java_trim};
+use crate::validation::{Violations, has_text, trim_controls};
 
 const ADMIN_BASE: &str = "/api/v1/admin/gift-cards";
 const LOOKUP_BASE: &str = "/api/v1/gift-cards";
@@ -154,7 +153,7 @@ fn format_pattern() -> &'static Regex {
 
 /// `wellFormed`: the trimmed, upper-cased code, or 400 when it does not look like a code.
 fn well_formed(raw: &str) -> DomainResult<String> {
-    let code = java_trim(raw).to_uppercase();
+    let code = trim_controls(raw).to_uppercase();
     if format_pattern().is_match(&code) {
         Ok(code)
     } else {
@@ -504,7 +503,7 @@ fn bind_issue(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<IssueRequest> {
     match &amount {
         None => v.add("amount", "NotNull", "Gift card amount is required"),
         Some(value) => {
-            let bound = |text| JavaDecimal::parse(text).expect("a constant decimal");
+            let bound = |text| ScaledDecimal::parse(text).expect("a constant decimal");
             if value.compare(&bound("1.00")).is_lt() {
                 v.add("amount", "DecimalMin", AMOUNT_RANGE);
             }
@@ -526,14 +525,14 @@ fn bind_issue(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<IssueRequest> {
         .size_max(255, "Note cannot exceed 255 characters");
     v.finish()?;
     Ok(IssueRequest {
-        amount: money::set_scale(amount.as_ref().map_or(Decimal::ZERO, money::from_java), 2),
+        amount: money::set_scale(amount.as_ref().map_or(Decimal::ZERO, money::from_scaled), 2),
         expires_at,
         recipient: recipient
             .filter(|name| has_text(name))
-            .map(|name| java_trim(&name).to_owned()),
+            .map(|name| trim_controls(&name).to_owned()),
         note: note
             .filter(|text| has_text(text))
-            .map(|text| java_trim(&text).to_owned()),
+            .map(|text| trim_controls(&text).to_owned()),
     })
 }
 

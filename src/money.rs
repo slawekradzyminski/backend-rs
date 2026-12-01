@@ -5,7 +5,7 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Serialize, Serializer};
 
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 
 /// `value.setScale(scale, RoundingMode.HALF_UP)`: rounded, then padded to exactly `scale`.
 #[must_use]
@@ -31,17 +31,17 @@ pub(crate) fn zero_cents() -> Decimal {
     Decimal::new(0, 2)
 }
 
-/// A request value bound by Jackson, as a `Decimal` (validation has bounded its digits).
+/// A request value as a `Decimal` (validation has bounded its digits).
 #[must_use]
-pub(crate) fn from_java(value: &JavaDecimal) -> Decimal {
+pub(crate) fn from_scaled(value: &ScaledDecimal) -> Decimal {
     value
         .to_plain_string()
         .parse::<Decimal>()
         .unwrap_or(Decimal::ZERO)
 }
 
-/// Serialises a `Decimal` as a JSON number with its scale (`20.00`), as Jackson writes a
-/// `BigDecimal` (`rust_decimal` writes strings by default).
+/// Serialises a `Decimal` as a JSON number with its scale (`20.00`); `rust_decimal` writes
+/// strings by default.
 pub(crate) fn number<S: Serializer>(value: &Decimal, serializer: S) -> Result<S::Ok, S::Error> {
     let number: serde_json::Number = value
         .to_string()
@@ -105,12 +105,12 @@ mod tests {
 
     #[test]
     fn request_decimals_convert_through_their_plain_string() {
-        let java = |text: &str| from_java(&JavaDecimal::parse(text).unwrap());
-        assert_eq!(java("12.50").to_string(), "12.50");
-        assert_eq!(java("1E+2").to_string(), "100");
-        assert_eq!(java("-0.01").to_string(), "-0.01");
+        let convert = |text: &str| from_scaled(&ScaledDecimal::parse(text).unwrap());
+        assert_eq!(convert("12.50").to_string(), "12.50");
+        assert_eq!(convert("1E+2").to_string(), "100");
+        assert_eq!(convert("-0.01").to_string(), "-0.01");
         // Out of rust_decimal's range: zero (validation bounds the digits first).
-        assert_eq!(java("1e400"), Decimal::ZERO);
+        assert_eq!(convert("1e400"), Decimal::ZERO);
     }
 
     #[test]

@@ -1,7 +1,5 @@
-//! Product reviews (`ProductReviewController`, `AdminReviewController`, `ReviewService`):
-//! customers who received a product review it once; reviews wait for moderation. An unknown
-//! product is Spring's `/error` 404 here (`ProductNotFoundException` has no advice on these
-//! controllers).
+//! Product reviews: customers who received a product review it once; reviews wait for moderation.
+//! An unknown product is the `/error` 404 here (not the `ErrorDto` the product endpoints use).
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -14,7 +12,7 @@ use sqlx::{PgConnection, Row};
 
 use crate::AppState;
 use crate::body;
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::params::{self, Query};
@@ -218,8 +216,8 @@ fn bind_request(headers: &HeaderMap, bytes: &[u8]) -> ApiResult<(i32, String, St
     v.finish()?;
     Ok((
         rating.unwrap_or_default(),
-        crate::validation::java_trim(&title.unwrap_or_default()).to_owned(),
-        crate::validation::java_trim(&text.unwrap_or_default()).to_owned(),
+        crate::validation::trim_controls(&title.unwrap_or_default()).to_owned(),
+        crate::validation::trim_controls(&text.unwrap_or_default()).to_owned(),
     ))
 }
 
@@ -265,7 +263,7 @@ async fn list(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Ap
 #[serde(rename_all = "camelCase")]
 struct Summary {
     product_id: i64,
-    average_rating: Option<JavaDecimal>,
+    average_rating: Option<ScaledDecimal>,
     review_count: i64,
     distribution: Map<String, Value>,
 }
@@ -311,7 +309,7 @@ async fn summary(
     }
     let body = Summary {
         product_id: id,
-        average_rating: (total > 0).then(|| JavaDecimal::divide_half_up(weighted, total, 1)),
+        average_rating: (total > 0).then(|| ScaledDecimal::divide_half_up(weighted, total, 1)),
         review_count: total,
         distribution,
     };
@@ -402,7 +400,7 @@ async fn create(
     json_status(&headers, StatusCode::CREATED, &review.dto(true))
 }
 
-/// Writes a review as Hibernate flushes it: only when a value changed, then `updated_at` moves.
+/// Writes a review only when a value changed; then `updated_at` moves.
 async fn write_review(
     conn: &mut PgConnection,
     stored: &Review,
@@ -558,8 +556,8 @@ async fn moderate(
         .transpose()?
         .ok_or_else(|| DomainError::NotFound(REVIEW_NOT_FOUND.into()))?;
     let note = note
-        .filter(|n| !crate::validation::java_is_blank(n))
-        .map(|n| crate::validation::java_trim(&n).to_owned());
+        .filter(|n| !crate::validation::is_blank(n))
+        .map(|n| crate::validation::trim_controls(&n).to_owned());
     if decision == Some("REJECTED") && note.is_none() {
         return Err(
             DomainError::Invalid("A note is required when rejecting a review".into()).into(),

@@ -1,5 +1,5 @@
-//! The request and response bodies of the user endpoints (`dto/user`, `dto/systemprompt`,
-//! `dto/email`), with the constraints and messages of the Java classes.
+//! The request and response bodies of the user endpoints (users, system prompts, email), with
+//! their constraints and messages.
 
 use std::sync::LazyLock;
 
@@ -175,7 +175,7 @@ pub(crate) fn mask_email(email: &str) -> String {
     match email.rfind('@') {
         Some(at) if at > 0 => {
             let first = email.chars().next().map_or_default(String::from);
-            // Java's `charAt(0)` is one UTF-16 unit; a supplementary first character is split.
+            // The first UTF-16 unit is kept; a supplementary first character is split.
             let first = if first.chars().next().is_some_and(|c| c.len_utf16() > 1) {
                 "\u{FFFD}".to_owned()
             } else {
@@ -292,7 +292,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn emails_are_masked_like_java() {
+    fn emails_are_masked() {
         assert_eq!(mask_email("alice.smith@yahoo.com"), "a***@yahoo.com");
         assert_eq!(mask_email("@x"), "***");
         assert_eq!(mask_email("none"), "***");
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: mask_recipient keeps a supplementary first character whole; mask_email (and Java's charAt(0)) does not"]
+    #[ignore = "possible bug: mask_recipient keeps a supplementary first character whole; mask_email does not"]
     fn recipients_mask_supplementary_characters_like_emails() {
         assert_eq!(mask_recipient("😀x@x.pl"), mask_email("😀x@x.pl"));
     }

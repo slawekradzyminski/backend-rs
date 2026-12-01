@@ -1,13 +1,13 @@
-//! `@HttpUrl` (`HttpUrlValidator`): null and empty pass; otherwise no whitespace or ISO control
-//! character, a `java.net.URI` that parses, an `http` or `https` scheme (any case) and a host —
+//! `@HttpUrl`: null and empty pass; otherwise no whitespace or ISO control
+//! character, a URI that parses, an `http` or `https` scheme (any case) and a host —
 //! the parsed server host, or the raw registry-based authority when the server parse fails, not
 //! empty and not starting with `:` or `@`.
 //!
-//! The parser below is the part of `java.net.URI.Parser` (RFC 2396 with Java's deviations) an
-//! absolute hierarchical URI goes through; other schemes fail the validator whatever they parse
-//! to. Characters are UTF-16 units, as in Java.
+//! The parser below is an RFC 2396 parser (with the usual relaxations: IPv6 literals, escaped
+//! octets, non-ASCII "other" characters) for absolute hierarchical URIs; other schemes fail the
+//! validator whatever they parse to. Characters are UTF-16 units.
 
-use crate::validation::java_is_whitespace;
+use crate::validation::is_whitespace_char;
 
 const ALPHA: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const DIGIT: &str = "0123456789";
@@ -38,7 +38,7 @@ fn is_unreserved(c: u16) -> bool {
     is_alphanum(c) || in_set(c, MARK)
 }
 
-/// The character classes of `java.net.URI.Parser` used here.
+/// The RFC 2396 character classes used here.
 #[derive(Clone, Copy)]
 enum Class {
     /// `uric`: reserved, unreserved, escaped.
@@ -310,7 +310,7 @@ pub(crate) fn is_valid_http_url(value: &str) -> bool {
     }
     if value
         .chars()
-        .any(|c| java_is_whitespace(c) || c <= '\u{1F}' || ('\u{7F}'..='\u{9F}').contains(&c))
+        .any(|c| is_whitespace_char(c) || c <= '\u{1F}' || ('\u{7F}'..='\u{9F}').contains(&c))
     {
         return false;
     }
@@ -323,7 +323,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn urls_validate_like_the_java_validator() {
+    fn urls_validate() {
         for ok in [
             "",
             "https://example.com/iphone13.jpg",

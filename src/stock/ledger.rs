@@ -39,8 +39,7 @@ impl LedgerError {
         matches!(self, LedgerError::Rejected { status: 404, .. })
     }
 
-    /// The exception message Java records (`RuntimeException.getMessage()`, or the class name
-    /// when it has none).
+    /// The failure message stored with the command.
     #[must_use]
     pub(crate) fn message(&self) -> String {
         match self {
@@ -452,7 +451,7 @@ fn int(value: &Value) -> Option<i32> {
 }
 
 /// `LedgerMovementDto` read leniently (unknown fields ignored); `None` when a present field has
-/// a shape Jackson refuses (the call is then unavailable).
+/// the wrong shape (the call is then unavailable).
 fn parse_ledger_movement(value: &Value) -> Option<LedgerMovement> {
     let optional_long = |name: &str| -> Option<Option<i64>> {
         match value.get(name) {
@@ -480,7 +479,7 @@ fn parse_ledger_movement(value: &Value) -> Option<LedgerMovement> {
     let request_id = match optional_string("requestId")? {
         None => None,
         Some(text) if text.is_empty() => None,
-        Some(text) => Some(crate::body::parse_jackson_uuid(&text)?),
+        Some(text) => Some(crate::body::parse_uuid_lenient(&text)?),
     };
     let created_at = match optional_string("createdAt")? {
         None => None,
@@ -518,7 +517,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn movements_parse_like_jackson() {
+    fn movements_parse_leniently() {
         let value: Value = serde_json::from_str(
             r#"{"id":3,"productId":9,"orderId":null,"type":"ADMIN_ADJUSTMENT","delta":-2,
             "quantityAfter":8,"actor":"admin","reason":"Count","requestId":"6f1c3f0e-1111-4222-8333-444455556666",

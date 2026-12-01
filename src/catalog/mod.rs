@@ -1,12 +1,10 @@
-//! The catalog: products with their version as an `ETag` (`ProductController`,
-//! `ProductService`), product search, CSV import and export, the administrators' inventory,
-//! reviews and the wishlist. Stock lives in warehouse-service's ledger (`crate::stock`); the
-//! `stock_quantity` column is its projection.
+//! The catalog: products with their version as an `ETag`, product search, CSV import and export,
+//! the administrators' inventory, reviews and the wishlist. Stock lives in warehouse-service's
+//! ledger (`crate::stock`); the `stock_quantity` column is its projection.
 //!
-//! Product writes follow Hibernate: a row is written only when a value differs (strings exactly,
-//! prices with their scale, as `BigDecimal.equals` does), and then `version` and `updated_at`
-//! move. Responses show the values as the request set them (`12.5` while the column stores
-//! `12.50`), as Java's entity in memory does.
+//! Product writes are dirty-checked: a row is written only when a value differs (strings
+//! exactly, prices with their scale), and then `version` and `updated_at` move. Responses show
+//! the values as the request set them (`12.5` while the column stores `12.50`).
 
 pub(crate) mod csv;
 pub(crate) mod inventory;
@@ -28,7 +26,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::body::{self, Object};
-use crate::decimal::JavaDecimal;
+use crate::decimal::ScaledDecimal;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::params;
@@ -52,7 +50,7 @@ pub(crate) struct Product {
     pub id: i64,
     pub name: String,
     pub description: String,
-    pub price: JavaDecimal,
+    pub price: ScaledDecimal,
     pub stock_quantity: i32,
     pub version: i64,
     pub category: String,
@@ -72,7 +70,7 @@ impl Product {
             id: row.try_get("id")?,
             name: row.try_get("name")?,
             description: row.try_get("description")?,
-            price: JavaDecimal::parse(&price)
+            price: ScaledDecimal::parse(&price)
                 .ok_or_else(|| sqlx::Error::Decode(format!("price {price}").into()))?,
             stock_quantity: row.try_get("stock_quantity")?,
             version: row.try_get("version")?,
@@ -84,7 +82,7 @@ impl Product {
     }
 }
 
-/// Serializes a `LocalDateTime` as Jackson does.
+/// Serializes a local date-time in the API's ISO format.
 pub(crate) fn local_date_time<S: serde::Serializer>(
     value: &NaiveDateTime,
     serializer: S,
@@ -114,7 +112,7 @@ pub(crate) struct ProductDto {
     pub id: i64,
     pub name: String,
     pub description: String,
-    pub price: JavaDecimal,
+    pub price: ScaledDecimal,
     pub stock_quantity: i32,
     pub category: String,
     pub image_url: Option<String>,
@@ -146,7 +144,7 @@ impl From<&Product> for ProductDto {
 pub(crate) struct ProductFields {
     pub name: Option<String>,
     pub description: Option<String>,
-    pub price: Option<JavaDecimal>,
+    pub price: Option<ScaledDecimal>,
     pub stock_quantity: Option<i32>,
     pub category: Option<String>,
     pub image_url: Option<String>,
@@ -181,7 +179,7 @@ impl ProductFields {
     /// The constraints shared by create and update on the price, stock and image.
     fn common(&self, v: &mut Violations) {
         if let Some(price) = &self.price {
-            if price.compare(&JavaDecimal::parse("0.01").expect("a decimal"))
+            if price.compare(&ScaledDecimal::parse("0.01").expect("a decimal"))
                 == std::cmp::Ordering::Less
             {
                 v.add("price", "DecimalMin", PRICE_MIN);
@@ -248,7 +246,7 @@ impl ProductFields {
 pub(crate) struct NewProduct {
     pub name: String,
     pub description: String,
-    pub price: JavaDecimal,
+    pub price: ScaledDecimal,
     pub stock_quantity: i32,
     pub category: String,
     /// `""` for no image (`ProductEntity.normalizeImageUrl`).
@@ -261,7 +259,7 @@ impl NewProduct {
         NewProduct {
             name: fields.name.unwrap_or_default(),
             description: fields.description.unwrap_or_default(),
-            price: fields.price.unwrap_or_else(|| JavaDecimal::from_i64(0)),
+            price: fields.price.unwrap_or_else(|| ScaledDecimal::from_i64(0)),
             stock_quantity: fields.stock_quantity.unwrap_or_default(),
             category: fields.category.unwrap_or_default(),
             image_url: fields.image_url.unwrap_or_default(),
@@ -269,8 +267,8 @@ impl NewProduct {
     }
 }
 
-/// Inserts a product as Hibernate does (the creation and update timestamps taken one after the
-/// other); the entity as Java holds it after the insert.
+/// Inserts a product (the creation and update timestamps taken one after the other) and
+/// returns it as the response shows it.
 pub(crate) async fn insert_product(
     conn: &mut PgConnection,
     product: &NewProduct,
@@ -358,7 +356,7 @@ pub(crate) async fn product_exists(conn: &mut PgConnection, id: i64) -> DomainRe
     )
 }
 
-/// The changed fields of a product written as Hibernate flushes a dirty entity: every column,
+/// Writes a changed product: every column,
 /// the version incremented, `updated_at` now. Nothing is written when nothing differs.
 pub(crate) async fn write_product(
     conn: &mut PgConnection,
@@ -463,8 +461,8 @@ pub(crate) async fn adjust_stock(
     Ok(movement.movement)
 }
 
-/// The routes in Spring's registration order (the `Allow` headers of the Java image:
-/// `/api/v1/products` `POST,GET`, `/api/v1/products/1` `PUT,DELETE,GET`,
+/// The routes in registration order, which fixes the `Allow` headers
+/// (`/api/v1/products` `POST,GET`, `/api/v1/products/1` `PUT,DELETE,GET`,
 /// `/api/v1/products/search` `PUT,GET,DELETE`).
 pub(crate) fn routes(routes: &mut Routes) {
     use Access::{Admin, Authenticated};
@@ -521,7 +519,7 @@ fn version_of(tag: &str) -> Option<i64> {
     inner.strip_prefix('+').unwrap_or(inner).parse().ok()
 }
 
-/// The values of a header as Spring binds a `String` `@RequestHeader` (several joined with
+/// The values of a header as one string (several joined with
 /// commas); headers that are not ISO-8859-1 text are read byte for byte.
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     let values: Vec<String> = headers
@@ -541,17 +539,17 @@ fn entity_tags_match(header: Option<&str>, version: i64) -> bool {
     let Some(header) = header else {
         return false;
     };
-    if crate::validation::java_is_blank(header) {
+    if crate::validation::is_blank(header) {
         return false;
     }
     header.split(',').any(|candidate| {
-        let tag = crate::validation::java_trim(candidate);
+        let tag = crate::validation::trim_controls(candidate);
         tag == "*" || version_of(tag) == Some(version)
     })
 }
 
-/// Spring's `ETag.parse` of one header value: the quoted tags and `*`.
-fn spring_etags(source: &str) -> Vec<String> {
+/// The entity tags of one header value: the quoted tags and `*`.
+fn parse_etags(source: &str) -> Vec<String> {
     let chars: Vec<char> = source.chars().collect();
     let mut tags = Vec::new();
     let mut i = 0;
@@ -563,7 +561,7 @@ fn spring_etags(source: &str) -> Vec<String> {
         if in_quotes {
             if c == '"' {
                 let tag: String = chars[start..i].iter().collect();
-                if !crate::validation::java_is_blank(&tag) {
+                if !crate::validation::is_blank(&tag) {
                     tags.push(tag);
                 }
                 in_quotes = false;
@@ -572,7 +570,7 @@ fn spring_etags(source: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        if crate::validation::java_is_whitespace(c) {
+        if crate::validation::is_whitespace_char(c) {
             i += 1;
             continue;
         }
@@ -607,7 +605,7 @@ fn spring_etags(source: &str) -> Vec<String> {
 }
 
 /// `ServletWebRequest.checkNotModified` for a GET with this version's `ETag` (weak comparison).
-fn spring_not_modified(headers: &HeaderMap, version: i64) -> bool {
+fn not_modified_by_etag(headers: &HeaderMap, version: i64) -> bool {
     let current = version.to_string();
     headers
         .get_all(header::IF_NONE_MATCH)
@@ -620,7 +618,7 @@ fn spring_not_modified(headers: &HeaderMap, version: i64) -> bool {
                 .collect::<String>()
         })
         .any(|value| {
-            spring_etags(&value)
+            parse_etags(&value)
                 .iter()
                 .any(|tag| tag == "*" || *tag == current)
         })
@@ -639,7 +637,7 @@ async fn get_product(
     drop(conn);
     let if_none_match = header_text(&headers, header::IF_NONE_MATCH);
     if entity_tags_match(if_none_match.as_deref(), product.version)
-        || spring_not_modified(&headers, product.version)
+        || not_modified_by_etag(&headers, product.version)
     {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         response
@@ -706,8 +704,8 @@ fn parse_if_match(header: Option<&str>) -> ApiResult<Option<i64>> {
     let Some(header) = header else {
         return Ok(None);
     };
-    let trimmed = crate::validation::java_trim(header);
-    if crate::validation::java_is_blank(header) || trimmed == "*" {
+    let trimmed = crate::validation::trim_controls(header);
+    if crate::validation::is_blank(header) || trimmed == "*" {
         return Ok(None);
     }
     version_of(trimmed).map(Some).ok_or_else(|| {
@@ -839,7 +837,7 @@ pub(crate) async fn delete(
     Ok(true)
 }
 
-/// The `PageDto` of Spring Data's `Page`: `totalPages` is `ceil(total / size)`.
+/// The `PageDto` page shape: `totalPages` is `ceil(total / size)`.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageDto<T: Serialize> {
@@ -873,7 +871,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn entity_tags_follow_the_controller_and_spring() {
+    fn entity_tags_match_strong_weak_and_wildcard() {
         assert!(entity_tags_match(Some("\"3\""), 3));
         assert!(entity_tags_match(Some("W/\"3\""), 3));
         assert!(entity_tags_match(Some("\"1\", \"3\""), 3));
@@ -882,7 +880,7 @@ mod tests {
         assert!(entity_tags_match(Some("\"+3\""), 3));
         assert!(!entity_tags_match(Some("3"), 3));
         assert!(!entity_tags_match(Some(" "), 3));
-        assert_eq!(spring_etags("xx\"3\"y, W/\"4\",*"), ["3", "4", "*"]);
+        assert_eq!(parse_etags("xx\"3\"y, W/\"4\",*"), ["3", "4", "*"]);
         assert_eq!(parse_if_match(Some(" * ")).unwrap(), None);
         assert_eq!(parse_if_match(Some("W/\"7\"")).unwrap(), Some(7));
         assert!(parse_if_match(Some("7")).is_err());
@@ -894,7 +892,7 @@ mod tests {
         let fields = ProductFields {
             name: Some("ab".into()),
             description: Some(String::new()),
-            price: JavaDecimal::parse("0"),
+            price: ScaledDecimal::parse("0"),
             stock_quantity: Some(-1),
             category: Some(String::new()),
             image_url: Some("invalid-url".into()),
@@ -927,7 +925,7 @@ mod tests {
         let mut fields = ProductFields {
             name: Some("Laptop".into()),
             description: Some("A fast laptop".into()),
-            price: JavaDecimal::parse("999.99"),
+            price: ScaledDecimal::parse("999.99"),
             stock_quantity: Some(5),
             category: Some("Electronics".into()),
             image_url: None,
@@ -1011,7 +1009,7 @@ mod tests {
     #[test]
     fn prices_need_a_cent_and_at_most_eight_digits() {
         let price =
-            |text: &str| create_errors(&fields_with(|f| f.price = JavaDecimal::parse(text)));
+            |text: &str| create_errors(&fields_with(|f| f.price = ScaledDecimal::parse(text)));
         assert_eq!(price("0.01"), Vec::new());
         assert_eq!(price("99999999.99"), Vec::new());
         assert_eq!(price("0.001"), [("price".to_owned(), PRICE_MIN.to_owned())]);
@@ -1123,23 +1121,23 @@ mod tests {
     }
 
     #[test]
-    fn spring_etag_parsing_skips_garbage() {
-        assert_eq!(spring_etags(""), Vec::<String>::new());
-        assert_eq!(spring_etags("\"\", \" \""), Vec::<String>::new());
-        assert_eq!(spring_etags("\"a\"\"b\""), ["a"]);
-        assert_eq!(spring_etags("W/\"7\",W/\"8\""), ["7", "8"]);
-        assert_eq!(spring_etags("\"unterminated"), Vec::<String>::new());
-        assert_eq!(spring_etags("* , \"1\""), ["*", "1"]);
+    fn etag_parsing_skips_garbage() {
+        assert_eq!(parse_etags(""), Vec::<String>::new());
+        assert_eq!(parse_etags("\"\", \" \""), Vec::<String>::new());
+        assert_eq!(parse_etags("\"a\"\"b\""), ["a"]);
+        assert_eq!(parse_etags("W/\"7\",W/\"8\""), ["7", "8"]);
+        assert_eq!(parse_etags("\"unterminated"), Vec::<String>::new());
+        assert_eq!(parse_etags("* , \"1\""), ["*", "1"]);
     }
 
     #[test]
     fn not_modified_checks_every_if_none_match_header() {
         let mut headers = HeaderMap::new();
-        assert!(!spring_not_modified(&headers, 3));
+        assert!(!not_modified_by_etag(&headers, 3));
         headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"1\""));
-        assert!(!spring_not_modified(&headers, 3));
+        assert!(!not_modified_by_etag(&headers, 3));
         headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"3\""));
-        assert!(spring_not_modified(&headers, 3));
+        assert!(not_modified_by_etag(&headers, 3));
         assert_eq!(
             header_text(&headers, header::IF_NONE_MATCH).as_deref(),
             Some("\"1\",W/\"3\"")
@@ -1175,7 +1173,7 @@ mod tests {
             id: 1,
             name: "n".into(),
             description: "d".into(),
-            price: JavaDecimal::from_i64(1),
+            price: ScaledDecimal::from_i64(1),
             stock_quantity: 0,
             version: 4,
             category: "c".into(),

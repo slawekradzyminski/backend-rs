@@ -1,6 +1,5 @@
-//! Webhooks (`WebhookController`, `AdminWebhookController`, `WebhookInboxController`,
-//! `WebhookService`, `WebhookInboxService`, `WebhookExportService`): signed HTTP callbacks of a
-//! user's commerce events, with a delivery log, retries and built-in inboxes.
+//! Webhooks: signed HTTP callbacks of a user's commerce events, with a delivery log, retries and
+//! built-in inboxes.
 //!
 //! * [`policy`]: the SSRF guard of targets.
 //! * [`delivery`]: recording, claiming, sending and the outcome of deliveries, the retry job,
@@ -156,7 +155,7 @@ fn normalize_events(requested: &[Option<String>]) -> DomainResult<Vec<String>> {
         .collect();
     let mut result: Vec<String> = Vec::new();
     for name in requested {
-        let trimmed = crate::validation::java_trim(name.as_deref().unwrap_or(""));
+        let trimmed = crate::validation::trim_controls(name.as_deref().unwrap_or(""));
         if !known.contains(&trimmed) {
             return Err(DomainError::Invalid(format!(
                 "Unknown event type '{trimmed}'. Allowed: {}",
@@ -356,7 +355,7 @@ async fn vetted_url(
     username: &str,
     url: &str,
 ) -> DomainResult<String> {
-    let trimmed = crate::validation::java_trim(url).to_owned();
+    let trimmed = crate::validation::trim_controls(url).to_owned();
     if let Some(token) = inbox_token(&trimmed) {
         let owned: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM webhook_inboxes WHERE token = $1 AND username = $2)",
@@ -594,7 +593,7 @@ async fn rotate_secret(
 }
 
 fn check_rate(state: &AppState, endpoint: &str, policy: &str, username: &str) -> DomainResult<()> {
-    let key = crate::validation::java_trim(username).to_lowercase();
+    let key = crate::validation::trim_controls(username).to_lowercase();
     state.rate_limiter.check(endpoint, "username", &key, policy)
 }
 
@@ -628,7 +627,7 @@ async fn test(
 
 fn delivery_id(uri: &Uri) -> ApiResult<Uuid> {
     let raw = params::segment(uri, 6);
-    body::parse_jackson_uuid(&raw).ok_or_else(|| {
+    body::parse_uuid_lenient(&raw).ok_or_else(|| {
         ApiError::Argument(format!(
             "Invalid deliveryId '{}': must be a valid UUID",
             params::abbreviate(&raw)
@@ -711,7 +710,7 @@ async fn admin_list(
     let filter = username
         .as_deref()
         .filter(|name| !name.trim().is_empty())
-        .map(|name| crate::validation::java_trim(name).to_owned());
+        .map(|name| crate::validation::trim_controls(name).to_owned());
     let mut conn = state.pool.acquire().await?;
     let (total, rows) = match &filter {
         None => (
@@ -985,7 +984,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn events_normalize_like_java() {
+    fn events_normalize() {
         let names = |list: &[&str]| -> Vec<Option<String>> {
             list.iter().map(|s| Some((*s).to_owned())).collect()
         };

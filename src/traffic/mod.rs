@@ -1,6 +1,4 @@
-//! HTTP traffic monitoring (`TrafficLoggingFilter`, `HttpTrafficRecorder`, `TrafficCapturePolicy`,
-//! `TrafficLogBuffer`, `TrafficSessionOwners`, `TrafficPublisher`, `TrafficLogService`,
-//! `TrafficController`, `TrafficLogRetentionService`, `TrafficHistoryMasker`).
+//! HTTP traffic monitoring.
 //!
 //! Every request a documented handler answered (not the internal API, not the excluded paths,
 //! not requests the security filters or the router refused) is captured after its response:
@@ -52,7 +50,7 @@ fn session_pattern() -> &'static Regex {
 /// `TrafficSession.validOrNull`.
 #[must_use]
 pub(crate) fn valid_session(value: Option<&str>) -> Option<String> {
-    let trimmed = crate::validation::java_trim(value?);
+    let trimmed = crate::validation::trim_controls(value?);
     session_pattern()
         .is_match(trimmed)
         .then(|| trimmed.to_owned())
@@ -135,12 +133,12 @@ pub(crate) struct Handled {
 #[derive(Debug, Clone)]
 pub(crate) struct Owner(pub String);
 
-/// Marks a Spring Boot error page (`sendError`): recorded without body or content type.
+/// Marks an `/error` page response: recorded without body or content type.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SentError;
 
-/// Marks a refusal Spring makes before the body binder reads the body (the content type, a path
-/// or query argument that does not convert): without Logbook buffering, no request body is kept.
+/// Marks a refusal before the body is read (the content type, a path or query argument that
+/// does not convert): no request body is kept.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BodyUnread;
 
@@ -199,7 +197,7 @@ impl Traffic {
     pub(crate) fn may_capture(&self, path: &str) -> bool {
         if crate::internal::is_internal_path(path)
             || path == "/api/v1/graphql"
-            // springdoc's documents, Swagger UI and GraphiQL are not documented handlers.
+            // The API documents, Swagger UI and GraphiQL are not documented handlers.
             || path.starts_with("/v3/api-docs")
             || path.starts_with("/swagger-ui")
             || path == "/api/v1/graphiql"
@@ -242,7 +240,7 @@ impl Traffic {
 
     /// `HttpTrafficRecorder.capture`: the record queued for persistence and the live feed.
     pub(crate) fn capture(&self, exchange: Exchange) {
-        // Spring refuses a wildcard `Content-Type` (`*/*`, `application/*`) while parsing it,
+        // A wildcard `Content-Type` (`*/*`, `application/*`) is refused while parsing it,
         // before a handler is chosen, so such a request is never recorded.
         if header_text(&exchange.request_headers, "content-type").is_some_and(|value| {
             value
@@ -360,7 +358,7 @@ impl Traffic {
     fn serialize_headers(&self, headers: &HeaderMap, response: bool) -> String {
         let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
         for (name, value) in headers {
-            // Java reads the response headers before the container adds the length.
+            // The response headers are captured before the length is added.
             if response && name == axum::http::header::CONTENT_LENGTH {
                 continue;
             }
@@ -1264,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn sessions_and_media_types_follow_java() {
+    fn sessions_and_media_types() {
         assert_eq!(
             valid_session(Some("  abcdefghijklmnop ")),
             Some("abcdefghijklmnop".into())

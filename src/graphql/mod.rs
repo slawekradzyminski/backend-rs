@@ -1,9 +1,9 @@
-//! `POST /api/v1/graphql` (Spring for GraphQL over graphql-java) and the `GraphiQL` page.
+//! `POST /api/v1/graphql` and the `GraphiQL` page.
 //!
-//! In front of Spring Security, `GraphQlTrafficFilter` traces calls of a valid client session
-//! (one summary row, `X-Correlation-Id`) and `GraphQlRequestLimitFilter` refuses bodies over
-//! 64 KiB (413) and HTTP batches (400): see [`filter`]. Behind it, the handler parses, validates,
-//! applies the depth (20) and complexity (1000) limits of `CommerceGraphQlConfig` and executes.
+//! In front of the security chain, two filters trace calls of a valid client session (one
+//! summary row, `X-Correlation-Id`) and refuse bodies over 64 KiB (413) and HTTP batches (400):
+//! see [`filter`]. Behind it, the handler parses, validates, applies the depth (20) and
+//! complexity (1000) limits and executes.
 
 mod errors;
 mod introspection;
@@ -79,7 +79,7 @@ fn commerce_schema() -> &'static Schema {
 pub(crate) fn routes(routes: &mut Routes) {
     routes.route(Method::POST, PATH, Access::Authenticated, execute);
     // The functional route declares POST only: GET is refused with 405, every other method is
-    // Spring MVC's 404 (no `Allow`, no `OPTIONS` answer).
+    // the plain 404 (no `Allow`, no `OPTIONS` answer).
     for method in [
         Method::GET,
         Method::PUT,
@@ -93,7 +93,7 @@ pub(crate) fn routes(routes: &mut Routes) {
     routes.route(Method::GET, GRAPHIQL_PATH, Access::PublicMethod, graphiql);
 }
 
-/// The two servlet filters in front of Spring Security, around the rest of the chain (`inner`).
+/// The two filters in front of the security chain, around the rest of the chain (`inner`).
 pub(crate) async fn filter<F, Fut>(state: &AppState, request: Request, inner: F) -> Response
 where
     F: FnOnce(Request) -> Fut,
@@ -156,7 +156,7 @@ where
         );
     };
     if String::from_utf8_lossy(&bytes)
-        .trim_start_matches(java_strip_leading)
+        .trim_start_matches(is_leading_whitespace)
         .starts_with('[')
     {
         return limit_error(
@@ -168,7 +168,7 @@ where
 }
 
 /// `String.stripLeading` removes `Character.isWhitespace` characters.
-fn java_strip_leading(c: char) -> bool {
+fn is_leading_whitespace(c: char) -> bool {
     c.is_whitespace() && c != '\u{a0}' && c != '\u{2007}' && c != '\u{202f}'
 }
 
@@ -192,8 +192,8 @@ struct GraphQlRequest {
     variables: Map<String, Value>,
 }
 
-/// `SerializableGraphQlRequest` read by Spring MVC's converter and the strict mapper's error
-/// texts: anything but one JSON object is malformed, the members are bound in document order
+/// The request body: anything but one JSON object is malformed, the members are bound in
+/// document order
 /// (the last of a repeated one wins), `query` must be present and not null.
 #[expect(clippy::result_large_err, reason = "the error is the response itself")]
 fn bind(bytes: &[u8]) -> Result<GraphQlRequest, Response> {
@@ -203,7 +203,7 @@ fn bind(bytes: &[u8]) -> Result<GraphQlRequest, Response> {
     };
     let text = std::str::from_utf8(bytes).map_err(|_| malformed())?;
     if text.trim() == "null" {
-        // Jackson binds `null` to a null request, which the handler dereferences.
+        // A `null` body is a null request: the catch-all 500 text block.
         return Err(crate::error::filter_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             crate::error::INTERNAL_ERROR,
@@ -266,7 +266,7 @@ fn unsupported() -> Response {
 }
 
 /// The route's content-type predicate: `application/json` (any parameters); an empty header is
-/// no content type, one that is not a media type Spring's 415 error page. `application/graphql`
+/// no content type, one that is not a media type the 415 error page. `application/graphql`
 /// has its own deprecation answer.
 #[expect(clippy::result_large_err, reason = "the error is the response itself")]
 fn check_content_type(headers: &HeaderMap) -> Result<(), Response> {
@@ -423,7 +423,7 @@ async fn other_method(method: Method) -> Response {
     unmatched(&method)
 }
 
-/// Spring MVC's answer for the GraphQL path when no route took the request: the functional
+/// The answer for the GraphQL path when no route took the request: the
 /// route declares only `POST` (and refuses `GET` with 405), so every other method is 404.
 pub(crate) fn unmatched(method: &Method) -> Response {
     if method == Method::GET {
@@ -625,7 +625,7 @@ fn summary_outcome(outcome: &Outcome) -> String {
     if all_failed { "ERROR" } else { "PARTIAL_ERROR" }.into()
 }
 
-/// `GET /api/v1/graphiql`: Spring's `GraphiQL` page, after a redirect that adds the endpoint's
+/// `GET /api/v1/graphiql`: the `GraphiQL` page, after a redirect that adds the endpoint's
 /// path to the query string.
 async fn graphiql(
     State(state): State<AppState>,
@@ -1001,7 +1001,7 @@ mod tests {
                 r#"{"errors":[{"message":"GraphQL HTTP batching is not supported"}]}"#.to_owned()
             )
         );
-        // A no-break space is not Java whitespace, so the body does not start with `[`.
+        // A no-break space is not whitespace here, so the body does not start with `[`.
         assert_eq!(
             limited_status("\u{a0}[".as_bytes().to_vec()).await.0,
             StatusCode::OK
@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn validation_errors_use_graphql_java_texts() {
+    async fn validation_errors_use_the_documented_texts() {
         for (query, variables, messages, column) in [
             (
                 "{ product { id } }",

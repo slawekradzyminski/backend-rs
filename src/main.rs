@@ -1,5 +1,5 @@
-//! `backend-rs`: reads the Spring-style configuration, runs the start-up checks, migrates the
-//! schema like Flyway, and serves the API on `server.port` (4001 in every profile) until
+//! `backend-rs`: reads the configuration, runs the start-up checks, migrates the schema
+//! (Flyway-compatible history), and serves the API on `server.port` (4001 in every profile) until
 //! SIGTERM or Ctrl-C.
 
 use std::net::SocketAddr;
@@ -111,8 +111,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Resolves on SIGTERM (`docker stop`) or Ctrl-C; in-flight requests then finish, as Spring
-/// Boot's graceful shutdown lets them.
+/// Resolves on SIGTERM (`docker stop`) or Ctrl-C; in-flight requests then finish.
 async fn shutdown() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;

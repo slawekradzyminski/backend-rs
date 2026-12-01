@@ -1,7 +1,7 @@
-//! Refresh tokens (`RefreshTokenService`): 32 random bytes as unpadded base64url (43 characters),
-//! or a random UUID with `security.jwt.refresh-token.legacy-uuid-format` (the `server` profile);
-//! stored as the lower-case hex SHA-256 of the value, grouped in families (one per sign-in),
-//! valid for `security.jwt.refresh-token.expire-length` (7 days).
+//! Refresh tokens: 32 random bytes as unpadded base64url (43 characters), or a random UUID with
+//! `security.jwt.refresh-token.legacy-uuid-format` (the `server` profile); stored as the lower-case
+//! hex SHA-256 of the value, grouped in families (one per sign-in), valid for
+//! `security.jwt.refresh-token.expire-length` (7 days).
 //!
 //! Rotation locks the row by hash: unknown, revoked or expired tokens are 401 `Invalid refresh
 //! token`; a token that was already rotated (a replay) revokes its whole family, and that
@@ -160,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn values_and_hashes_have_java_formats() {
+    fn values_and_hashes_have_stable_formats() {
         let mut config = crate::config::Config::from_vars(
             [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
         )

@@ -1,8 +1,6 @@
-//! The defaults of the packaged `application*.yml` files of v3.25.2, keyed by the environment
-//! variable that overrides each one (the `${VAR:default}` placeholder's name, otherwise Spring's
-//! relaxed name of the property). Only properties that change behaviour are listed; Spring
-//! plumbing that has no Rust counterpart (Hibernate, Logbook internals, springdoc package
-//! filters) is left out.
+//! The defaults of each profile, keyed by the environment variable that overrides each one
+//! (the upper-case, underscore-separated name of the property; deployments already use these
+//! names). Only properties that change behaviour are listed.
 
 pub type Layer = &'static [(&'static str, &'static str)];
 

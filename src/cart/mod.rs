@@ -1,6 +1,6 @@
-//! The cart (`CartController`, `CartItemsController`, `CartService`) and what can be applied
-//! to it: a coupon ([`coupons`]), a gift card and loyalty points ([`tenders`]). VAT rates and
-//! display currencies ([`tax`], [`currency`]) live here too, next to the cart's tax preview.
+//! The cart and what can be applied to it: a coupon ([`coupons`]), a gift card and loyalty points
+//! ([`tenders`]). VAT rates and display currencies ([`tax`], [`currency`]) live here too, next to
+//! the cart's tax preview.
 //!
 //! A cart line keeps the unit price of the moment it was last added or updated, and the
 //! summary flags lines whose product price changed since. Without a coupon, gift card or points
@@ -113,8 +113,8 @@ pub(crate) struct CartItem {
     pub current_price: Decimal,
 }
 
-/// The user's cart lines. The query is `CartItemRepository.findByUsername`'s, without an
-/// `ORDER BY`, so the lines come in the order PostgreSQL returns them to Java too.
+/// The user's cart lines, without an `ORDER BY`: the lines come in the order PostgreSQL
+/// returns them.
 pub(crate) async fn items(conn: &mut PgConnection, username: &str) -> DomainResult<Vec<CartItem>> {
     let rows =
         sqlx::query("SELECT product_id, quantity, price FROM cart_items WHERE username = $1")
@@ -352,7 +352,7 @@ pub(crate) async fn add_item(
     .bind(product_id)
     .fetch_optional(&mut *tx)
     .await?;
-    // Java's int addition wraps, and the stock check then refuses the negative quantity.
+    // The addition wraps, and the stock check then refuses the negative quantity.
     let new_quantity = line.map_or(quantity, |(_, current)| current.wrapping_add(quantity));
     if new_quantity < 0 || new_quantity > stock {
         return Err(insufficient_stock(product_id));
@@ -453,7 +453,7 @@ pub(crate) async fn update_item(
         if quantity > stock {
             return Err(insufficient_stock(product_id));
         }
-        // Hibernate writes (and bumps the version) only when something changed.
+        // Write (and bump the version) only when something changed.
         if quantity == current_quantity && kept_price == price {
             tx.commit().await?;
             return Ok(());

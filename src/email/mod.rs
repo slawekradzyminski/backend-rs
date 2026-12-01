@@ -1,5 +1,4 @@
-//! Outgoing email (`EmailService`, `EmailEventService`, `EmailRetryJob`, `EmailJmsTemplate`,
-//! `LocalEmailOutbox`, `EmailController`, `LocalEmailOutboxController`).
+//! Outgoing email.
 //!
 //! - An email to a known user is recorded first as an `email_event` row (`QUEUED`, with the
 //!   JSON payload,
@@ -305,8 +304,7 @@ impl Emails {
         };
         let recorded = match &sent {
             Ok(()) => self.mark_sent(event_id).await,
-            // Java stores the message of Spring's `UncategorizedJmsException` (the broker client's
-            // detail stays in the log, as it does there).
+            // The stored error is a fixed text; the broker client's detail stays in the log.
             Err(_) => self.mark_failed(event_id, JMS_FAILURE).await,
         };
         match sent {
@@ -520,7 +518,7 @@ fn bind(object: &Object) -> ApiResult<EmailDto> {
                 email.template = match value {
                     Value::Null => None,
                     Value::String(name) if TEMPLATES.contains(&name.as_str()) => Some(name.clone()),
-                    // Jackson reads an integer as the constant's ordinal.
+                    // An integer is the constant's ordinal.
                     Value::Number(number)
                         if number
                             .as_u64()
@@ -671,7 +669,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backoff_and_truncation_follow_java() {
+    fn backoff_and_truncation() {
         assert_eq!(backoff(1), chrono::Duration::minutes(1));
         assert_eq!(backoff(4), chrono::Duration::minutes(8));
         assert_eq!(backoff(7), chrono::Duration::hours(1));

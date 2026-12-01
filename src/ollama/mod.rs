@@ -1,9 +1,8 @@
-//! The Ollama proxy (`OllamaController`, `OllamaService`, `OllamaFunctionCallingService`,
-//! `OllamaToolDefinitionCatalog`, the function handlers, `PromptInjector`,
-//! `OllamaExceptionHandler`).
+//! The Ollama proxy: generation, chat, tool calling and the prompt injection of the user's
+//! system prompts.
 //!
 //! `generate`, `chat` and `chat/tools` stream server-sent events (`data:<json>` per chunk) of the
-//! chunks Ollama answers (NDJSON), re-serialised in the shape of Java's DTOs. An upstream error
+//! chunks Ollama answers (NDJSON), re-serialised in the API's own shapes. An upstream error
 //! before the stream starts keeps its status and JSON body. `chat` and `chat/tools` put the
 //! user's system prompt (and, for tools, the tool prompt) first. `chat/tools` runs the
 //! function-calling loop: when the model asks for tools, the backend executes them
@@ -11,8 +10,7 @@
 //! asks the model again, at most `ollama.max-tool-call-iterations` times; only the terminal chunk
 //! of the whole orchestration has `done: true`.
 //!
-//! Java's Jackson writes these chunks pretty-printed under `local` (one `data:` line per text
-//! line); Rust writes one compact `data:` line per chunk, which SSE parsers join to the same JSON.
+//! Each chunk is one compact `data:` line.
 
 // Binding errors are finished responses (the Ollama advice's own body), passed up as they are.
 #![allow(clippy::result_large_err)]
@@ -224,7 +222,8 @@ fn bind_message(value: &Value, index: usize, v: &mut Violations) -> Result<Value
     ))
 }
 
-/// A `ChatMessageDto` as Jackson writes it: its fields, then the two validation getters.
+/// A chat message: its fields, then the two derived validity flags
+/// (`contentOrThinkingOrToolCallPresent`, ...) that clients already read.
 fn message_value(
     role: Option<String>,
     content: Option<String>,
@@ -473,7 +472,7 @@ impl Lines {
     }
 }
 
-/// `GenerateResponseDto` as Jackson writes it.
+/// A generate chunk in the API's field order.
 fn generate_chunk(value: &Value) -> Value {
     serde_json::json!({
         "model": value.get("model").and_then(Value::as_str),
@@ -486,7 +485,7 @@ fn generate_chunk(value: &Value) -> Value {
     })
 }
 
-/// `ChatResponseDto` as Jackson writes it.
+/// A chat chunk in the API's field order.
 fn chat_chunk(value: &Value) -> Value {
     serde_json::json!({
         "model": value.get("model").and_then(Value::as_str),

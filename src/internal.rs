@@ -1,11 +1,10 @@
-//! The internal service API's guard (`ServiceTokenFilter`, `ServiceTokenGuard`,
-//! `InternalRoutes`) and its JWK set endpoint.
+//! The internal service API's guard and its JWK set endpoint.
 //!
-//! The filter runs before Spring Security (and so before the firewall) on `/internal` and
+//! The filter runs before the security chain (and so before the firewall) on `/internal` and
 //! everything below it. Each path accepts the callers of the first rule whose regular expression
 //! matches the whole raw path; 404 `Not found` when none of those callers has a token, 401
 //! `Invalid service token` for a missing or wrong `X-Service-Token`. Both are the filter text
-//! block, without Spring Security's headers.
+//! block, without the security headers.
 
 use std::sync::LazyLock;
 
@@ -96,7 +95,7 @@ impl ServiceTokenGuard {
             (Payment, &tokens.payment),
             (Notification, &tokens.notification),
         ] {
-            if !crate::validation::java_is_blank(token) {
+            if !crate::validation::is_blank(token) {
                 digests.push((caller, Sha256::digest(token.as_bytes()).into()));
             }
         }
@@ -179,7 +178,7 @@ pub(crate) fn routes(routes: &mut Routes) {
         Access::ServiceToken,
         jwks,
     );
-    // `ServiceTokenFilter` guards every `/internal/**` path; Spring Security permits them.
+    // The service-token filter guards every `/internal/**` path; the URL rules permit them.
     routes.rule(&[], "/internal/{*rest}", Access::ServiceToken);
 }
 

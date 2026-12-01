@@ -1,8 +1,7 @@
-//! Loyalty points (`LoyaltyController`, `CartLoyaltyController`, `LoyaltyService`,
-//! `LoyaltyPoints`): the account, its ledger and redeeming points in the cart. One point is
-//! earned per full 1.00 of a paid order and 100 points are worth 1.00. Paid orders earn points
-//! after commit ([`earn_for_order`]); cancellations and refunds restore redeemed points and
-//! revoke earned ones.
+//! Loyalty points: the account, its ledger and redeeming points in the cart. One point is earned
+//! per full 1.00 of a paid order and 100 points are worth 1.00. Paid orders earn points after
+//! commit ([`earn_for_order`]); cancellations and refunds restore redeemed points and revoke earned
+//! ones.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};

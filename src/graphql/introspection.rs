@@ -1,7 +1,7 @@
-//! Introspection answered as graphql-java answers it. async-graphql's own `__schema` and
-//! `__type` differ in texts consumers see (built-in scalar and meta-type descriptions, the
-//! directive list, an extra `Float` type), so the root introspection fields are re-resolved from
-//! `introspection.json`: the complete introspection of the Java v3.25.2 image, captured once.
+//! Introspection from a fixed document. async-graphql's own `__schema` and `__type` differ in
+//! texts consumers see (built-in scalar and meta-type descriptions, the directive list, an extra
+//! `Float` type), so the root introspection fields are re-resolved from `introspection.json`,
+//! the published introspection of the schema (update it with the schema).
 //! async-graphql still validates the document; only the values are replaced.
 
 use std::collections::HashMap;

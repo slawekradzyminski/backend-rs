@@ -1,7 +1,6 @@
-//! The `jms` email transport: Artemis over AMQP 1.0 (`fe2o3-amqp`), as the sibling Rust services
-//! reach the broker. Java's `JmsTemplate` used the core protocol, which has no Rust client; the
-//! broker's default acceptor (61616) also speaks AMQP, so `spring.artemis.broker-url`, user and
-//! password are reused.
+//! The `jms` email transport: Artemis over AMQP 1.0 (`fe2o3-amqp`), as the sibling services
+//! reach the broker. The broker's default acceptor (61616) speaks AMQP, so the
+//! `SPRING_ARTEMIS_*` URL, user and password apply as they are.
 //!
 //! What a consumer of the anycast queue `email` receives is unchanged: a durable message whose
 //! body is the JSON text (an AMQP string value, a JMS `TextMessage` for a core consumer), the
@@ -51,7 +50,7 @@ struct Link {
 }
 
 /// The producer of one destination: a connection opened on the first send and reopened after a
-/// failure (Java's pooled connection factory does the same).
+/// failure.
 pub(crate) struct EmailProducer {
     host: String,
     port: u16,

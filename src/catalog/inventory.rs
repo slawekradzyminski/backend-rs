@@ -1,6 +1,5 @@
-//! The administrators' inventory (`AdminInventoryController`, `InventoryService`): reads from the
-//! `stock_quantity` projection, adjustments and movement history through warehouse-service's
-//! ledger.
+//! The administrators' inventory: reads from the `stock_quantity` projection, adjustments and
+//! movement history through warehouse-service's ledger.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -397,10 +396,10 @@ pub(crate) async fn list_items(
     let size = size.clamp(1, 100);
     let filter = Filter {
         search: search
-            .filter(|s| !crate::validation::java_is_blank(s))
+            .filter(|s| !crate::validation::is_blank(s))
             .map(|s| format!("%{}%", s.to_lowercase())),
         category: category
-            .filter(|c| !crate::validation::java_is_blank(c))
+            .filter(|c| !crate::validation::is_blank(c))
             .map(str::to_lowercase),
         status: status.map(str::to_owned),
         threshold,
@@ -610,7 +609,7 @@ mod tests {
             id: 3,
             name: "Mug".into(),
             description: "d".into(),
-            price: crate::decimal::JavaDecimal::from_i64(5),
+            price: crate::decimal::ScaledDecimal::from_i64(5),
             stock_quantity: 4,
             version: 0,
             category: "Home".into(),

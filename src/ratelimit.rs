@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{RateLimitConfig, RateLimitPolicy};
 use crate::domain::DomainError;
-use crate::validation::{has_text, java_trim};
+use crate::validation::{has_text, trim_controls};
 
 pub(crate) const RATE_LIMIT_MESSAGE: &str = "Too many requests. Please try again later.";
 
@@ -65,7 +65,7 @@ fn normalize(value: Option<&str>) -> Option<String> {
     if !has_text(value) {
         return None;
     }
-    Some(java_trim(value).to_lowercase())
+    Some(trim_controls(value).to_lowercase())
 }
 
 impl RateLimiter {
@@ -106,7 +106,10 @@ impl RateLimiter {
             return Ok(());
         }
         let window = millis(policy.window);
-        let cache_key = format!("{endpoint}|{key_type}|{}", java_trim(key).to_lowercase());
+        let cache_key = format!(
+            "{endpoint}|{key_type}|{}",
+            trim_controls(key).to_lowercase()
+        );
         let count = {
             let mut windows = self
                 .windows
@@ -161,7 +164,7 @@ impl RateLimiter {
         if self.config.trust_forwarded_headers
             && let Some(first) = client.forwarded_for.as_deref()
         {
-            let first = java_trim(first.split(',').next().unwrap_or(""));
+            let first = trim_controls(first.split(',').next().unwrap_or(""));
             if has_text(first) {
                 return first.to_owned();
             }
@@ -298,8 +301,7 @@ pub(crate) struct Client {
 
 impl Client {
     /// The caller of a request: the peer address, or with `server.forward-headers-strategy`
-    /// `framework`/`native` the first `X-Forwarded-For` entry as Spring's
-    /// `ForwardedHeaderFilter` rewrites it.
+    /// `framework`/`native` the first `X-Forwarded-For` entry.
     #[must_use]
     pub(crate) fn from_request(
         headers: &HeaderMap,

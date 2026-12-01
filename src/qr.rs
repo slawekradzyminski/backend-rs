@@ -1,7 +1,7 @@
 //! `QrService.generateQrPng`: `ZXing`'s `QRCodeWriter` at 400 × 400 (rxing is a port of it, so the
 //! module matrix is the same), written as a 1-bit greyscale PNG by the backend's own encoder:
-//! one IDAT chunk deflated by `java.util.zip.DeflaterOutputStream` (zlib, default level), white
-//! pixels as 1. Linked against zlib, the bytes equal the Java image's.
+//! one IDAT chunk deflated by zlib at the default level, white pixels as 1. The bytes are
+//! stable across releases (pinned by the tests below).
 //!
 //! ASCII text is encoded without a character-set hint (ISO-8859-1 byte mode); anything else as
 //! UTF-8 with an ECI header.
@@ -223,8 +223,8 @@ mod tests {
     }
 
     #[test]
-    fn images_are_the_java_images() {
-        // SHA-256 of the PNGs `POST /api/v1/qr/create` returned on the v3.25.2 image.
+    fn images_are_byte_stable() {
+        // SHA-256 of the PNGs `POST /api/v1/qr/create` returns.
         let long = "x".repeat(300);
         let samples = [
             (

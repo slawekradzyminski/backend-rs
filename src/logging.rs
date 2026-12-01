@@ -1,4 +1,4 @@
-//! Logging as the Java backend configures it: a console log in the profile's pattern
+//! Logging: a console log in the profile's pattern
 //! (`%d{HH:mm:ss.SSS}` under local and docker, `%d{yyyy-MM-dd HH:mm:ss}` otherwise) or as ECS
 //! JSON (`LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`), and the file `logs/application.log` in the
 //! base pattern. Both carry `[traceId,requestId]` from the current correlation scope; the ECS
@@ -90,8 +90,7 @@ pub(crate) fn plain_line(
     format!("{date} [{thread}] {level:<5} [{trace_id},{request_id}] {logger} - {message}")
 }
 
-/// One ECS line as Spring Boot's `EcsStructuredLogFormatter` writes it (no `service.name`:
-/// `spring.application.name` is not set).
+/// One ECS line (no `service.name`).
 #[must_use]
 pub(crate) fn ecs_line(
     timestamp: &str,
@@ -209,8 +208,7 @@ pub(crate) fn cleanup_logs(directory: &Path) {
 /// Cleans the log directory and installs the console and file loggers. `RUST_LOG` overrides the
 /// levels (default: `logging.level.root` for everything, `logging.level.com.awesome.testing`
 /// for this crate).
-/// Logs panics through `tracing` (one ERROR line with the location, like Java's stack trace of an
-/// unhandled exception) instead of only on stderr.
+/// Logs panics through `tracing` (one ERROR line with the location) instead of only on stderr.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let message = info
@@ -307,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn ecs_lines_follow_spring_boot() {
+    fn ecs_lines_have_the_ecs_fields() {
         let line = ecs_line(
             "2026-11-29T22:36:10.840820422Z",
             "http-nio-4001-exec-4",

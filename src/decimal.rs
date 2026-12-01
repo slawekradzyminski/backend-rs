@@ -1,10 +1,9 @@
-//! `java.math.BigDecimal` as the backend sees it: an unscaled integer and a scale, parsed from
-//! JSON numbers and strings (`new BigDecimal(text)`), printed by Jackson with `toString()`
-//! (`10.00`, `12.5`, `1E+1`), compared numerically (`compareTo`) or with the scale (`equals`,
-//! which is what Hibernate's dirty check uses for a product price).
+//! An arbitrary-precision decimal kept as an unscaled integer and a scale: parsed from JSON
+//! numbers and strings, printed with its scale (`10.00`, `12.5`, `1E+1`), compared numerically
+//! or with the scale (the product write uses the latter to decide whether a price changed).
 //!
 //! Values reach PostgreSQL as text cast to `numeric` and come back as `numeric::text`, which for
-//! the `numeric(10,2)` prices is exactly Java's `toString()` of the stored value.
+//! the `numeric(10,2)` prices is exactly the printed form of the stored value.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -13,16 +12,16 @@ use serde::{Serialize, Serializer};
 
 /// A `BigDecimal`: `(-1)^negative × digits × 10^-scale`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct JavaDecimal {
+pub(crate) struct ScaledDecimal {
     negative: bool,
     /// The unscaled magnitude without leading zeros (`"0"` for zero).
     digits: String,
     scale: i64,
 }
 
-impl JavaDecimal {
-    /// `new BigDecimal(String)`: an optional sign, digits with at most one point (at least one
-    /// digit), an optional exponent. `None` where Java throws `NumberFormatException`.
+impl ScaledDecimal {
+    /// An optional sign, digits with at most one point (at least one digit), an optional
+    /// exponent. `None` for anything else.
     #[must_use]
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let bytes = text.as_bytes();
@@ -68,7 +67,7 @@ impl JavaDecimal {
             if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            // Java reads the exponent as an int.
+            // The exponent must fit an i32.
             let value: i64 = number.trim_start_matches('0').parse().unwrap_or(0);
             if number.trim_start_matches('0').len() > 10 || value > i64::from(i32::MAX) + 1 {
                 return None;
@@ -89,7 +88,7 @@ impl JavaDecimal {
             trimmed.to_owned()
         };
         let negative = negative && digits != "0";
-        Some(JavaDecimal {
+        Some(ScaledDecimal {
             negative,
             digits,
             scale,
@@ -99,7 +98,7 @@ impl JavaDecimal {
     /// `BigDecimal.valueOf(long)`.
     #[must_use]
     pub(crate) fn from_i64(value: i64) -> Self {
-        JavaDecimal {
+        ScaledDecimal {
             negative: value < 0,
             digits: value.unsigned_abs().to_string(),
             scale: 0,
@@ -136,7 +135,7 @@ impl JavaDecimal {
 
     /// `compareTo`: numeric order, ignoring the scale.
     #[must_use]
-    pub(crate) fn compare(&self, other: &JavaDecimal) -> Ordering {
+    pub(crate) fn compare(&self, other: &ScaledDecimal) -> Ordering {
         let (a, b) = (self.signum(), other.signum());
         if a != b {
             return a.cmp(&b);
@@ -160,7 +159,7 @@ impl JavaDecimal {
         }
     }
 
-    /// `@Digits(integer, fraction)` (Hibernate Validator, without stripping zeros).
+    /// The `@Digits(integer, fraction)` constraint (trailing zeros count).
     #[must_use]
     pub(crate) fn fits_digits(&self, integer: i64, fraction: i64) -> bool {
         let integer_part = self.precision() - self.scale;
@@ -192,7 +191,7 @@ impl JavaDecimal {
         }
     }
 
-    /// `doubleValue()` (correctly rounded, like Java's).
+    /// The nearest `f64` (correctly rounded).
     #[must_use]
     pub(crate) fn to_f64(&self) -> f64 {
         self.to_string().parse().unwrap_or(f64::NAN)
@@ -214,7 +213,7 @@ impl JavaDecimal {
                 1
             };
         }
-        JavaDecimal {
+        ScaledDecimal {
             negative: quotient < 0,
             digits: quotient.unsigned_abs().to_string(),
             scale: i64::from(scale),
@@ -224,7 +223,7 @@ impl JavaDecimal {
 
 /// `toString()`: plain notation unless the scale is negative or the value is below 1e-6, then
 /// scientific (`1E+1`, `1.5E-7`).
-impl fmt::Display for JavaDecimal {
+impl fmt::Display for ScaledDecimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sign = if self.negative { "-" } else { "" };
         if self.scale == 0 {
@@ -245,8 +244,8 @@ impl fmt::Display for JavaDecimal {
     }
 }
 
-/// Jackson writes a `BigDecimal` as a JSON number with `toString()`.
-impl Serialize for JavaDecimal {
+/// Written as a JSON number in its printed form.
+impl Serialize for ScaledDecimal {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let number: serde_json::Number =
             serde_json::from_str(&self.to_string()).map_err(serde::ser::Error::custom)?;
@@ -258,13 +257,13 @@ impl Serialize for JavaDecimal {
 mod tests {
     use super::*;
 
-    fn d(text: &str) -> JavaDecimal {
-        JavaDecimal::parse(text).unwrap()
+    fn d(text: &str) -> ScaledDecimal {
+        ScaledDecimal::parse(text).unwrap()
     }
 
     #[test]
-    fn to_string_matches_java() {
-        for (input, java) in [
+    fn to_string_keeps_scale_and_uses_scientific_form() {
+        for (input, expected) in [
             ("1e1", "1E+1"),
             ("10.0", "10.0"),
             ("10.00", "10.00"),
@@ -283,12 +282,12 @@ mod tests {
             ("100e-2", "1.00"),
             ("0e3", "0E+3"),
         ] {
-            assert_eq!(d(input).to_string(), java, "{input}");
+            assert_eq!(d(input).to_string(), expected, "{input}");
         }
         for bad in [
             "", "-", ".", "1..2", "1e", "1e+", "abc", " 1", "1.2.3", "0x10", "NaN",
         ] {
-            assert!(JavaDecimal::parse(bad).is_none(), "{bad}");
+            assert!(ScaledDecimal::parse(bad).is_none(), "{bad}");
         }
     }
 
@@ -312,17 +311,17 @@ mod tests {
         assert_eq!(d("-1").compare(&d("0")), Ordering::Less);
         assert_eq!(d("-2").compare(&d("-1")), Ordering::Less);
         assert_eq!(d("1E+1").compare(&d("9.99")), Ordering::Greater);
-        assert_eq!(JavaDecimal::divide_half_up(13, 3, 1).to_string(), "4.3");
-        assert_eq!(JavaDecimal::divide_half_up(9, 2, 1).to_string(), "4.5");
-        assert_eq!(JavaDecimal::divide_half_up(4, 1, 1).to_string(), "4.0");
-        assert_eq!(JavaDecimal::divide_half_up(17, 6, 1).to_string(), "2.8");
+        assert_eq!(ScaledDecimal::divide_half_up(13, 3, 1).to_string(), "4.3");
+        assert_eq!(ScaledDecimal::divide_half_up(9, 2, 1).to_string(), "4.5");
+        assert_eq!(ScaledDecimal::divide_half_up(4, 1, 1).to_string(), "4.0");
+        assert_eq!(ScaledDecimal::divide_half_up(17, 6, 1).to_string(), "2.8");
     }
     #[test]
     fn integers_and_signs() {
-        assert_eq!(JavaDecimal::from_i64(-42).to_string(), "-42");
-        assert_eq!(JavaDecimal::from_i64(0).signum(), 0);
+        assert_eq!(ScaledDecimal::from_i64(-42).to_string(), "-42");
+        assert_eq!(ScaledDecimal::from_i64(0).signum(), 0);
         assert_eq!(
-            JavaDecimal::from_i64(i64::MIN).to_string(),
+            ScaledDecimal::from_i64(i64::MIN).to_string(),
             "-9223372036854775808"
         );
         assert_eq!(d("-0.5").signum(), -1);
@@ -340,15 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn exponents_must_fit_a_java_int() {
-        assert!(JavaDecimal::parse("1e2147483647").is_some());
-        assert!(JavaDecimal::parse("1e-2147483647").is_some());
-        assert!(JavaDecimal::parse("1e2147483648").is_none());
-        assert!(JavaDecimal::parse("1e99999999999").is_none());
-        assert!(JavaDecimal::parse("1e0000000000003").is_some());
-        assert!(JavaDecimal::parse("1e+-3").is_none());
-        assert!(JavaDecimal::parse("1e3.5").is_none());
-        assert!(JavaDecimal::parse("١").is_none());
+    fn exponents_must_fit_an_i32() {
+        assert!(ScaledDecimal::parse("1e2147483647").is_some());
+        assert!(ScaledDecimal::parse("1e-2147483647").is_some());
+        assert!(ScaledDecimal::parse("1e2147483648").is_none());
+        assert!(ScaledDecimal::parse("1e99999999999").is_none());
+        assert!(ScaledDecimal::parse("1e0000000000003").is_some());
+        assert!(ScaledDecimal::parse("1e+-3").is_none());
+        assert!(ScaledDecimal::parse("1e3.5").is_none());
+        assert!(ScaledDecimal::parse("١").is_none());
     }
 
     #[test]
@@ -411,18 +410,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: serde_json writes the exponent as 1e+1, Jackson's toString() as 1E+1"]
-    fn scientific_values_serialise_like_jackson() {
+    #[ignore = "possible bug: serde_json writes the exponent as 1e+1, to_string() as 1E+1"]
+    fn scientific_values_serialise_like_to_string() {
         assert_eq!(serde_json::to_string(&d("1e1")).unwrap(), "1E+1");
     }
 
     #[test]
     fn averages_round_half_up() {
-        assert_eq!(JavaDecimal::divide_half_up(0, 5, 1).to_string(), "0.0");
-        assert_eq!(JavaDecimal::divide_half_up(5, 2, 0).to_string(), "3");
-        assert_eq!(JavaDecimal::divide_half_up(1, 3, 2).to_string(), "0.33");
-        assert_eq!(JavaDecimal::divide_half_up(2, 3, 2).to_string(), "0.67");
-        assert_eq!(JavaDecimal::divide_half_up(-5, 2, 0).to_string(), "-3");
-        assert_eq!(JavaDecimal::divide_half_up(5, 1, 1).to_string(), "5.0");
+        assert_eq!(ScaledDecimal::divide_half_up(0, 5, 1).to_string(), "0.0");
+        assert_eq!(ScaledDecimal::divide_half_up(5, 2, 0).to_string(), "3");
+        assert_eq!(ScaledDecimal::divide_half_up(1, 3, 2).to_string(), "0.33");
+        assert_eq!(ScaledDecimal::divide_half_up(2, 3, 2).to_string(), "0.67");
+        assert_eq!(ScaledDecimal::divide_half_up(-5, 2, 0).to_string(), "-3");
+        assert_eq!(ScaledDecimal::divide_half_up(5, 1, 1).to_string(), "5.0");
     }
 }

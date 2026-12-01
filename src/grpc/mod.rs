@@ -1,8 +1,6 @@
 //! `awesome.inventory.v1.InventoryService` and `grpc.health.v1.Health` on `GRPC_HOST:GRPC_PORT`
-//! (Spring gRPC with `InventoryGrpcService`, `InventoryGrpcAuthentication` and
-//! `GrpcTrafficInterceptor`). Every call needs a current administrator JWT; failures carry the
-//! fixed descriptions of `InventoryGrpcService.status`. Server reflection stays off, as the Java
-//! image builds it (an unknown service is `UNIMPLEMENTED`).
+//! Every call needs a current administrator JWT and is recorded as traffic; failures carry
+//! fixed descriptions. Server reflection is off (an unknown service is `UNIMPLEMENTED`).
 //!
 //! The message types and service stubs are generated from `proto/` by `tonic-prost-build` and
 //! checked in (`generated/`), so building needs no `protoc`.
@@ -108,8 +106,8 @@ fn status(error: DomainError) -> Status {
     }
 }
 
-/// `spring.grpc.server.inbound.message.max-size`, checked after authentication as grpc-java's
-/// deframer does (tonic's own limit is set high enough not to answer first).
+/// The inbound message limit (`SPRING_GRPC_SERVER_INBOUND_MESSAGE_MAX_SIZE`), checked after
+/// authentication (tonic's own limit is set high enough not to answer first).
 fn within_limit<T: prost::Message>(state: &AppState, request: &Request<T>) -> Result<(), Status> {
     let limit = usize::try_from(state.config.grpc.max_inbound_message_size).unwrap_or(usize::MAX);
     let length = request.get_ref().encoded_len();
@@ -302,7 +300,7 @@ impl InventoryService for Inventory {
     }
 }
 
-/// Spring gRPC's health service behind the same authentication: the server (`""`) is `SERVING`;
+/// The health service behind the same authentication: the server (`""`) is `SERVING`;
 /// no service is registered by name.
 struct HealthService {
     state: AppState,
@@ -354,7 +352,7 @@ impl Health for HealthService {
 
 use futures_util::StreamExt as _;
 
-/// Binds the gRPC port (a failure stops the start, as in Java) and serves until `shutdown`.
+/// Binds the gRPC port (a failure stops the start) and serves until `shutdown`.
 ///
 /// # Errors
 ///

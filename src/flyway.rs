@@ -1,13 +1,12 @@
 //! A Flyway-compatible migrator for the backend's schema (`public`).
 //!
-//! The Java backend migrates with Flyway 12 and records every migration in
-//! `"public"."flyway_schema_history"`. Running the same scripts through `sqlx migrate` would
-//! keep another history table with other checksums and re-run `V1` on a database the Java
-//! backend migrated, so this module does what Flyway does on PostgreSQL, in Flyway's order
-//! (observed on the v3.25.2 image):
+//! Existing databases record every migration in `"public"."flyway_schema_history"` (the Flyway
+//! layout). Running the scripts through `sqlx migrate` would keep another history table with
+//! other checksums and re-run `V1` on those databases, so this module keeps Flyway's table,
+//! checksums and order on PostgreSQL:
 //!
-//! 1. take the advisory lock Flyway takes for the history table (`77431708279161` plus the Java
-//!    hash of `"public"."flyway_schema_history"`: the two can never migrate at once), retried
+//! 1. take Flyway's advisory lock for the history table (`77431708279161` plus the string hash
+//!    of `"public"."flyway_schema_history"`, so any Flyway client excludes this one), retried
 //!    like Flyway's `RetryStrategy` (50 retries, one second apart) before the start fails;
 //! 2. validate the applied migrations against the scripts: a failed row, a checksum,
 //!    description or type mismatch, an applied version without a script, or a script whose
@@ -25,7 +24,7 @@ use sqlx::{Connection, Row};
 
 use crate::config::{DatasourceConfig, FlywayConfig};
 use crate::db;
-use crate::json::java_hash_code;
+use crate::json::utf16_hash_code;
 
 /// One versioned migration (`V<version>__<description>.sql`).
 pub struct Migration {
@@ -44,7 +43,8 @@ macro_rules! migration {
     };
 }
 
-/// The Java backend's migrations, byte for byte (`src/main/resources/db/migration`).
+/// The migrations in `migrations/`. They are applied and checksummed byte for byte: never
+/// edit one, add a new version.
 pub const MIGRATIONS: &[Migration] = &[
     migration!(1, "V1__baseline_schema.sql"),
     migration!(2, "V2__harden_refresh_tokens.sql"),
@@ -116,7 +116,10 @@ pub(crate) fn checksum(sql: &str) -> i32 {
 /// `Table.toString().hashCode()` of the quoted name.
 #[must_use]
 pub fn lock_number(schema: &str) -> i64 {
-    LOCK_MAGIC_NUM + i64::from(java_hash_code(&format!("\"{schema}\".\"{HISTORY_TABLE}\"")))
+    LOCK_MAGIC_NUM
+        + i64::from(utf16_hash_code(&format!(
+            "\"{schema}\".\"{HISTORY_TABLE}\""
+        )))
 }
 
 /// What a migrate run did.
@@ -661,8 +664,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checksums_match_the_java_history_table() {
-        // docs/contract/data-config.md 1.3, identical to the rows the 3.25.2 image writes.
+    fn checksums_match_the_recorded_history() {
+        // The checksums recorded in every existing `flyway_schema_history`.
         let expected = [
             1_505_951_929,
             926_178_474,
@@ -715,8 +718,8 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_number_is_the_one_the_java_image_holds() {
-        // pg_locks during a Java start: classid 18028, objid 4163491309.
+    fn the_lock_number_is_flyways() {
+        // As seen in pg_locks during a Flyway run: classid 18028, objid 4163491309.
         assert_eq!(lock_number("public"), 77_433_833_903_597);
         assert_eq!(lock_number("public") >> 32, 18_028);
         assert_eq!(lock_number("public") & 0xffff_ffff, 4_163_491_309);

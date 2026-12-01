@@ -1,5 +1,4 @@
-//! Checkout (`OrderService.createOrder`), a small saga that never holds a database connection
-//! while it calls warehouse-service:
+//! Checkout, a small saga that never holds a database connection while it calls warehouse-service:
 //!
 //! 1. a read step validates the cart (or finds the order an idempotency key replays);
 //! 2. the stock is reserved with no transaction open;
@@ -201,7 +200,7 @@ async fn cart_lines(
     username: &str,
     lock: bool,
 ) -> DomainResult<Vec<CartLine>> {
-    // Java's query has no ORDER BY: the rows come in physical order.
+    // No ORDER BY: the rows come in physical order.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT c.product_id, c.quantity, c.price, p.stock_quantity FROM cart_items c \
          JOIN products p ON p.id = c.product_id WHERE c.username = $1{}",
@@ -494,10 +493,7 @@ async fn contribute_tenders(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the saga's state, as Java passes it"
-)]
+#[expect(clippy::too_many_arguments, reason = "the saga's state, passed as is")]
 async fn place_order(
     state: &AppState,
     username: &str,
@@ -668,7 +664,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_request_hash_is_javas() {
+    fn the_request_hash_is_stable() {
         let address = Address {
             street: Some("Main 1".into()),
             city: Some("Town".into()),
@@ -825,7 +821,7 @@ mod tests {
         };
         let summed = quantities(&[line(9, 1), line(2, 3), line(9, 4)]);
         assert_eq!(summed.into_iter().collect::<Vec<_>>(), [(2, 3), (9, 5)]);
-        // Java's int addition wraps.
+        // Quantities add as wrapping i32s.
         let wrapped = quantities(&[line(1, i32::MAX), line(1, 1)]);
         assert_eq!(wrapped[&1], i32::MIN);
     }
