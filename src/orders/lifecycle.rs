@@ -587,4 +587,148 @@ mod tests {
         assert_eq!(next_step("DELIVERED"), None);
         assert_eq!(Reason::ReservationExpired.actor_for("u"), "system");
     }
+    use crate::orders::tests::order;
+
+    #[test]
+    fn the_status_matrix() {
+        let allowed: Vec<(&str, &str)> = STATUSES
+            .iter()
+            .flat_map(|from| STATUSES.iter().map(move |to| (*from, *to)))
+            .filter(|(from, to)| can_move(from, to))
+            .collect();
+        assert_eq!(
+            allowed,
+            [
+                ("PENDING", "PAID"),
+                ("PENDING", "SHIPPED"),
+                ("PENDING", "DELIVERED"),
+                ("PENDING", "CANCELLED"),
+                ("PAID", "SHIPPED"),
+                ("PAID", "DELIVERED"),
+                ("PAID", "CANCELLED"),
+                ("SHIPPED", "DELIVERED"),
+            ]
+        );
+        assert!(!can_move("UNKNOWN", "PAID"));
+    }
+
+    #[test]
+    fn fulfilment_states_gate_cancellations_and_manual_changes() {
+        let states = [
+            "NONE",
+            "AWAITING_PICK",
+            "PICKED",
+            "PACKED",
+            "SHIPPED",
+            "DELIVERED",
+        ];
+        let pick = |check: fn(&str) -> bool| -> Vec<&str> {
+            states
+                .iter()
+                .copied()
+                .filter(|state| check(state))
+                .collect()
+        };
+        assert_eq!(
+            pick(allows_customer_cancellation),
+            ["NONE", "AWAITING_PICK"]
+        );
+        assert_eq!(
+            pick(allows_warehouse_cancellation),
+            ["AWAITING_PICK", "PICKED"]
+        );
+        assert_eq!(
+            pick(blocks_manual_status_change),
+            ["AWAITING_PICK", "PICKED", "PACKED", "SHIPPED"]
+        );
+    }
+
+    #[test]
+    fn fulfilment_moves_one_step_at_a_time() {
+        let mut state = "NONE";
+        let mut path = vec![state];
+        while let Some(next) = next_step(state) {
+            state = next;
+            path.push(state);
+        }
+        assert_eq!(
+            path,
+            [
+                "NONE",
+                "AWAITING_PICK",
+                "PICKED",
+                "PACKED",
+                "SHIPPED",
+                "DELIVERED"
+            ]
+        );
+        assert_eq!(next_step("CANCELLED"), None);
+        assert_eq!(implied_status("SHIPPED"), Some("SHIPPED"));
+        assert_eq!(implied_status("DELIVERED"), Some("DELIVERED"));
+        assert_eq!(implied_status("PACKED"), None);
+    }
+
+    #[test]
+    fn reasons_and_actors() {
+        let names: Vec<&str> = [
+            Reason::Customer,
+            Reason::Admin,
+            Reason::ReservationExpired,
+            Reason::Warehouse,
+            Reason::AccountErasure,
+        ]
+        .into_iter()
+        .map(Reason::name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "CUSTOMER",
+                "ADMIN",
+                "RESERVATION_EXPIRED",
+                "WAREHOUSE",
+                "ACCOUNT_ERASURE"
+            ]
+        );
+        assert_eq!(Reason::Admin.actor_for("boss"), "boss");
+        assert_eq!(Reason::Warehouse.actor_for("w"), "w");
+    }
+
+    #[test]
+    fn stock_restores_merge_lines_by_product() {
+        let mut order = order();
+        let mut extra = order.items[0].clone();
+        extra.quantity = 5;
+        order.items.push(extra);
+        let data = stock_restore(&order, "client".into());
+        assert_eq!(
+            serde_json::Value::Object(data).to_string(),
+            r#"{"orderId":10,"actor":"client","lines":[{"productId":3,"quantity":1},{"productId":7,"quantity":7}]}"#
+        );
+    }
+
+    #[test]
+    fn status_bodies_are_a_bare_enum_value() {
+        let bind = |json: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            bind_status(&headers, json.as_bytes())
+        };
+        assert_eq!(bind(r#""SHIPPED""#).unwrap(), "SHIPPED");
+        assert_eq!(bind("1").unwrap(), "PAID");
+        assert_eq!(
+            bind(r#""shipped""#),
+            Err(ApiError::Unreadable(
+                "error".into(),
+                "Request body must be one of: PENDING, PAID, SHIPPED, DELIVERED, CANCELLED".into()
+            ))
+        );
+        assert_eq!(
+            bind("null"),
+            Err(ApiError::Unreadable("error".into(), body::MISSING.into()))
+        );
+    }
 }

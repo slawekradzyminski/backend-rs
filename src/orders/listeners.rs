@@ -95,3 +95,16 @@ async fn restore_for_cancellation(conn: &mut PgConnection, order: &Order) -> Dom
     loyalty::restore_redeemed(conn, order, loyalty::points_for(remaining), &reference).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refund_references_name_the_request() {
+        assert_eq!(
+            refund_reference(uuid::Uuid::nil()),
+            "refund:00000000-0000-0000-0000-000000000000"
+        );
+    }
+}
