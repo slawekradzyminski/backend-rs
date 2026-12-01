@@ -43,5 +43,3 @@ EXPOSE 4001 9091
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=6 \
     CMD ["bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/4001; printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; read -r _ status _ <&3; test \"$status\" = 200"]
 ENTRYPOINT ["/app/backend"]
-# Compose files still pass `-Xmx384m` as the command; the binary ignores its arguments.
-CMD ["-Xmx384m"]

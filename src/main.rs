@@ -11,8 +11,8 @@ use backend_rs::{AppState, db, flyway, grpc, logging, routes, seed, telemetry};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The image's CMD and the Compose files pass JVM options (`-Xmx384m`); they mean nothing
-    // here, so every argument is ignored.
+    // The image has no CMD. Older Compose files still pass JVM options (`-Xmx512m`); they mean
+    // nothing here, so every argument is ignored.
     let _ignored: Vec<String> = std::env::args().skip(1).collect();
     let config = match Config::from_env() {
         Ok(config) => config,
