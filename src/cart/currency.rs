@@ -319,4 +319,122 @@ mod tests {
         assert!(normalise_code(Some("EU"), "to").is_err());
         assert!(normalise_code(None, "to").is_err());
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    #[test]
+    fn amount_formats_and_limits() {
+        assert_eq!(amount("1.500").unwrap(), "1.50");
+        assert_eq!(amount("99999999.99").unwrap(), "99999999.99");
+        assert_eq!(amount("007").unwrap(), "7.00");
+        assert!(
+            amount("99999999.991")
+                .unwrap_err()
+                .contains("at most 2 decimals")
+        );
+        assert!(
+            amount("100000000.00")
+                .unwrap_err()
+                .contains("must not exceed 99999999.99")
+        );
+        assert!(amount("-0").unwrap_err().contains("must not be negative"));
+        assert!(amount("-0.5").unwrap_err().contains("must not be negative"));
+        for bad in [".5", "5.", "+-1", "-abc", "1,5", "\u{2003}5", "١"] {
+            assert!(
+                amount(bad).unwrap_err().contains("must be a number"),
+                "{bad}"
+            );
+        }
+        for blank in ["", "   ", "\u{2003}"] {
+            assert!(
+                amount(blank).unwrap_err().contains("amount is required"),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn code_errors_name_the_parameter() {
+        assert_eq!(
+            normalise_code(Some(" "), "from"),
+            Err(ApiError::Custom(
+                StatusCode::BAD_REQUEST,
+                "from is required".into()
+            ))
+        );
+        assert_eq!(
+            normalise_code(Some("EURO"), "Currency code"),
+            Err(ApiError::Custom(
+                StatusCode::BAD_REQUEST,
+                "Currency code must be a 3-letter ISO 4217 code".into()
+            ))
+        );
+        assert!(normalise_code(Some("E1R"), "to").is_err());
+        assert!(normalise_code(Some("ŁÓD"), "to").is_err());
+        assert_eq!(normalise_code(Some("\tgbp\n"), "to").unwrap(), "GBP");
+    }
+
+    #[test]
+    fn currency_bodies_are_trimmed_and_validated() {
+        let bind = |json: &str| bind_currency(&json_headers(), json.as_bytes());
+        let (name, symbol, rate) =
+            bind(r#"{"name":" Euro ","symbol":" € ","rateToUsd":1.08}"#).unwrap();
+        assert_eq!((name.as_str(), symbol.as_str()), ("Euro", "€"));
+        assert_eq!(rate.to_string(), "1.08");
+        assert_eq!(
+            errors(bind("{}")),
+            [
+                ("name".to_owned(), "Currency name is required".to_owned()),
+                (
+                    "symbol".to_owned(),
+                    "Currency symbol is required".to_owned()
+                ),
+                ("rateToUsd".to_owned(), "Rate to USD is required".to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(bind(r#"{"name":"E","symbol":"€","rateToUsd":0}"#)),
+            [(
+                "rateToUsd".to_owned(),
+                "Rate to USD must be greater than 0".to_owned()
+            )]
+        );
+        for rate in ["1234567", "0.0000001"] {
+            assert_eq!(
+                errors(bind(&format!(
+                    r#"{{"name":"E","symbol":"€","rateToUsd":{rate}}}"#
+                ))),
+                [(
+                    "rateToUsd".to_owned(),
+                    "Rate to USD must have at most 6 digits and 6 decimals".to_owned()
+                )]
+            );
+        }
+        assert_eq!(
+            fields(&errors(bind(&format!(
+                r#"{{"name":"{}","symbol":"123456789","rateToUsd":1}}"#,
+                "n".repeat(65)
+            )))),
+            ["name", "symbol"]
+        );
+    }
 }

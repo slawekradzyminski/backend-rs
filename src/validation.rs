@@ -391,4 +391,199 @@ mod tests {
         assert!(!java_is_blank("\u{00A0}"));
         assert_eq!(utf16_len("😀"), 2);
     }
+    fn violations(build: impl FnOnce(&mut Violations)) -> Vec<(&'static str, String)> {
+        let mut v = Violations::new();
+        build(&mut v);
+        v.into_list()
+            .into_iter()
+            .map(|violation| (violation.code, violation.field))
+            .collect()
+    }
+
+    #[test]
+    fn null_fails_only_the_not_constraints() {
+        let codes = violations(|v| {
+            v.field("f", None)
+                .not_null("n")
+                .not_empty("e")
+                .not_blank("b")
+                .visible_text(false, "v")
+                .size_min(1, "s")
+                .size_max(1, "s")
+                .size(1, 2)
+                .email("m")
+                .min_length_unless_blank(3, "l")
+                .max_utf8_bytes(1, "u");
+        });
+        let codes: Vec<&str> = codes.iter().map(|(code, _)| *code).collect();
+        assert_eq!(codes, ["NotNull", "NotEmpty", "NotBlank"]);
+    }
+
+    #[test]
+    fn empty_and_blank_strings() {
+        let codes = |value: &'static str| -> Vec<&'static str> {
+            violations(|v| {
+                v.field("f", Some(value))
+                    .not_empty("e")
+                    .not_blank("b")
+                    .visible_text(false, "v");
+            })
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect()
+        };
+        assert_eq!(codes(""), ["NotEmpty", "NotBlank", "VisibleText"]);
+        assert_eq!(codes(" \t"), ["NotBlank", "VisibleText"]);
+        // NBSP survives String.trim() but is not visible.
+        assert_eq!(codes("\u{00A0}"), ["VisibleText"]);
+        assert_eq!(codes("x"), Vec::<&str>::new());
+        let allowed = violations(|v| {
+            v.field("f", Some("")).visible_text(true, "v");
+        });
+        assert_eq!(allowed, Vec::new());
+    }
+
+    #[test]
+    fn sizes_count_utf16_units_inclusively() {
+        let fails = |value: &str, min: usize, max: usize| {
+            let mut v = Violations::new();
+            v.field("f", Some(value)).size(min, max);
+            let list = v.into_list();
+            list.first().map(|violation| violation.message.clone())
+        };
+        assert_eq!(fails("ab", 2, 3), None);
+        assert_eq!(fails("abc", 2, 3), None);
+        assert_eq!(
+            fails("abcd", 2, 3),
+            Some("size must be between 2 and 3".into())
+        );
+        assert_eq!(
+            fails("a", 2, 3),
+            Some("size must be between 2 and 3".into())
+        );
+        // One emoji is two UTF-16 units.
+        assert_eq!(fails("😀", 2, 2), None);
+        assert_eq!(fails("ł", 1, 1), None);
+        let mut v = Violations::new();
+        v.field("f", Some("😀"))
+            .size_max(1, "too long")
+            .size_min(3, "too short");
+        assert_eq!(v.into_list().len(), 2);
+    }
+
+    #[test]
+    fn utf8_bytes_and_min_length_unless_blank() {
+        let count = |value: &str| {
+            let mut v = Violations::new();
+            v.field("f", Some(value))
+                .max_utf8_bytes(4, "bytes")
+                .min_length_unless_blank(3, "min");
+            v.into_list().len()
+        };
+        assert_eq!(count("abcd"), 0);
+        assert_eq!(count("żż"), 1); // 4 bytes but 2 characters
+        assert_eq!(count("żżż"), 1); // 6 bytes
+        assert_eq!(count("ab"), 1);
+        assert_eq!(count(""), 0);
+        assert_eq!(count("  "), 0);
+        assert_eq!(count("\u{2003}"), 0);
+    }
+
+    #[test]
+    fn patterns_must_match_the_whole_value() {
+        let regex = Regex::new("^[a-z]+$").unwrap();
+        let ok = |value: &str| {
+            let mut v = Violations::new();
+            v.field("f", Some(value)).pattern(&regex, "p");
+            v.finish().is_ok()
+        };
+        assert!(ok("abc"));
+        assert!(!ok("abc1"));
+        assert!(!ok(""));
+    }
+
+    #[test]
+    fn by_field_keeps_the_first_message_per_field_after_sorting() {
+        let violation = |field: &str, code: &'static str, message: &str| Violation {
+            field: field.into(),
+            code,
+            message: message.into(),
+        };
+        let map = by_field(vec![
+            violation("a", "Size", "a size"),
+            violation("b", "Pattern", "b pattern"),
+            violation("a", "NotBlank", "a blank"),
+            violation("c", "Max", "B max"),
+            violation("c", "Min", "A min"),
+        ]);
+        assert_eq!(
+            map,
+            [
+                ("a".to_owned(), "a blank".to_owned()),
+                ("b".to_owned(), "b pattern".to_owned()),
+                ("c".to_owned(), "A min".to_owned()),
+            ]
+        );
+        assert_eq!(by_field(Vec::new()), Vec::new());
+        assert!(Violations::new().finish().is_ok());
+    }
+
+    #[test]
+    fn messages_compare_in_utf16_order() {
+        // U+1F600 is the surrogate pair D83D DE00, which sorts before U+FF5E in UTF-16.
+        let map = by_field(vec![
+            Violation {
+                field: "f".into(),
+                code: "Pattern",
+                message: "\u{FF5E}".into(),
+            },
+            Violation {
+                field: "f".into(),
+                code: "Pattern",
+                message: "😀".into(),
+            },
+        ]);
+        assert_eq!(map[0].1, "😀");
+    }
+
+    #[test]
+    fn java_string_helpers() {
+        assert_eq!(java_trim("\u{0001} a \u{001F}"), "a");
+        assert_eq!(java_trim("\u{00A0}a"), "\u{00A0}a");
+        assert_eq!(java_strip("\u{2003}a\u{3000}"), "a");
+        assert_eq!(java_strip("\u{00A0}a"), "\u{00A0}a");
+        assert!(java_is_whitespace('\u{001C}'));
+        assert!(java_is_whitespace('\u{2028}'));
+        assert!(!java_is_whitespace('\u{200B}'));
+        assert!(java_is_blank(""));
+        assert!(!has_text(""));
+        assert!(has_text(" a "));
+        assert_eq!(utf16_len(""), 0);
+        assert_eq!(utf16_len("aż😀"), 4);
+    }
+
+    #[test]
+    fn email_edge_cases() {
+        for ok in [
+            "\"a@b\"@example.com",
+            "a@[IPv6:2001:db8::1]",
+            "user@sub-domain.example",
+            "Ünïcode@exämple.de",
+            &format!("{}@b.com", "a".repeat(64)),
+            &format!("a@{}.com", "b".repeat(63)),
+        ] {
+            assert!(is_valid_email(ok), "{ok}");
+        }
+        for bad in [
+            "a@b..com",
+            ".a@b.com",
+            "a.@b.com",
+            "a@b.com.",
+            "a@[1.2.3.4",
+            "no-at-sign",
+            &format!("a@{}", vec!["b".repeat(63); 5].join(".")),
+        ] {
+            assert!(!is_valid_email(bad), "{bad}");
+        }
+    }
 }

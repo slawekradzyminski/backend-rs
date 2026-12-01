@@ -535,4 +535,103 @@ mod tests {
             r#"{"username":"u","items":[{"productId":1,"quantity":2}],"totalPrice":20.00,"totalItems":2}"#
         );
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    #[test]
+    fn subtotals_add_scales_like_big_decimal() {
+        let line = |price: &str, quantity| CartItem {
+            product_id: 1,
+            quantity,
+            price: d(price),
+            current_price: d("0"),
+        };
+        assert_eq!(subtotal(&[line("1.5", 3)]).to_string(), "4.5");
+        assert_eq!(
+            subtotal(&[line("1.5", 0), line("2.25", 2)]).to_string(),
+            "4.50"
+        );
+        // The kept price counts, not the current one.
+        assert_eq!(subtotal(&[line("9.99", 1)]).to_string(), "9.99");
+    }
+
+    #[test]
+    fn add_requests_need_a_product_and_a_positive_quantity() {
+        let bind = |json: &str| bind_add(&json_headers(), json.as_bytes());
+        assert_eq!(
+            bind(r#"{"productId":7,"quantity":2,"price":1}"#).unwrap(),
+            (7, 2)
+        );
+        assert_eq!(
+            errors(bind("{}")),
+            [
+                ("productId".to_owned(), "must not be null".to_owned()),
+                ("quantity".to_owned(), "must not be null".to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(bind(r#"{"productId":1,"quantity":0}"#)),
+            [(
+                "quantity".to_owned(),
+                "must be greater than or equal to 1".to_owned()
+            )]
+        );
+        assert!(matches!(
+            bind(r#"{"productId":1,"quantity":1.5}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
+
+    #[test]
+    fn update_requests_allow_zero() {
+        let bind = |json: &str| bind_update(&json_headers(), json.as_bytes());
+        assert_eq!(bind(r#"{"quantity":0}"#).unwrap(), 0);
+        assert_eq!(
+            errors(bind(r#"{"quantity":-1}"#)),
+            [(
+                "quantity".to_owned(),
+                "Quantity cannot be negative".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(bind(r#"{"quantity":null}"#)),
+            [("quantity".to_owned(), "must not be null".to_owned())]
+        );
+    }
+
+    #[test]
+    fn cart_errors_use_the_cart_wording() {
+        assert_eq!(
+            cart_error(ApiError::Concurrent),
+            ApiError::custom(StatusCode::CONFLICT, CHANGED_CONCURRENTLY)
+        );
+        assert_eq!(cart_error(ApiError::Conflict), ApiError::Conflict);
+        assert_eq!(
+            insufficient_stock(9),
+            ApiError::Custom(
+                StatusCode::CONFLICT,
+                "Insufficient stock for product 9".into()
+            )
+        );
+        assert_eq!(
+            path_product_id(&"/api/v1/cart/items/12".parse().unwrap()).unwrap(),
+            12
+        );
+        assert!(path_product_id(&"/api/v1/cart/items/x".parse().unwrap()).is_err());
+    }
 }

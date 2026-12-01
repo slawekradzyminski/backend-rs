@@ -775,4 +775,387 @@ mod tests {
         assert_eq!(Role::from_ordinal(2), Some(Role::Warehouse));
         assert_eq!(Role::from_ordinal(3), None);
     }
+    fn config_with(vars: &[(&str, &str)]) -> Config {
+        let mut map: HashMap<String, String> =
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into();
+        for (name, value) in vars {
+            map.insert((*name).to_owned(), (*value).to_owned());
+        }
+        Config::from_vars(map).unwrap()
+    }
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.append(*name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn path_variables_are_captured_in_order() {
+        assert_eq!(
+            path_variables(
+                "/api/v1/users/{username}/orders/{id}",
+                "/api/v1/users/bob/orders/7"
+            ),
+            Some(vec![("username", "bob"), ("id", "7")])
+        );
+        assert_eq!(path_variables("/a/**", "/a"), Some(vec![]));
+        assert_eq!(path_variables("/**", "/anything/at/all"), Some(vec![]));
+        assert_eq!(path_variables("/{x}/**", "/v/rest"), Some(vec![("x", "v")]));
+        assert_eq!(path_variables("/{x}/**", "/"), None);
+        assert_eq!(path_variables("/a/b", "/a"), None);
+        assert!(path_matches("/a/%7Bx%7D", "/a/%7Bx%7D"));
+        assert!(!path_matches("/a/{x}", "/a//"));
+    }
+
+    #[test]
+    fn principals_and_roles() {
+        assert_eq!(Principal::default(), Principal::Anonymous);
+        assert!(Principal::Anonymous.user().is_none());
+        assert!(!Principal::Anonymous.is_authenticated());
+        let admin = user("a", &[Role::Client, Role::Admin]);
+        assert!(admin.is_authenticated());
+        assert!(admin.user().unwrap().is_admin());
+        assert!(!user("w", &[Role::Warehouse]).user().unwrap().is_admin());
+        assert!(!user("n", &[]).user().unwrap().is_admin());
+        assert_eq!(Role::Warehouse.authority(), "ROLE_WAREHOUSE");
+        assert_eq!(Role::Admin.authority(), "ROLE_ADMIN");
+        assert_eq!(Role::from_ordinal(-1), None);
+        for role in [Role::Admin, Role::Client, Role::Warehouse] {
+            assert_eq!(Role::from_ordinal(role as i16), Some(role));
+        }
+    }
+
+    #[test]
+    fn auth_failures_answer_with_the_filter_text_block() {
+        for (failure, status) in [
+            (AuthFailure::InvalidToken, 401),
+            (AuthFailure::Internal, 500),
+            (AuthFailure::DatabaseUnavailable, 503),
+        ] {
+            let response = failure.response();
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], error::FILTER_JSON);
+        }
+    }
+
+    #[test]
+    fn non_ascii_bearer_tokens_become_a_replacement_character() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer \xff").unwrap(),
+        );
+        assert_eq!(bearer_token(&headers), Some("\u{FFFD}"));
+    }
+
+    #[test]
+    fn security_headers_and_cache_control() {
+        let mut response = StatusCode::OK.into_response();
+        add_headers(&mut response, "/api/v1/products");
+        let h = response.headers();
+        assert_eq!(h.get_all(header::VARY).iter().count(), 3);
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(h[header::X_XSS_PROTECTION], "0");
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(
+            h[header::CACHE_CONTROL],
+            "no-cache, no-store, max-age=0, must-revalidate"
+        );
+        assert_eq!(h[header::PRAGMA], "no-cache");
+        assert_eq!(h[header::EXPIRES], "0");
+
+        let mut internal = StatusCode::OK.into_response();
+        add_headers(&mut internal, "/internal/v1/jwks.json");
+        assert!(internal.headers().get(header::VARY).is_none());
+
+        let mut cached = StatusCode::OK.into_response();
+        cached.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("max-age=60"),
+        );
+        add_headers(&mut cached, "/x");
+        assert_eq!(cached.headers()[header::CACHE_CONTROL], "max-age=60");
+        assert!(cached.headers().get(header::PRAGMA).is_none());
+
+        let mut not_modified = StatusCode::NOT_MODIFIED.into_response();
+        add_headers(&mut not_modified, "/x");
+        assert!(not_modified.headers().get(header::CACHE_CONTROL).is_none());
+        assert_eq!(not_modified.headers()[header::X_FRAME_OPTIONS], "DENY");
+    }
+
+    #[test]
+    fn origins_split_into_scheme_host_and_port() {
+        assert_eq!(
+            origin_parts("http://localhost:8081"),
+            Some(("http".into(), "localhost".into(), Some(8081)))
+        );
+        assert_eq!(
+            origin_parts("https://user@example.com/path?q#f"),
+            Some(("https".into(), "example.com".into(), None))
+        );
+        assert_eq!(
+            origin_parts("http://[::1]:9"),
+            Some(("http".into(), "[::1]".into(), Some(9)))
+        );
+        assert_eq!(
+            origin_parts("http://[::1]"),
+            Some(("http".into(), "[::1]".into(), None))
+        );
+        assert_eq!(origin_parts("localhost:8081"), None);
+        assert_eq!(origin_parts("http://h:99999"), None);
+        assert_eq!(origin_parts("http://h:x"), None);
+        assert_eq!(default_port("HTTPS", None), Some(443));
+        assert_eq!(default_port("wss", None), Some(443));
+        assert_eq!(default_port("ws", None), Some(80));
+        assert_eq!(default_port("ftp", None), None);
+        assert_eq!(default_port("http", Some(1)), Some(1));
+    }
+
+    #[test]
+    fn the_request_origin_honours_forwarded_headers_only_when_trusted() {
+        let h = headers(&[
+            ("host", "backend:4001"),
+            ("x-forwarded-proto", "HTTPS, http"),
+            ("x-forwarded-host", "shop.example.com"),
+            ("x-forwarded-port", "8443"),
+        ]);
+        assert_eq!(
+            request_origin(&h, false),
+            ("http".into(), "backend".into(), 4001)
+        );
+        assert_eq!(
+            request_origin(&h, true),
+            ("https".into(), "shop.example.com".into(), 8443)
+        );
+        let h = headers(&[("host", "example.com"), ("x-forwarded-proto", "https")]);
+        assert_eq!(
+            request_origin(&h, true),
+            ("https".into(), "example.com".into(), 443)
+        );
+        assert_eq!(
+            request_origin(&HeaderMap::new(), false),
+            ("http".into(), String::new(), 80)
+        );
+    }
+
+    #[test]
+    fn base_urls_omit_default_ports() {
+        let plain = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "none")]);
+        let trusted = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "framework")]);
+        assert_eq!(
+            request_base_url(&plain, &headers(&[("host", "localhost:4001")])),
+            "http://localhost:4001"
+        );
+        assert_eq!(
+            request_base_url(&plain, &headers(&[("host", "localhost:80")])),
+            "http://localhost"
+        );
+        assert_eq!(
+            request_base_url(&plain, &headers(&[("host", "[::1]:8080")])),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            request_base_url(
+                &trusted,
+                &headers(&[
+                    ("host", "b:4001"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "a.example")
+                ])
+            ),
+            "https://a.example"
+        );
+    }
+
+    #[test]
+    fn logout_redirects_for_four_methods() {
+        let config = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "none")]);
+        let h = headers(&[("host", "localhost:4001")]);
+        for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
+            let response = logout_filter(&config, &method, "/logout", &h).unwrap();
+            assert_eq!(response.status(), StatusCode::FOUND);
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                "http://localhost:4001/login?logout"
+            );
+        }
+        assert!(logout_filter(&config, &Method::PATCH, "/logout", &h).is_none());
+        assert!(logout_filter(&config, &Method::GET, "/logout/", &h).is_none());
+        assert!(logout_filter(&config, &Method::GET, "/api/logout", &h).is_none());
+    }
+
+    type Pairs = Vec<(String, String)>;
+
+    fn cors_headers(outcome: Cors) -> Result<Pairs, (u16, Pairs)> {
+        let pairs = |headers: &HeaderMap| {
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str().to_owned(), value.to_str().unwrap().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        match outcome {
+            Cors::Continue(list) => Ok(list
+                .into_iter()
+                .map(|(name, value)| (name.as_str().to_owned(), value.to_str().unwrap().to_owned()))
+                .collect()),
+            Cors::Respond(response) => Err((response.status().as_u16(), pairs(response.headers()))),
+        }
+    }
+
+    #[test]
+    fn simple_cors_requests_from_allowed_origins_get_the_headers() {
+        let config = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "none")]);
+        let h = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:8081"),
+        ]);
+        let out = cors_headers(cors(&config, &Method::GET, "/api/v1/products", &h)).unwrap();
+        let names: Vec<&str> = out.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "access-control-allow-origin",
+                "access-control-expose-headers",
+                "access-control-allow-credentials"
+            ]
+        );
+        assert_eq!(out[0].1, "http://localhost:8081");
+        // No origin, same origin and internal paths are not CORS requests.
+        let none = headers(&[("host", "localhost:4001")]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::GET, "/x", &none)).unwrap(),
+            Pairs::new()
+        );
+        let same = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:4001"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::GET, "/x", &same)).unwrap(),
+            Pairs::new()
+        );
+        let internal = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(
+                &config,
+                &Method::GET,
+                "/internal/v1/events",
+                &internal
+            ))
+            .unwrap(),
+            Pairs::new()
+        );
+    }
+
+    #[test]
+    fn disallowed_origins_and_methods_are_invalid_cors_requests() {
+        let config = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "none")]);
+        let evil = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::GET, "/x", &evil))
+                .unwrap_err()
+                .0,
+            403
+        );
+        let blank = headers(&[("host", "localhost:4001"), ("origin", " ")]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::GET, "/x", &blank))
+                .unwrap_err()
+                .0,
+            403
+        );
+        let ok = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:8081/"),
+        ]);
+        assert!(cors_headers(cors(&config, &Method::GET, "/x", &ok)).is_ok());
+        assert_eq!(
+            cors_headers(cors(&config, &Method::HEAD, "/x", &ok))
+                .unwrap_err()
+                .0,
+            403
+        );
+    }
+
+    #[test]
+    fn preflights_answer_themselves() {
+        let config = config_with(&[("SERVER_FORWARD_HEADERS_STRATEGY", "none")]);
+        let h = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:8081"),
+            ("access-control-request-method", "PATCH"),
+            (
+                "access-control-request-headers",
+                "content-type, X-Unknown, authorization",
+            ),
+        ]);
+        let (status, out) = cors_headers(cors(&config, &Method::OPTIONS, "/x", &h)).unwrap_err();
+        assert_eq!(status, 200);
+        let get = |name: &str| out.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        assert_eq!(
+            get("access-control-allow-methods"),
+            Some("GET,POST,PUT,PATCH,DELETE,OPTIONS")
+        );
+        assert_eq!(
+            get("access-control-allow-headers"),
+            Some("content-type, authorization")
+        );
+        assert_eq!(get("access-control-max-age"), Some("3600"));
+        assert_eq!(get("access-control-allow-credentials"), Some("true"));
+
+        let unknown = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:8081"),
+            ("access-control-request-method", "GET"),
+            ("access-control-request-headers", "x-unknown"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::OPTIONS, "/x", &unknown))
+                .unwrap_err()
+                .0,
+            403
+        );
+        let bad_method = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://localhost:8081"),
+            ("access-control-request-method", "TRACE"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::OPTIONS, "/x", &bad_method))
+                .unwrap_err()
+                .0,
+            403
+        );
+        let internal = headers(&[
+            ("host", "localhost:4001"),
+            ("origin", "http://evil.example"),
+            ("access-control-request-method", "GET"),
+        ]);
+        assert_eq!(
+            cors_headers(cors(&config, &Method::OPTIONS, "/internal/x", &internal)).unwrap_err(),
+            (200, vec![])
+        );
+    }
+
+    #[test]
+    fn origin_pattern_edge_cases() {
+        assert!(origin_matches(" http://a.example/ ", "http://a.example"));
+        assert!(!origin_matches("http://a.example", "http://a.example.evil"));
+        assert!(!origin_matches("https://*.byst.re", "https://byst.re"));
+        // A malformed port list is a literal pattern.
+        assert!(!origin_matches("http://h:[x]", "http://h:1"));
+        assert!(origin_matches("http://h:[x]", "http://h:[x]"));
+        assert!(!origin_matches("http://h:[]", "http://h:1"));
+        // Regex metacharacters in a pattern are literal.
+        assert!(!origin_matches("http://a.b", "http://aXb"));
+    }
 }

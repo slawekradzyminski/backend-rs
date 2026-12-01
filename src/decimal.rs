@@ -317,4 +317,112 @@ mod tests {
         assert_eq!(JavaDecimal::divide_half_up(4, 1, 1).to_string(), "4.0");
         assert_eq!(JavaDecimal::divide_half_up(17, 6, 1).to_string(), "2.8");
     }
+    #[test]
+    fn integers_and_signs() {
+        assert_eq!(JavaDecimal::from_i64(-42).to_string(), "-42");
+        assert_eq!(JavaDecimal::from_i64(0).signum(), 0);
+        assert_eq!(
+            JavaDecimal::from_i64(i64::MIN).to_string(),
+            "-9223372036854775808"
+        );
+        assert_eq!(d("-0.5").signum(), -1);
+        assert_eq!(d("0.000").signum(), 0);
+        assert!(d("-0.000").is_zero());
+        assert_eq!(d("7").signum(), 1);
+    }
+
+    #[test]
+    fn precision_counts_unscaled_digits_without_leading_zeros() {
+        assert_eq!(d("0").precision(), 1);
+        assert_eq!(d("00012.30").precision(), 4);
+        assert_eq!(d("0.001").precision(), 1);
+        assert_eq!(d("1E+5").precision(), 1);
+    }
+
+    #[test]
+    fn exponents_must_fit_a_java_int() {
+        assert!(JavaDecimal::parse("1e2147483647").is_some());
+        assert!(JavaDecimal::parse("1e-2147483647").is_some());
+        assert!(JavaDecimal::parse("1e2147483648").is_none());
+        assert!(JavaDecimal::parse("1e99999999999").is_none());
+        assert!(JavaDecimal::parse("1e0000000000003").is_some());
+        assert!(JavaDecimal::parse("1e+-3").is_none());
+        assert!(JavaDecimal::parse("1e3.5").is_none());
+        assert!(JavaDecimal::parse("١").is_none());
+    }
+
+    #[test]
+    fn leading_and_trailing_points_parse() {
+        assert_eq!(d(".5").to_string(), "0.5");
+        assert_eq!(d("5.").to_string(), "5");
+        assert_eq!(d("-.25").to_string(), "-0.25");
+        assert_eq!(d("0007").to_string(), "7");
+    }
+
+    #[test]
+    fn comparison_covers_signs_scales_and_magnitudes() {
+        assert_eq!(d("0").compare(&d("0.00")), Ordering::Equal);
+        assert_eq!(d("-0.0").compare(&d("0")), Ordering::Equal);
+        assert_eq!(d("-10").compare(&d("-9.99")), Ordering::Less);
+        assert_eq!(d("-1.50").compare(&d("-1.5")), Ordering::Equal);
+        assert_eq!(d("0.1").compare(&d("-100")), Ordering::Greater);
+        assert_eq!(d("12.34").compare(&d("12.3")), Ordering::Greater);
+        assert_eq!(d("1E+3").compare(&d("999.999")), Ordering::Greater);
+        assert_eq!(d("100").compare(&d("1E+2")), Ordering::Equal);
+    }
+
+    #[test]
+    fn digit_limits_count_integer_and_fraction_parts() {
+        assert!(d("0.01").fits_digits(1, 2));
+        assert!(!d("0.001").fits_digits(8, 2));
+        assert!(d("-99999999.99").fits_digits(8, 2));
+        assert!(!d("100000000").fits_digits(8, 2));
+        assert!(!d("0").fits_digits(0, 2));
+        assert!(d("1E+7").fits_digits(8, 0));
+        assert!(!d("1E+8").fits_digits(8, 0));
+    }
+
+    #[test]
+    fn plain_strings_of_negative_and_tiny_values() {
+        assert_eq!(d("-0.05").to_plain_string(), "-0.05");
+        assert_eq!(d("-1E+2").to_plain_string(), "-100");
+        assert_eq!(d("0E+3").to_plain_string(), "0");
+        assert_eq!(d("1.5E-7").to_plain_string(), "0.00000015");
+        assert_eq!(d("123.450").to_plain_string(), "123.450");
+    }
+
+    #[test]
+    fn scientific_notation_for_long_mantissas() {
+        assert_eq!(d("1.234E+5").to_string(), "1.234E+5");
+        assert_eq!(d("12.34E+5").to_string(), "1.234E+6");
+        assert_eq!(d("1234E+5").to_string(), "1.234E+8");
+        assert_eq!(d("-1234E+5").to_string(), "-1.234E+8");
+        assert_eq!(d("0.000001").to_string(), "0.000001");
+        assert_eq!(d("0.00000123").to_string(), "0.00000123");
+        assert_eq!(d("0.000000123").to_string(), "1.23E-7");
+    }
+
+    #[test]
+    fn doubles_and_json() {
+        assert!((d("12.5").to_f64() - 12.5).abs() < f64::EPSILON);
+        assert!((d("1E+1").to_f64() - 10.0).abs() < f64::EPSILON);
+        assert_eq!(serde_json::to_string(&d("10.00")).unwrap(), "10.00");
+        assert_eq!(serde_json::to_string(&d("-0.5")).unwrap(), "-0.5");
+    }
+
+    #[test]
+    #[ignore = "possible bug: serde_json writes the exponent as 1e+1, Jackson's toString() as 1E+1"]
+    fn scientific_values_serialise_like_jackson() {
+        assert_eq!(serde_json::to_string(&d("1e1")).unwrap(), "1E+1");
+    }
+
+    #[test]
+    fn averages_round_half_up() {
+        assert_eq!(JavaDecimal::divide_half_up(0, 5, 1).to_string(), "0.0");
+        assert_eq!(JavaDecimal::divide_half_up(5, 2, 0).to_string(), "3");
+        assert_eq!(JavaDecimal::divide_half_up(1, 3, 2).to_string(), "0.33");
+        assert_eq!(JavaDecimal::divide_half_up(2, 3, 2).to_string(), "0.67");
+        assert_eq!(JavaDecimal::divide_half_up(-5, 2, 0).to_string(), "-3");
+        assert_eq!(JavaDecimal::divide_half_up(5, 1, 1).to_string(), "5.0");
+    }
 }

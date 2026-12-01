@@ -766,4 +766,269 @@ mod tests {
     fn codes_are_trimmed_and_upper_cased() {
         assert_eq!(normalize("  welcome10 "), "WELCOME10");
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    fn request(json: &str) -> ApiResult<CouponRequest> {
+        bind_request(&json_headers(), json.as_bytes())
+    }
+
+    fn coupon(kind: &str) -> Coupon {
+        let at = chrono::NaiveDate::from_ymd_opt(2020, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        Coupon {
+            id: 1,
+            code: "SAVE10".into(),
+            description: None,
+            kind: kind.into(),
+            value: d("10"),
+            min_order_amount: None,
+            valid_from: None,
+            valid_until: None,
+            max_redemptions: None,
+            per_user_limit: 1,
+            redemption_count: 0,
+            active: true,
+            created_at: at,
+            updated_at: at,
+        }
+    }
+
+    #[test]
+    fn percentage_discounts_round_half_up_and_never_exceed_the_subtotal() {
+        assert_eq!(
+            discount("PERCENTAGE", d("12.5"), d("0.10")).to_string(),
+            "0.01"
+        );
+        assert_eq!(
+            discount("PERCENTAGE", d("33"), d("0.05")).to_string(),
+            "0.02"
+        );
+        assert_eq!(
+            discount("PERCENTAGE", d("100"), d("19.99")).to_string(),
+            "19.99"
+        );
+        assert_eq!(
+            discount("PERCENTAGE", d("150"), d("10.00")).to_string(),
+            "10.00"
+        );
+        assert_eq!(
+            discount("FIXED_AMOUNT", d("5.555"), d("10")).to_string(),
+            "5.56"
+        );
+        assert_eq!(
+            discount("FIXED_AMOUNT", d("5"), d("-1")).to_string(),
+            "0.00"
+        );
+        // Anything but PERCENTAGE is a fixed amount.
+        assert_eq!(discount("UNKNOWN", d("3"), d("10")).to_string(), "3.00");
+    }
+
+    #[test]
+    fn normalisation_is_java_trim_and_unicode_upper_case() {
+        assert_eq!(normalize("\tsave-10\n"), "SAVE-10");
+        assert_eq!(normalize("straße"), "STRASSE");
+        assert_eq!(normalize(""), "");
+    }
+
+    #[test]
+    fn statuses_follow_activity_dates_and_redemptions() {
+        let past = chrono::NaiveDate::from_ymd_opt(2000, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let future = chrono::NaiveDate::from_ymd_opt(2999, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert_eq!(status_of(&coupon("PERCENTAGE")), "ACTIVE");
+        let mut c = coupon("PERCENTAGE");
+        c.active = false;
+        c.valid_from = Some(future);
+        assert_eq!(status_of(&c), "INACTIVE");
+        let mut c = coupon("PERCENTAGE");
+        c.valid_from = Some(future);
+        assert_eq!(status_of(&c), "SCHEDULED");
+        let mut c = coupon("PERCENTAGE");
+        c.valid_until = Some(past);
+        assert_eq!(status_of(&c), "EXPIRED");
+        let mut c = coupon("PERCENTAGE");
+        c.max_redemptions = Some(2);
+        c.redemption_count = 2;
+        assert_eq!(status_of(&c), "EXHAUSTED");
+        c.redemption_count = 1;
+        assert_eq!(status_of(&c), "ACTIVE");
+    }
+
+    #[test]
+    fn a_valid_request_is_normalised() {
+        let request = request(
+            r#"{"code":"summer-25","type":"FIXED_AMOUNT","value":"5.5","minOrderAmount":0,
+                "maxRedemptions":1,"perUserLimit":1,"active":false,"unknown":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(request.code, "SUMMER-25");
+        assert_eq!(request.kind, "FIXED_AMOUNT");
+        assert_eq!(request.value.to_string(), "5.5");
+        assert_eq!(
+            request.min_order_amount.map(|m| m.to_string()).as_deref(),
+            Some("0")
+        );
+        assert_eq!(request.active, Some(false));
+        // The pattern sees the untrimmed code.
+        assert_eq!(
+            fields(&errors(bind_request(
+                &json_headers(),
+                br#"{"code":" summer-25 ","type":"PERCENTAGE","value":1}"#
+            ))),
+            ["code"]
+        );
+    }
+
+    #[test]
+    fn missing_fields_are_reported_in_rank_order() {
+        let errors = errors(request("{}"));
+        assert_eq!(
+            errors,
+            [
+                ("code".to_owned(), "Coupon code is required".to_owned()),
+                ("type".to_owned(), "Coupon type is required".to_owned()),
+                ("value".to_owned(), "Coupon value is required".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn coupon_values_and_limits_are_bounded() {
+        let found = errors(request(
+            r#"{"code":"ab","type":"PERCENTAGE","value":0,"minOrderAmount":-1,
+                "maxRedemptions":0,"perUserLimit":0}"#,
+        ));
+        assert_eq!(
+            fields(&found),
+            [
+                "code",
+                "value",
+                "maxRedemptions",
+                "minOrderAmount",
+                "perUserLimit"
+            ]
+        );
+        let found = errors(request(
+            r#"{"code":"OK1","type":"PERCENTAGE","value":123456789.999}"#,
+        ));
+        assert_eq!(
+            found,
+            [(
+                "value".to_owned(),
+                "Coupon value must have at most 8 digits and 2 decimals".to_owned()
+            )]
+        );
+        assert_eq!(
+            fields(&errors(request(&format!(
+                r#"{{"code":"{}","type":"PERCENTAGE","value":1}}"#,
+                "A".repeat(33)
+            )))),
+            ["code"]
+        );
+        assert!(
+            request(&format!(
+                r#"{{"code":"{}","type":"PERCENTAGE","value":0.01}}"#,
+                "A".repeat(32)
+            ))
+            .is_ok()
+        );
+        assert_eq!(
+            fields(&errors(request(&format!(
+                r#"{{"code":"ABC","type":"PERCENTAGE","value":1,"description":"{}"}}"#,
+                "d".repeat(256)
+            )))),
+            ["description"]
+        );
+    }
+
+    #[test]
+    fn unknown_types_and_wrong_json_types_are_unreadable() {
+        assert!(matches!(
+            request(r#"{"code":"ABC","type":"BOGUS","value":1}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+        assert!(matches!(
+            request(r#"{"code":5,"type":"PERCENTAGE","value":1}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+        assert!(matches!(request("[]"), Err(ApiError::Unreadable(..))));
+    }
+
+    #[test]
+    fn definitions_cap_percentages_and_order_dates() {
+        let mut request = request(r#"{"code":"ABC","type":"PERCENTAGE","value":100}"#).unwrap();
+        assert!(validate_definition(&request).is_ok());
+        request.value = d("100.01");
+        assert_eq!(
+            validate_definition(&request),
+            Err(ApiError::custom(
+                StatusCode::BAD_REQUEST,
+                "Percentage coupons cannot exceed 100"
+            ))
+        );
+        request.kind = "FIXED_AMOUNT";
+        assert!(validate_definition(&request).is_ok());
+        let day = |n| {
+            chrono::NaiveDate::from_ymd_opt(2030, 1, n)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        };
+        request.valid_from = Some(day(2));
+        request.valid_until = Some(day(2));
+        assert_eq!(
+            validate_definition(&request),
+            Err(ApiError::custom(
+                StatusCode::BAD_REQUEST,
+                "validUntil must be after validFrom"
+            ))
+        );
+        request.valid_until = Some(day(3));
+        assert!(validate_definition(&request).is_ok());
+        request.valid_from = None;
+        request.valid_until = Some(day(1));
+        assert!(validate_definition(&request).is_ok());
+    }
+
+    #[test]
+    fn the_apply_body_needs_a_short_code() {
+        let bind = |json: &str| bind_code(&json_headers(), json.as_bytes());
+        assert_eq!(bind(r#"{"code":" save10 "}"#).unwrap(), " save10 ");
+        assert_eq!(
+            errors(bind(r#"{"code":"  "}"#)),
+            [("code".to_owned(), "Coupon code is required".to_owned())]
+        );
+        assert_eq!(
+            errors(bind(&format!(r#"{{"code":"{}"}}"#, "x".repeat(65)))),
+            [("code".to_owned(), "Coupon code is too long".to_owned())]
+        );
+        assert_eq!(fields(&errors(bind("{}"))), ["code"]);
+    }
 }

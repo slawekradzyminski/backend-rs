@@ -563,4 +563,93 @@ mod tests {
         assert_eq!(tier_for(1000), "SILVER");
         assert_eq!(tier_for(5000), "GOLD");
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn d(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn points_for_rounds_to_cents() {
+        assert_eq!(points_for(d("0.005")), 1);
+        assert_eq!(points_for(d("0.004")), 0);
+        assert_eq!(points_for(d("1")), 100);
+        assert_eq!(points_for(d("-2.50")), -250);
+        assert_eq!(value_of(-150).to_string(), "-1.50");
+        assert_eq!(value_of(1).to_string(), "0.01");
+        assert_eq!(tier_for(-1), "BRONZE");
+        assert_eq!(tier_for(4999), "SILVER");
+        assert_eq!(tier_for(i64::MAX), "GOLD");
+    }
+
+    #[test]
+    fn one_point_is_earned_per_full_unit() {
+        assert_eq!(earned_for(d("0")), 0);
+        assert_eq!(earned_for(d("-10")), 0);
+        assert_eq!(earned_for(d("0.99")), 0);
+        assert_eq!(earned_for(d("1.00")), 1);
+        assert_eq!(earned_for(d("99.99")), 99);
+        assert_eq!(earned_for(d("120.5")), 120);
+    }
+
+    #[test]
+    fn refunds_revoke_a_proportional_share_rounded_down() {
+        assert_eq!(revocable_for(100, d("100.00"), d("50.00")), 50);
+        assert_eq!(revocable_for(99, d("100.00"), d("50.00")), 49);
+        assert_eq!(revocable_for(10, d("30.00"), d("10.00")), 3);
+        assert_eq!(revocable_for(10, d("30.00"), d("30.00")), 10);
+        assert_eq!(revocable_for(10, d("30.00"), d("45.00")), 10);
+        assert_eq!(revocable_for(0, d("30.00"), d("10.00")), 0);
+        assert_eq!(revocable_for(10, d("0"), d("10.00")), 0);
+        assert_eq!(revocable_for(10, d("30.00"), d("0")), 0);
+        assert_eq!(revocable_for(10, d("30.00"), d("0.01")), 0);
+        assert_eq!(order_reference(7), "order:7");
+    }
+
+    #[test]
+    fn redeemed_points_are_bounded() {
+        let bind = |json: &str| bind_points(&json_headers(), json.as_bytes());
+        assert_eq!(bind(r#"{"points":100}"#).unwrap(), 100);
+        assert_eq!(bind(r#"{"points":100000000}"#).unwrap(), 100_000_000);
+        // Multiples of 100 are checked by the handler, not here.
+        assert_eq!(bind(r#"{"points":150}"#).unwrap(), 150);
+        assert_eq!(
+            errors(bind("{}")),
+            [("points".to_owned(), "Points are required".to_owned())]
+        );
+        assert_eq!(
+            errors(bind(r#"{"points":99}"#)),
+            [(
+                "points".to_owned(),
+                "Points must be at least 100".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(bind(r#"{"points":100000001}"#)),
+            [(
+                "points".to_owned(),
+                "Points cannot exceed 100000000".to_owned()
+            )]
+        );
+        assert!(matches!(
+            bind(r#"{"points":"many"}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
 }

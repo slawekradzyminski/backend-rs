@@ -395,4 +395,122 @@ mod tests {
             443
         );
     }
+    fn accepts(value: &'static str) -> bool {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_static(value));
+        prefers_html(&headers)
+    }
+
+    #[test]
+    fn the_most_preferred_media_range_decides() {
+        assert!(accepts("TEXT/HTML"));
+        assert!(accepts("application/json;q=0.4, text/html;q=0.9"));
+        assert!(accepts("text/html, application/json"));
+        assert!(!accepts("*/*"));
+        assert!(!accepts(""));
+        // A malformed quality counts as 1.
+        assert!(accepts("text/html;q=abc, application/json;q=0.9"));
+        assert!(accepts(" , text/html"));
+    }
+
+    #[test]
+    fn every_accept_header_is_considered() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.append(
+            header::ACCEPT,
+            HeaderValue::from_static("application/json;q=0.5"),
+        );
+        headers.append(header::ACCEPT, HeaderValue::from_static("text/html"));
+        assert!(prefers_html(&headers));
+    }
+
+    #[tokio::test]
+    async fn each_api_error_renders_its_status_and_body() {
+        let render = |error: ApiError| error.render("/p");
+        let cases: Vec<(ApiError, u16, &str)> = vec![
+            (
+                ApiError::custom(StatusCode::GONE, "gone"),
+                410,
+                r#"{"message":"gone"}"#,
+            ),
+            (
+                ApiError::Unreadable("quantity".into(), "must be a number".into()),
+                400,
+                r#"{"quantity":"must be a number"}"#,
+            ),
+            (ApiError::Argument("bad".into()), 400, r#"{"error":"bad"}"#),
+            (
+                ApiError::Conflict,
+                409,
+                r#"{"message":"Operation conflicts with existing data"}"#,
+            ),
+            (
+                ApiError::Concurrent,
+                409,
+                r#"{"message":"Resource was changed concurrently, please retry"}"#,
+            ),
+            (
+                ApiError::DatabaseUnavailable,
+                503,
+                r#"{"message":"Database unavailable"}"#,
+            ),
+            (
+                ApiError::Internal,
+                500,
+                "{\n    \"message\": \"Internal server error\"\n}\n",
+            ),
+            (
+                ApiError::Validation(vec![("name".into(), "must not be blank".into())]),
+                400,
+                r#"{"name":"must not be blank"}"#,
+            ),
+        ];
+        for (error, status, body) in cases {
+            let response = render(error.clone());
+            assert_eq!(response.status().as_u16(), status, "{error:?}");
+            assert_eq!(bytes(response).await, body.as_bytes(), "{error:?}");
+        }
+        let boot = render(ApiError::BootError(StatusCode::NOT_FOUND));
+        assert_eq!(boot.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value = serde_json::from_slice(&bytes(boot).await).unwrap();
+        assert_eq!(body["path"], "/p");
+        assert_eq!(body["error"], "Not Found");
+    }
+
+    #[test]
+    fn into_response_defers_rendering_to_the_pipeline() {
+        let response = ApiError::Argument("x".into()).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let pending = response.extensions().get::<Pending>().unwrap();
+        assert_eq!(pending.0, ApiError::Argument("x".into()));
+    }
+
+    #[tokio::test]
+    async fn json_strings_are_escaped_but_filter_bodies_are_not() {
+        let body = bytes(message(StatusCode::BAD_REQUEST, "say \"hi\"\n")).await;
+        assert_eq!(body, br#"{"message":"say \"hi\"\n"}"#);
+        let body = bytes(message(StatusCode::BAD_REQUEST, "zażółć")).await;
+        assert_eq!(String::from_utf8(body).unwrap(), r#"{"message":"zażółć"}"#);
+        assert_eq!(filter_body("a\nb"), "{\n    \"message\": \"a\nb\"\n}\n");
+    }
+
+    #[test]
+    fn empty_responses_carry_no_content_type() {
+        let response = empty(StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.headers().get(header::CONTENT_TYPE).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_whitelabel_page_names_the_status() {
+        let page =
+            String::from_utf8(bytes(whitelabel(StatusCode::METHOD_NOT_ALLOWED)).await).unwrap();
+        assert!(
+            page.contains("(type=Method Not Allowed, status=405)"),
+            "{page}"
+        );
+        assert!(page.starts_with("<html><body><h1>Whitelabel Error Page</h1>"));
+        let tomcat = String::from_utf8(bytes(tomcat_error(StatusCode::BAD_REQUEST)).await).unwrap();
+        assert!(tomcat.contains("<title>HTTP Status 400 \u{2013} Bad Request</title>"));
+    }
 }
