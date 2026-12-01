@@ -254,4 +254,95 @@ mod tests {
             "otpauth://totp/Awesome%20Testing:user.name_x-y?period=30&digits=6&secret=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&issuer=Awesome%20Testing&algorithm=SHA1"
         );
     }
+
+    #[test]
+    fn base32_round_trips_every_length() {
+        for length in 0..=12 {
+            let bytes: Vec<u8> = (0..length)
+                .map(|i| u8::try_from((i * 37 + 11) % 256).unwrap())
+                .collect();
+            let encoded = base32_encode(&bytes);
+            assert_eq!(encoded.len() % 8, 0);
+            assert_eq!(base32_decode(&encoded), bytes, "{length}");
+        }
+    }
+
+    #[test]
+    fn decoding_is_lenient() {
+        assert_eq!(base32_decode("MZ XW-6Y\nTB"), b"fooba");
+        assert_eq!(base32_decode("MY=garbage"), b"f");
+        assert_eq!(base32_decode(""), b"");
+        assert_eq!(base32_decode("M"), b"");
+        assert_eq!(base32_decode("0189"), b"");
+    }
+
+    #[test]
+    fn secrets_take_whole_bytes() {
+        assert_eq!(generate_secret(80).len(), 16);
+        assert_eq!(base32_decode(&generate_secret(160)).len(), 20);
+        assert_eq!(generate_secret(7), "");
+        // A negative size falls back to 20 bytes.
+        assert_eq!(base32_decode(&generate_secret(-8)).len(), 20);
+        assert_ne!(generate_secret(160), generate_secret(160));
+    }
+
+    #[test]
+    fn six_digit_codes() {
+        assert!(is_six_digits("000000"));
+        assert!(!is_six_digits("00000"));
+        assert!(!is_six_digits("0000000"));
+        assert!(!is_six_digits("00000a"));
+        assert!(!is_six_digits(""));
+        assert_eq!(code_at_step("", 0).len(), 6);
+        assert!(is_six_digits(&code_at_step("JBSWY3DPEHPK3PXP", u64::MAX)));
+    }
+
+    #[test]
+    fn the_window_is_searched_outwards_and_bounded() {
+        let secret = "JBSWY3DPEHPK3PXP";
+        let now = 1_700_000_000;
+        let step = now / 30;
+        let at = |s: i64| code_at_step(secret, u64::try_from(s).unwrap());
+        assert_eq!(
+            find_matching_step(secret, &at(step - 3), None, now, 30, 3),
+            Some(step - 3)
+        );
+        assert_eq!(
+            find_matching_step(secret, &at(step + 3), None, now, 30, 3),
+            Some(step + 3)
+        );
+        assert_eq!(
+            find_matching_step(secret, &at(step - 4), None, now, 30, 3),
+            None
+        );
+        // A negative window checks the current step only.
+        assert_eq!(
+            find_matching_step(secret, &at(step), None, now, 30, -5),
+            Some(step)
+        );
+        assert_eq!(
+            find_matching_step(secret, &at(step + 1), None, now, 30, -5),
+            None
+        );
+        assert_eq!(find_matching_step(secret, &at(step), None, now, 0, 1), None);
+        assert_eq!(
+            find_matching_step(secret, &at(step), None, now, -30, 1),
+            None
+        );
+        // Steps before the epoch never match.
+        assert_eq!(find_matching_step(secret, &at(0), None, -1, 30, 1), Some(0));
+        assert_eq!(find_matching_step(secret, &at(0), Some(0), -1, 30, 1), None);
+        // An older accepted step does not block newer ones.
+        assert_eq!(
+            find_matching_step(secret, &at(step), Some(step - 1), now, 30, 1),
+            Some(step)
+        );
+    }
+
+    #[test]
+    fn url_encoding_is_javas_with_percent_20() {
+        assert_eq!(url_encode("a b+c*d~e"), "a%20b%2Bc*d%7Ee");
+        assert_eq!(url_encode(""), "");
+        assert_eq!(url_encode("😀"), "%F0%9F%98%80");
+    }
 }

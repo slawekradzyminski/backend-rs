@@ -71,4 +71,34 @@ mod tests {
         assert_eq!(split("PXLM-2XA4"), None);
         assert_eq!(split("123456"), None);
     }
+
+    #[test]
+    fn formatting_groups_by_four() {
+        assert_eq!(format("ABCDEFGHJKLMNPQRSTUV"), "ABCD-EFGH-JKLM-NPQR-STUV");
+        assert_eq!(format("ABCDE"), "ABCD-E");
+        assert_eq!(format(""), "");
+        assert_ne!(generate_compact(), generate_compact());
+    }
+
+    #[test]
+    fn normalisation_removes_dashes_and_spaces_only() {
+        assert_eq!(normalize("ab-cd ef"), "ABCDEF");
+        assert_eq!(normalize("a_b\tc"), "A_B\tC");
+        assert_eq!(normalize("ß"), "SS");
+    }
+
+    #[test]
+    fn lengths_count_utf16_units() {
+        assert!(split(&"A".repeat(21)).is_none());
+        assert!(split(&"A".repeat(19)).is_none());
+        // Ten emoji are twenty UTF-16 units.
+        let (selector, verifier) = split(&"😀".repeat(10)).unwrap();
+        assert_eq!(selector, "😀".repeat(4));
+        assert_eq!(verifier, "😀".repeat(6));
+        // Upper-casing can change the length.
+        assert_eq!(
+            split(&format!("{}ß", "A".repeat(18))).map(|(s, _)| s),
+            Some("AAAAAAAA".into())
+        );
+    }
 }

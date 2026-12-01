@@ -706,3 +706,126 @@ async fn disable(
     tx.commit().await?;
     Ok(StatusCode::OK.into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ApiError;
+
+    fn object(json: &str) -> Object {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        body::read_object(&headers, json.as_bytes()).unwrap()
+    }
+
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    #[test]
+    fn codes_are_exactly_six_ascii_digits() {
+        assert_eq!(
+            code_request(&object(r#"{"code":"012345"}"#)).unwrap(),
+            "012345"
+        );
+        for bad in ["12345", "1234567", " 12345", "12345a", "١٢٣٤٥٦"] {
+            assert_eq!(
+                errors(code_request(&object(&format!(r#"{{"code":"{bad}"}}"#)))),
+                [(
+                    "code".to_owned(),
+                    "Authenticator code must contain exactly 6 digits".to_owned()
+                )],
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            errors(code_request(&object("{}"))),
+            [("code".to_owned(), "must not be blank".to_owned())]
+        );
+    }
+
+    #[test]
+    fn challenges_take_a_token_and_a_code_or_recovery_code() {
+        assert_eq!(
+            challenge_request(&object(
+                r#"{"challengeToken":"t","code":"ABCD-EFGH-JKLM-NPQR-STUV"}"#
+            ))
+            .unwrap(),
+            ("t".to_owned(), "ABCD-EFGH-JKLM-NPQR-STUV".to_owned())
+        );
+        assert_eq!(
+            errors(challenge_request(&object("{}"))),
+            [
+                ("challengeToken".to_owned(), "must not be blank".to_owned()),
+                ("code".to_owned(), "must not be blank".to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(challenge_request(&object(&format!(
+                r#"{{"challengeToken":"{}","code":"12345"}}"#,
+                "t".repeat(256)
+            )))),
+            [
+                (
+                    "challengeToken".to_owned(),
+                    "size must be between 0 and 255".to_owned()
+                ),
+                (
+                    "code".to_owned(),
+                    "size must be between 6 and 32".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            errors(challenge_request(&object(&format!(
+                r#"{{"challengeToken":"t","code":"{}"}}"#,
+                "1".repeat(33)
+            )))),
+            [(
+                "code".to_owned(),
+                "size must be between 6 and 32".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn protected_actions_need_the_password_and_a_code() {
+        assert_eq!(
+            protected_request(&object(r#"{"password":"pw","code":"123456"}"#)).unwrap(),
+            ("pw".to_owned(), "123456".to_owned())
+        );
+        assert_eq!(
+            errors(protected_request(&object(
+                r#"{"password":" ","code":"123456"}"#
+            ))),
+            [("password".to_owned(), "must not be blank".to_owned())]
+        );
+        assert!(matches!(
+            protected_request(&object(r#"{"password":true}"#)),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
+
+    #[test]
+    fn durations_convert_and_saturate_at_zero() {
+        assert_eq!(
+            duration(std::time::Duration::from_secs(90)),
+            Duration::seconds(90)
+        );
+        assert_eq!(duration(std::time::Duration::MAX), Duration::zero());
+    }
+
+    #[test]
+    fn string_fields_bind_by_name_in_any_order() {
+        let [b, a, missing] =
+            strings(&object(r#"{"a":"1","b":null,"c":"3"}"#), ["b", "a", "x"]).unwrap();
+        assert_eq!((b, a, missing), (None, Some("1".to_owned()), None));
+    }
+}

@@ -555,4 +555,62 @@ mod tests {
         assert_eq!(catalog[0].price.to_string(), "999.99");
         assert_eq!(catalog[7].image_url.as_deref(), Some("/images/sony.png"));
     }
+
+    fn temp_file(name: &str, content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("backend-rs-{}-{name}", std::process::id()));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn catalogs_load_from_files() {
+        let path = temp_file(
+            "catalog.json",
+            r#"[{"name":"Mug","description":"A mug","price":5.50,"stockQuantity":3,"category":"Home","extra":1}]"#,
+        );
+        let catalog = load_catalog(&format!("file:{}", path.display())).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].price.to_string(), "5.50");
+        assert_eq!(catalog[0].image_url, None);
+        assert_eq!(load_catalog(path.to_str().unwrap()).unwrap().len(), 1);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn unreadable_catalogs_stop_the_start() {
+        let missing = load_catalog("file:/nonexistent/backend-rs/products.json").unwrap_err();
+        assert!(
+            missing.starts_with("Failed to load bootstrap product catalog: "),
+            "{missing}"
+        );
+        let path = temp_file("bad.json", r#"[{"name":"Mug"}]"#);
+        let malformed = load_catalog(path.to_str().unwrap()).unwrap_err();
+        assert!(
+            malformed.starts_with("Failed to load bootstrap product catalog: "),
+            "{malformed}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        // Any other classpath location is read as a file path.
+        assert!(load_catalog("classpath:bootstrap/other.json").is_err());
+    }
+
+    #[test]
+    fn the_packaged_catalog_passes_product_validation() {
+        for product in load_catalog("classpath:bootstrap/products.json").unwrap() {
+            let fields = crate::catalog::ProductFields {
+                name: Some(product.name.clone()),
+                description: Some(product.description.clone()),
+                price: crate::decimal::JavaDecimal::parse(&product.price.to_string()),
+                stock_quantity: Some(product.stock_quantity),
+                category: Some(product.category.clone()),
+                image_url: None,
+            };
+            assert!(
+                fields.create_violations().finish().is_ok(),
+                "{}",
+                product.name
+            );
+        }
+        assert_eq!(chrono::Timelike::nanosecond(&local_now()) % 1000, 0);
+    }
 }

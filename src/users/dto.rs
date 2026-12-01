@@ -299,4 +299,245 @@ mod tests {
         assert_eq!(mask_email("a@b@c"), "a***@c");
         assert_eq!(mask_recipient("a@b@c"), "a***@b@c");
     }
+    use crate::error::ApiError;
+    use crate::security::Role;
+
+    fn object(json: &str) -> Object {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        body::read_object(&headers, json.as_bytes()).unwrap()
+    }
+
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn user() -> UserRow {
+        UserRow {
+            id: 7,
+            username: "alice".into(),
+            email: "alice@example.com".into(),
+            password: Some("hash".into()),
+            first_name: Some("Alice".into()),
+            last_name: None,
+            chat_system_prompt: None,
+            tool_system_prompt: None,
+            token_version: 0,
+            roles: vec![Role::Client, Role::Admin],
+        }
+    }
+
+    #[test]
+    fn sign_in_needs_four_to_255_characters() {
+        let login = Login::bind(&object(r#"{"username":"user","password":"pass"}"#)).unwrap();
+        assert_eq!(login.username.as_deref(), Some("user"));
+        assert_eq!(
+            errors(Login::bind(&object("{}"))),
+            [
+                ("password".to_owned(), "Password is required".to_owned()),
+                ("username".to_owned(), "Username is required".to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(Login::bind(&object(r#"{"username":"abc","password":""}"#))),
+            [
+                ("password".to_owned(), "Password is required".to_owned()),
+                (
+                    "username".to_owned(),
+                    "Minimum username length: 4 characters".to_owned()
+                ),
+            ]
+        );
+        // Whitespace counts: sign-in uses @NotEmpty, not @NotBlank.
+        assert!(Login::bind(&object(r#"{"username":"    ","password":"    "}"#)).is_ok());
+        let long = "u".repeat(256);
+        assert_eq!(
+            errors(Login::bind(&object(&format!(
+                r#"{{"username":"{long}","password":"pass"}}"#
+            )))),
+            [(
+                "username".to_owned(),
+                "Maximum username length: 255 characters".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn sign_up_checks_every_field() {
+        let register = Register::bind(&object(
+            r#"{"username":"new.user-1","email":"n@example.com","password":"password1",
+                "firstName":"First","lastName":"Last","roles":["ROLE_ADMIN"]}"#,
+        ))
+        .unwrap();
+        assert_eq!(register.username, "new.user-1");
+        assert_eq!(register.first_name, "First");
+        let found = errors(Register::bind(&object("{}")));
+        assert_eq!(
+            found,
+            [
+                ("email".to_owned(), "Email is required".to_owned()),
+                ("password".to_owned(), "Password is required".to_owned()),
+                ("username".to_owned(), "Username is required".to_owned()),
+                ("firstName".to_owned(), "firstName is required".to_owned()),
+                ("lastName".to_owned(), "lastName is required".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sign_up_formats() {
+        let found = errors(Register::bind(&object(
+            r#"{"username":"bad user","email":"not-an-email","password":"short",
+                "firstName":"Abc","lastName":"\u200b\u200b\u200b\u200b"}"#,
+        )));
+        assert_eq!(
+            found,
+            [
+                ("lastName".to_owned(), "lastName is required".to_owned()),
+                ("email".to_owned(), "Email should be valid".to_owned()),
+                (
+                    "username".to_owned(),
+                    USERNAME_CHARACTERS_MESSAGE.to_owned()
+                ),
+                (
+                    "firstName".to_owned(),
+                    "Minimum firstName length: 4 characters".to_owned()
+                ),
+                (
+                    "password".to_owned(),
+                    "Minimum password length: 8 characters".to_owned()
+                ),
+            ]
+        );
+        // 72 bytes is the bcrypt limit: 36 two-byte characters pass, 37 do not.
+        let password = |text: String| {
+            Register::bind(&object(&format!(
+                r#"{{"username":"user","email":"u@x.com","password":"{text}","firstName":"First","lastName":"Last"}}"#
+            )))
+        };
+        assert!(password("ż".repeat(36)).is_ok());
+        assert_eq!(
+            errors(password("ż".repeat(37))),
+            [("password".to_owned(), MAX_BYTES_MESSAGE.to_owned())]
+        );
+    }
+
+    #[test]
+    fn edits_keep_null_names() {
+        let edit = Edit::bind(&object(r#"{"email":"e@x.com","firstName":null}"#)).unwrap();
+        assert_eq!(edit.email, "e@x.com");
+        assert_eq!(edit.first_name, None);
+        assert_eq!(
+            errors(Edit::bind(&object(r#"{"firstName":" ","lastName":"abc"}"#))),
+            [
+                ("email".to_owned(), "Email is required".to_owned()),
+                (
+                    "firstName".to_owned(),
+                    "firstName must not be blank".to_owned()
+                ),
+                (
+                    "lastName".to_owned(),
+                    "Minimum lastName length: 4 characters".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn refresh_tokens_and_prompts() {
+        assert_eq!(
+            refresh_token(&object(r#"{"refreshToken":"abc"}"#)).unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            errors(refresh_token(&object(r#"{"refreshToken":" "}"#))),
+            [("refreshToken".to_owned(), "must not be blank".to_owned())]
+        );
+        assert_eq!(
+            prompt(
+                &object(r#"{"chatSystemPrompt":"Be brief"}"#),
+                "chatSystemPrompt",
+                "Chat"
+            )
+            .unwrap()
+            .as_deref(),
+            Some("Be brief")
+        );
+        assert_eq!(
+            prompt(&object("{}"), "toolSystemPrompt", "Tool").unwrap(),
+            None
+        );
+        assert_eq!(
+            errors(prompt(
+                &object(&format!(r#"{{"toolSystemPrompt":"{}"}}"#, "p".repeat(5001))),
+                "toolSystemPrompt",
+                "Tool"
+            )),
+            [(
+                "toolSystemPrompt".to_owned(),
+                "Tool system prompt must be at most 5000 characters".to_owned()
+            )]
+        );
+        assert!(matches!(
+            refresh_token(&object(r#"{"refreshToken":1}"#)),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
+
+    #[test]
+    fn masking_keeps_the_first_character_and_the_domain() {
+        assert_eq!(mask_email("ż@x.pl"), "ż***@x.pl");
+        assert_eq!(mask_email("😀x@x.pl"), "\u{FFFD}***@x.pl");
+        assert_eq!(mask_email("a@"), "a***@");
+        assert_eq!(mask_email(""), "***");
+        assert_eq!(mask_recipient("bob@x.com"), "b***@x.com");
+        assert_eq!(mask_recipient("@x.com"), "***");
+        assert_eq!(mask_recipient("none"), "***");
+    }
+
+    #[test]
+    #[ignore = "possible bug: mask_recipient keeps a supplementary first character whole; mask_email (and Java's charAt(0)) does not"]
+    fn recipients_mask_supplementary_characters_like_emails() {
+        assert_eq!(mask_recipient("😀x@x.pl"), mask_email("😀x@x.pl"));
+    }
+
+    #[test]
+    fn viewers_see_their_own_and_admins_see_every_email() {
+        let user = user();
+        assert_eq!(
+            UserResponse::for_viewer(&user, "alice", false).email,
+            "alice@example.com"
+        );
+        assert_eq!(
+            UserResponse::for_viewer(&user, "bob", true).email,
+            "alice@example.com"
+        );
+        assert_eq!(
+            UserResponse::for_viewer(&user, "bob", false).email,
+            "a***@example.com"
+        );
+        assert_eq!(
+            UserResponse::for_viewer(&user, "Alice", false).email,
+            "a***@example.com"
+        );
+        assert_eq!(
+            crate::json::to_string(&UserResponse::from(&user)),
+            r#"{"id":7,"username":"alice","email":"alice@example.com","roles":["ROLE_CLIENT","ROLE_ADMIN"],"firstName":"Alice","lastName":null}"#
+        );
+    }
+
+    #[test]
+    fn login_responses_print_every_field() {
+        assert_eq!(
+            crate::json::to_string(&LoginResponse::new(&user())),
+            r#"{"token":null,"refreshToken":null,"username":"alice","email":"alice@example.com","firstName":"Alice","lastName":null,"roles":["ROLE_CLIENT","ROLE_ADMIN"],"mfaRequired":false,"challengeToken":null,"challengeExpiresAt":null}"#
+        );
+    }
 }

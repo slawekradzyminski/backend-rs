@@ -275,4 +275,87 @@ mod tests {
         }
         assert_eq!(png(&"x".repeat(3000)), Err(QrError::TooLong));
     }
+
+    fn accept(values: &[&'static str]) -> Option<Vec<(String, String, f32)>> {
+        let mut headers = axum::http::HeaderMap::new();
+        for value in values {
+            headers.append(
+                axum::http::header::ACCEPT,
+                axum::http::HeaderValue::from_static(value),
+            );
+        }
+        accept_ranges(&headers)
+    }
+
+    #[test]
+    fn accept_headers_parse_into_ranges() {
+        assert_eq!(accept(&[]), Some(vec![]));
+        assert_eq!(
+            accept(&["Image/PNG;q=0.5, */*"]),
+            Some(vec![
+                ("image".into(), "png".into(), 0.5),
+                ("*".into(), "*".into(), 1.0),
+            ])
+        );
+        assert_eq!(accept(&[" , "]), Some(vec![]));
+        assert_eq!(accept(&["png"]), None);
+        assert_eq!(accept(&["image/"]), None);
+        assert_eq!(accept(&["image/png;q=high"]), None);
+        assert_eq!(accept(&["image/png;level=1"]).unwrap()[0].2, 1.0);
+    }
+
+    #[test]
+    fn compatibility_with_png_and_json() {
+        let ok = |values: &[&'static str], kind, subtype| {
+            compatible(&accept(values).unwrap(), kind, subtype)
+        };
+        assert!(ok(&[], "image", "png"));
+        assert!(ok(&["image/*"], "image", "png"));
+        assert!(ok(&["*/*"], "application", "json"));
+        assert!(ok(&["application/problem+json"], "application", "json"));
+        assert!(!ok(&["application/problem+json"], "image", "png"));
+        assert!(!ok(&["image/png;q=0"], "image", "png"));
+        assert!(!ok(&["text/html"], "image", "png"));
+        assert!(!ok(&["image/jpeg"], "image", "png"));
+    }
+
+    #[test]
+    fn pngs_are_well_formed() {
+        let png = png("hello").unwrap();
+        let mut at = 8;
+        let mut kinds = Vec::new();
+        while at < png.len() {
+            let length =
+                usize::try_from(u32::from_be_bytes(png[at..at + 4].try_into().unwrap())).unwrap();
+            let kind = &png[at + 4..at + 8];
+            let data = &png[at + 8..at + 8 + length];
+            let crc =
+                u32::from_be_bytes(png[at + 8 + length..at + 12 + length].try_into().unwrap());
+            let mut hasher = crc32fast::Hasher::new();
+            hasher.update(kind);
+            hasher.update(data);
+            assert_eq!(hasher.finalize(), crc);
+            kinds.push(String::from_utf8(kind.to_vec()).unwrap());
+            if kind == b"IHDR" {
+                assert_eq!(data, [0, 0, 1, 144, 0, 0, 1, 144, 1, 0, 0, 0, 0]);
+            }
+            if kind == b"IDAT" {
+                let mut pixels = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(data), &mut pixels)
+                    .unwrap();
+                // 400 rows of a filter byte and 50 bytes of pixels.
+                assert_eq!(pixels.len(), 400 * 51);
+                assert!(pixels.chunks(51).all(|row| row[0] == 0));
+                // The quiet zone is white.
+                assert!(pixels[1..51].iter().all(|b| *b == 0xff));
+            }
+            at += 12 + length;
+        }
+        assert_eq!(kinds, ["IHDR", "IDAT", "IEND"]);
+    }
+
+    #[test]
+    fn empty_text_is_not_an_image() {
+        assert!(matches!(png(""), Err(QrError::Other(_))));
+    }
 }

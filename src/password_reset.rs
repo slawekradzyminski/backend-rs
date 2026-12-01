@@ -347,4 +347,141 @@ mod tests {
         assert!(reset_link("/reset", "t").is_err());
         assert!(reset_link("http:///reset", "t").is_err());
     }
+
+    fn user() -> UserRow {
+        UserRow {
+            id: 1,
+            username: "client".into(),
+            email: "client@example.com".into(),
+            password: None,
+            first_name: None,
+            last_name: None,
+            chat_system_prompt: None,
+            tool_system_prompt: None,
+            token_version: 0,
+            roles: vec![],
+        }
+    }
+
+    #[test]
+    fn reset_links_keep_the_authority_path_and_other_parameters() {
+        let link = |base: &str| reset_link(base, "T").unwrap();
+        assert_eq!(link("http://user@host/p"), "http://user@host/p?token=T");
+        assert_eq!(link("http://[::1]:8080/r"), "http://[::1]:8080/r?token=T");
+        assert_eq!(link("http://h/r?token"), "http://h/r?token=T");
+        assert_eq!(
+            link("http://h/r?tokenx=1&&a=2"),
+            "http://h/r?tokenx=1&a=2&token=T"
+        );
+        assert_eq!(link("http://h/r?token=a&token=b"), "http://h/r?token=T");
+        assert_eq!(link("http://h?x=1#f#g"), "http://h?x=1&token=T#f#g");
+        assert_eq!(link("http://h/#/reset"), "http://h/?token=T#/reset");
+    }
+
+    #[test]
+    fn reset_links_need_an_http_host() {
+        for bad in [
+            "http://h /r",
+            "http://:80/",
+            "http://[]/",
+            "http://user@/r",
+            "mailto://x",
+            "",
+            "http//h",
+        ] {
+            assert_eq!(
+                reset_link(bad, "T"),
+                Err("password-reset.frontend-base-url must be an absolute HTTP(S) URL".into()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_emails_carry_the_link_and_the_ttl() {
+        let email = request_email(&user(), "http://h/r?token=T", 30);
+        assert_eq!(email.to.as_deref(), Some("client@example.com"));
+        assert_eq!(email.subject.as_deref(), Some("Password reset requested"));
+        assert_eq!(email.template.as_deref(), Some("PASSWORD_RESET_REQUESTED"));
+        let message = email.message.unwrap();
+        assert!(message.starts_with("Hi client,\n\n"));
+        assert!(message.contains("valid for the next 30 minutes.\n\nhttp://h/r?token=T\n\n"));
+        assert!(message.ends_with("Thanks,\nAwesome Shop Team\n"));
+        assert_eq!(
+            email.properties,
+            [
+                ("expiresInMinutes".to_owned(), Some("30".to_owned())),
+                (
+                    "resetLink".to_owned(),
+                    Some("http://h/r?token=T".to_owned())
+                ),
+                ("username".to_owned(), Some("client".to_owned())),
+            ]
+        );
+        let single = request_email(&user(), "l", 1).message.unwrap();
+        assert!(single.contains("for the next 1 minute.\n"));
+    }
+
+    #[test]
+    fn confirmation_emails_name_the_user() {
+        let email = confirmation_email(&user());
+        assert_eq!(
+            email.subject.as_deref(),
+            Some("Your password has been changed")
+        );
+        assert_eq!(email.template.as_deref(), Some("PASSWORD_RESET_CONFIRMED"));
+        assert!(
+            email
+                .message
+                .unwrap()
+                .starts_with("Hi client,\n\nThis is a confirmation")
+        );
+        assert_eq!(
+            email.properties,
+            [("username".to_owned(), Some("client".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn tokens_have_at_least_sixteen_random_bytes() {
+        let mut config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap()
+        .password_reset;
+        let decoded_length =
+            |config: &PasswordResetConfig| URL_SAFE_NO_PAD.decode(new_token(config)).unwrap().len();
+        config.token_byte_length = 4;
+        assert_eq!(decoded_length(&config), 16);
+        config.token_byte_length = 48;
+        assert_eq!(decoded_length(&config), 48);
+        assert_ne!(new_token(&config), new_token(&config));
+        assert!(
+            new_token(&config)
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+    }
+
+    #[test]
+    fn string_fields_must_be_strings() {
+        let object = |json: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            body::read_object(&headers, json.as_bytes()).unwrap()
+        };
+        let [token, password] = strings(
+            &object(r#"{"token":"t","newPassword":null}"#),
+            ["token", "newPassword"],
+        )
+        .unwrap();
+        assert_eq!((token.as_deref(), password), (Some("t"), None));
+        assert!(matches!(
+            strings(&object(r#"{"token":1}"#), ["token"]),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
 }
