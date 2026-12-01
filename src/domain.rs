@@ -160,4 +160,70 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }
+    #[test]
+    fn the_remaining_cases_map_to_their_rest_status() {
+        let custom = |error: DomainError| match ApiError::from(error) {
+            ApiError::Custom(status, message) => (status.as_u16(), message),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            custom(DomainError::Unprocessable("u".into())),
+            (422, "u".into())
+        );
+        assert_eq!(
+            custom(DomainError::ProductNotFound),
+            (404, "Product not found".into())
+        );
+        assert_eq!(
+            custom(DomainError::PreconditionFailed("p".into())),
+            (412, "p".into())
+        );
+        assert_eq!(custom(DomainError::TooLarge("t".into())), (413, "t".into()));
+        assert_eq!(
+            custom(DomainError::Unavailable("down".into())),
+            (503, "down".into())
+        );
+        assert_eq!(
+            ApiError::from(DomainError::IllegalArgument("bad".into())),
+            ApiError::Argument("bad".into())
+        );
+        assert_eq!(
+            ApiError::from(DomainError::DataIntegrity),
+            ApiError::Conflict
+        );
+        assert_eq!(
+            ApiError::from(DomainError::ConcurrentModification),
+            ApiError::Concurrent
+        );
+        assert_eq!(
+            ApiError::from(DomainError::DatabaseUnavailable),
+            ApiError::DatabaseUnavailable
+        );
+    }
+
+    #[test]
+    fn messages_are_the_java_messages() {
+        assert_eq!(DomainError::Invalid("x".into()).to_string(), "x");
+        assert_eq!(
+            DomainError::ProductNotFound.to_string(),
+            "Product not found"
+        );
+        assert_eq!(
+            DomainError::DataIntegrity.to_string(),
+            "Operation conflicts with existing data"
+        );
+        assert_eq!(
+            DomainError::Internal("boom".into()).to_string(),
+            "internal error: boom"
+        );
+    }
+
+    #[test]
+    fn sql_errors_without_a_database_code_are_internal() {
+        let error = DomainError::from(sqlx::Error::RowNotFound);
+        assert!(
+            matches!(error, DomainError::Internal(ref detail) if detail.starts_with("database: "))
+        );
+        assert_eq!(ApiError::from(sqlx::Error::RowNotFound), ApiError::Internal);
+    }
 }

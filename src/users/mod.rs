@@ -892,4 +892,138 @@ mod tests {
         assert!(DEFAULT_TOOL_SYSTEM_PROMPT.ends_with("never fabricate details."));
         assert!(!DEFAULT_TOOL_SYSTEM_PROMPT.contains("\n\n\n"));
     }
+    fn issues(rows: &[(i32, Option<&str>, Option<&str>)]) -> Vec<(i32, Vec<&'static str>)> {
+        let rows: Vec<(i32, Option<String>, Option<String>)> = rows
+            .iter()
+            .map(|(id, username, email)| {
+                (*id, username.map(str::to_owned), email.map(str::to_owned))
+            })
+            .collect();
+        identity_report(&rows)
+            .into_iter()
+            .map(|issue| (issue.id, issue.issues))
+            .collect()
+    }
+
+    #[test]
+    fn clean_accounts_are_not_reported() {
+        assert_eq!(
+            issues(&[
+                (1, Some("alice"), Some("alice@x.com")),
+                (2, Some("bob.b"), Some("bob@x.com"))
+            ]),
+            Vec::<(i32, Vec<&str>)>::new()
+        );
+        assert_eq!(issues(&[]), Vec::<(i32, Vec<&str>)>::new());
+    }
+
+    #[test]
+    fn missing_values_are_format_and_email_issues() {
+        assert_eq!(
+            issues(&[(1, None, None)]),
+            [(1, vec!["USERNAME_FORMAT", "EMAIL_INVALID"])]
+        );
+        for bad in ["", "   ", "@x.com", "no-at", "a b@x.com"] {
+            assert_eq!(
+                issues(&[(1, Some("alice"), Some(bad))]),
+                [(1, vec!["EMAIL_INVALID"])],
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            issues(&[(1, Some("alice"), Some(" Alice@x.com"))]),
+            [(1, vec!["EMAIL_NOT_CANONICAL"])]
+        );
+    }
+
+    #[test]
+    fn a_username_that_is_another_users_email_is_flagged() {
+        assert_eq!(
+            issues(&[
+                (1, Some("carol@x.com"), Some("carol@y.com")),
+                (2, Some("dave"), Some("Carol@X.com")),
+            ]),
+            [
+                (
+                    1,
+                    vec!["USERNAME_FORMAT", "USERNAME_IS_ANOTHER_USERS_EMAIL"]
+                ),
+                (2, vec!["EMAIL_NOT_CANONICAL"]),
+            ]
+        );
+        // The account's own email is fine.
+        assert_eq!(
+            issues(&[(1, Some("erin@x.com"), Some("erin@x.com"))]),
+            [(1, vec!["USERNAME_FORMAT"])]
+        );
+    }
+
+    #[test]
+    fn usernames_are_four_to_255_safe_characters() {
+        let format = |name: &str| !issues(&[(1, Some(name), Some("a@x.com"))]).is_empty();
+        assert!(!format("abcd"));
+        assert!(!format("a.b_c-d"));
+        assert!(!format(&"a".repeat(255)));
+        assert!(format(&"a".repeat(256)));
+        assert!(format("abc"));
+        assert!(format("żółw"));
+    }
+
+    #[test]
+    fn canonical_emails_are_stripped_and_lower_case() {
+        assert_eq!(
+            canonical_email("  Alice@Example.COM\u{2003}"),
+            "alice@example.com"
+        );
+        assert_eq!(canonical_email("ÉMILE@x.fr"), "émile@x.fr");
+        assert_eq!(canonical_email(""), "");
+    }
+
+    #[test]
+    fn path_usernames_are_decoded() {
+        let name = |path: &str| path_username(&path.parse().unwrap());
+        assert_eq!(name("/api/v1/users/alice"), "alice");
+        assert_eq!(name("/api/v1/users/a%2Eb/right-to-be-forgotten"), "a.b");
+        assert_eq!(name("/api/v1/users/%C5%BC"), "ż");
+        assert_eq!(name("/api/v1/users"), "");
+    }
+
+    #[test]
+    fn callers_and_fixed_errors() {
+        assert_eq!(caller(&Principal::Anonymous), Err(ApiError::Internal));
+        let principal = Principal::User(User {
+            username: "u".into(),
+            roles: vec![],
+        });
+        assert_eq!(caller(&principal).unwrap().username, "u");
+        assert_eq!(
+            user_not_found(),
+            ApiError::Custom(StatusCode::NOT_FOUND, USER_NOT_FOUND.into())
+        );
+        assert_eq!(
+            access_denied(),
+            ApiError::Custom(StatusCode::FORBIDDEN, "Access denied".into())
+        );
+    }
+
+    #[test]
+    fn json_bodies_follow_the_accept_header() {
+        let accept = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::ACCEPT,
+                axum::http::HeaderValue::from_static(value),
+            );
+            headers
+        };
+        let ok = json(&HeaderMap::new(), &serde_json::json!({"a": 1})).unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let created = json_status(&accept("*/*"), StatusCode::CREATED, &1).unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        assert!(json(&accept("text/html"), &1).is_err());
+    }
 }

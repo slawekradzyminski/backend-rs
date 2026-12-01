@@ -211,4 +211,54 @@ mod tests {
         assert!(MfaEncryptor::new(PASSWORD, "abc").is_err());
         assert!(MfaEncryptor::new(PASSWORD, "zz").is_err());
     }
+
+    #[test]
+    fn hex_errors_name_the_bad_input() {
+        assert_eq!(parse_hex("").unwrap(), b"");
+        assert_eq!(parse_hex("0aFf").unwrap(), [10, 255]);
+        assert_eq!(parse_hex("abc").unwrap_err(), "string length not even: 3");
+        assert_eq!(
+            parse_hex("0g").unwrap_err(),
+            "not a hexadecimal digit: \"g\""
+        );
+        assert_eq!(
+            parse_hex("x0").unwrap_err(),
+            "not a hexadecimal digit: \"x\""
+        );
+    }
+
+    #[test]
+    fn tampered_or_short_values_do_not_decrypt() {
+        let encryptor = MfaEncryptor::new(PASSWORD, SALT).unwrap();
+        let value = encryptor.encrypt("");
+        assert_eq!(encryptor.decrypt(&value).unwrap(), "");
+        let unicode = encryptor.encrypt("zażółć 😀");
+        assert_eq!(encryptor.decrypt(&unicode).unwrap(), "zażółć 😀");
+        let mut tampered = value.clone().into_bytes();
+        let last = tampered.len() - 1;
+        tampered[last] = if tampered[last] == b'0' { b'1' } else { b'0' };
+        let tampered = String::from_utf8(tampered).unwrap();
+        assert_eq!(
+            encryptor.decrypt(&tampered),
+            Err(DecryptError("Unable to decrypt".into()))
+        );
+        assert_eq!(
+            encryptor.decrypt(&format!("v2:{}", "00".repeat(15))),
+            Err(DecryptError("Unable to decrypt".into()))
+        );
+        // Without the prefix the value is read as the retired format and fails.
+        assert!(encryptor.decrypt(&value[3..]).is_err());
+        assert_eq!(DecryptError("x".into()).to_string(), "x");
+        assert_eq!(format!("{encryptor:?}"), "MfaEncryptor");
+    }
+
+    #[test]
+    fn keys_depend_on_password_and_salt() {
+        let one = MfaEncryptor::new("p", "00").unwrap();
+        let other_salt = MfaEncryptor::new("p", "01").unwrap();
+        let value = one.encrypt("x");
+        assert!(other_salt.decrypt(&value).is_err());
+        one.warm_up();
+        assert_eq!(one.decrypt(&value).unwrap(), "x");
+    }
 }

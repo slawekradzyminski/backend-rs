@@ -437,4 +437,101 @@ mod tests {
         assert_eq!(preview.total_amount.to_string(), "99.99");
         assert_eq!(tax_in(d("10.00"), d("0")).to_string(), "0.00");
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    #[test]
+    fn names_are_normalised_before_lookup() {
+        assert_eq!(normalise("  Great__Britain--"), "great britain");
+        assert_eq!(normalise("U.S.A."), "usa");
+        assert_eq!(normalise("ÅLAND"), "åland");
+        assert_eq!(normalise(""), "");
+        assert_eq!(to_iso_code("DE").as_deref(), Some("DE"));
+        assert_eq!(to_iso_code("p l"), None);
+        assert_eq!(to_iso_code("p1"), None);
+        assert_eq!(to_iso_code("żż"), None);
+        assert_eq!(to_iso_code("abc"), None);
+    }
+
+    #[test]
+    fn tax_is_extracted_from_gross_amounts() {
+        assert_eq!(tax_in(d("123.00"), d("23")).to_string(), "23.00");
+        assert_eq!(tax_in(d("0.01"), d("23")).to_string(), "0.00");
+        assert_eq!(tax_in(d("-5"), d("23")).to_string(), "0.00");
+        assert_eq!(tax_in(d("10"), d("-1")).to_string(), "0.00");
+        let (rate, tax, net) = vat_breakdown(d("100"), d("8.5"));
+        assert_eq!(rate.to_string(), "8.50");
+        assert_eq!(tax.to_string(), "7.83");
+        assert_eq!(net.to_string(), "92.17");
+        let (rate, tax, net) = vat_breakdown(d("19.995"), d("0"));
+        assert_eq!(
+            (rate.to_string(), tax.to_string(), net.to_string()),
+            ("0.00".into(), "0.00".into(), "20.00".into())
+        );
+    }
+
+    #[test]
+    fn previews_serialise_as_numbers() {
+        let preview = breakdown("PL".into(), d("10"), d("23"));
+        assert_eq!(
+            crate::json::to_string(&preview),
+            r#"{"country":"PL","rate":23.00,"taxAmount":1.87,"netAmount":8.13,"totalAmount":10.00}"#
+        );
+    }
+
+    #[test]
+    fn rate_bodies_are_bounded_to_fifty_percent() {
+        let bind = |json: &str| bind_rate(&json_headers(), json.as_bytes());
+        let (name, rate) = bind(r#"{"countryName":" Poland ","rate":23}"#).unwrap();
+        assert_eq!((name.as_str(), rate.to_string().as_str()), ("Poland", "23"));
+        assert!(bind(r#"{"countryName":"X","rate":0}"#).is_ok());
+        assert!(bind(r#"{"countryName":"X","rate":50.00}"#).is_ok());
+        assert_eq!(
+            errors(bind(r#"{"countryName":"X","rate":50.01}"#)),
+            [("rate".to_owned(), RATE_RANGE.to_owned())]
+        );
+        assert_eq!(
+            errors(bind(r#"{"countryName":"X","rate":-0.01}"#)),
+            [("rate".to_owned(), RATE_RANGE.to_owned())]
+        );
+        assert_eq!(
+            errors(bind(r#"{"countryName":"X","rate":1.234}"#)),
+            [(
+                "rate".to_owned(),
+                "Rate must have at most 2 decimals".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(bind("{}")),
+            [
+                (
+                    "countryName".to_owned(),
+                    "Country name is required".to_owned()
+                ),
+                ("rate".to_owned(), "Rate is required".to_owned()),
+            ]
+        );
+        assert_eq!(
+            rate_not_found("XX"),
+            ApiError::Custom(
+                StatusCode::NOT_FOUND,
+                "VAT rate not found for country: XX".into()
+            )
+        );
+    }
 }

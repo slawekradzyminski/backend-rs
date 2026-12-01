@@ -70,4 +70,37 @@ mod tests {
         assert!(!matches("x".into(), None).await);
         assert!(!matches("x".into(), Some("plain".into())).await);
     }
+
+    #[tokio::test]
+    async fn other_bcrypt_versions_verify_and_malformed_hashes_do_not() {
+        let hash = hash("secret".into()).await.unwrap();
+        assert_eq!(hash.len(), 60);
+        assert!(matches("secret".into(), Some(hash.clone())).await);
+        for prefix in ["$2b$", "$2y$"] {
+            let other = hash.replacen("$2a$", prefix, 1);
+            assert!(matches("secret".into(), Some(other)).await, "{prefix}");
+        }
+        assert!(!matches("secret".into(), Some(String::new())).await);
+        assert!(!matches("secret".into(), Some(hash[..59].to_owned())).await);
+        assert!(!matches("secret".into(), Some(hash.replacen("$2a$", "$2x$", 1))).await);
+        assert!(!matches("secret".into(), Some(hash.replacen("$12$", "$1$", 1))).await);
+    }
+
+    #[test]
+    fn the_pattern_is_springs() {
+        let valid = format!("$2a$12${}", "a".repeat(53));
+        assert!(BCRYPT_PATTERN.is_match(&valid));
+        assert!(BCRYPT_PATTERN.is_match(&format!("$2$10${}", "./".repeat(26) + "x")));
+        assert!(!BCRYPT_PATTERN.is_match(&format!("$2a$12${}", "a".repeat(52))));
+        assert!(!BCRYPT_PATTERN.is_match(&format!("$2a$12${}!", "a".repeat(52))));
+        assert!(!BCRYPT_PATTERN.is_match(&format!("$3a$12${}", "a".repeat(53))));
+    }
+
+    #[tokio::test]
+    async fn unknown_users_still_take_a_verification() {
+        // Completes without panicking whatever the password.
+        mitigate_timing(String::new()).await;
+        mitigate_timing("ż".repeat(100)).await;
+        assert!(DUMMY.starts_with("$2a$12$"));
+    }
 }

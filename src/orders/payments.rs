@@ -868,4 +868,258 @@ mod tests {
             ["amount", "currency", "paymentId", "requestId", "status"]
         );
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(crate::error::ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    const REQUEST: &str = "6f1c7a1e-0000-4000-8000-000000000001";
+    const PAYMENT: &str = "6f1c7a1e-0000-4000-8000-000000000002";
+
+    fn result(extra: &str) -> String {
+        format!(
+            r#"{{"requestId":"{REQUEST}","paymentId":"{PAYMENT}","status":"CAPTURED","amount":10{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn signature_headers_are_parsed_leniently() {
+        let header = sign("s", 1000, "{}");
+        let v1 = header.split_once(",v1=").unwrap().1;
+        assert!(verify(
+            "s",
+            Some(&format!(" t = 1000 , v1 = {v1} ")),
+            "{}",
+            1000
+        ));
+        assert!(verify("s", Some(&format!("v1={v1},t=1000")), "{}", 1000));
+        assert!(verify(
+            "s",
+            Some(&format!("t=1000,v1={},junk,=x,v2=ab", v1.to_uppercase())),
+            "{}",
+            1000
+        ));
+        assert!(verify("s", Some(&format!("t=+1000,v1={v1}")), "{}", 1000));
+        // Exactly at the tolerance on either side.
+        assert!(verify("s", Some(&header), "{}", 700));
+        assert!(verify("s", Some(&header), "{}", 1300));
+        assert!(!verify("s", Some(&header), "{}", 1301));
+        assert!(!verify("s", Some(&header), "{}", 699));
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_headers_fail() {
+        let header = sign("s", 1000, "{}");
+        let v1 = header.split_once(",v1=").unwrap().1;
+        for bad in [
+            String::new(),
+            format!("v1={v1}"),
+            "t=1000".to_owned(),
+            format!("t=abc,v1={v1}"),
+            format!("t=1000,v1={}", &v1[1..]),
+            format!("t=1000,v1=zz{}", &v1[2..]),
+            "t=1000,v1=".to_owned(),
+            format!("t=1000,t=1000,v1={v1}"),
+        ] {
+            assert!(!verify("s", Some(&bad), "{}", 1000), "{bad}");
+        }
+        assert!(!verify("   ", Some(&header), "{}", 1000));
+        assert!(!verify("other", Some(&header), "{}", 1000));
+    }
+
+    #[test]
+    #[ignore = "possible bug: (now - t).abs() overflows (a panic in debug builds) for a signed t near i64::MIN"]
+    fn extreme_timestamps_are_rejected_without_overflow() {
+        let header = sign("s", i64::MIN, "{}");
+        assert!(!verify("s", Some(&header), "{}", 1000));
+    }
+
+    #[test]
+    fn hex_and_longs_follow_java() {
+        assert_eq!(parse_hex(""), Some(vec![]));
+        assert_eq!(parse_hex("00ffA0"), Some(vec![0, 255, 160]));
+        assert_eq!(parse_hex("abc"), None);
+        assert_eq!(parse_hex("+f"), None);
+        assert_eq!(parse_hex("éé"), None);
+        assert_eq!(java_parse_long("-5"), Some(-5));
+        assert_eq!(java_parse_long("+5"), Some(5));
+        assert_eq!(java_parse_long("9223372036854775808"), None);
+        assert_eq!(java_parse_long(" 5"), None);
+        assert_eq!(java_parse_long("-"), None);
+    }
+
+    #[test]
+    fn results_coerce_scalars_and_ignore_unknown_fields() {
+        let parsed = parse(&result(r#","currency":"EUR","failureCode":42,"extra":[1]"#)).unwrap();
+        assert_eq!(parsed.status, "CAPTURED");
+        assert_eq!(parsed.amount.to_string(), "10");
+        assert_eq!(parsed.currency.as_deref(), Some("EUR"));
+        assert_eq!(parsed.failure_code.as_deref(), Some("42"));
+        assert_eq!(parsed.request_id.to_string(), REQUEST);
+        assert_eq!(parsed.payment_id.to_string(), PAYMENT);
+        let failed = parse(&format!(
+            r#"{{"requestId":"{REQUEST}","paymentId":"{PAYMENT}","status":1,"amount":0,"failureCode":true}}"#
+        ))
+        .unwrap();
+        assert_eq!(failed.status, "FAILED");
+        assert_eq!(failed.failure_code.as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn unreadable_results_are_malformed() {
+        for raw in [
+            "",
+            "null",
+            "\"x\"",
+            r#"{"requestId":"not-a-uuid"}"#,
+            r#"{"requestId":5}"#,
+            r#"{"status":"PENDING"}"#,
+            r#"{"amount":"ten"}"#,
+            r#"{"currency":{}}"#,
+            r#"{"failureCode":[]}"#,
+        ] {
+            assert_eq!(parse(raw).unwrap_err(), malformed(), "{raw}");
+        }
+        assert_eq!(
+            malformed(),
+            ApiError::Validation(vec![("body".into(), "Malformed payment result".into())])
+        );
+    }
+
+    #[test]
+    fn result_values_are_validated() {
+        assert_eq!(
+            errors(parse(&result(".001"))),
+            [(
+                "amount".to_owned(),
+                "amount must have at most 2 decimal places".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(parse(&result(r#","currency":"EURO""#))),
+            [(
+                "currency".to_owned(),
+                "currency must be a three-letter ISO code".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(parse(&result(&format!(
+                r#","failureCode":"{}""#,
+                "x".repeat(65)
+            )))),
+            [(
+                "failureCode".to_owned(),
+                "failureCode must be at most 64 characters".to_owned()
+            )]
+        );
+        assert!(parse(&result(&format!(r#","failureCode":"{}""#, "x".repeat(64)))).is_ok());
+        // An empty id is null, so it is required.
+        assert_eq!(
+            fields(&errors(parse(&format!(
+                r#"{{"requestId":"","paymentId":"{PAYMENT}","status":"CAPTURED","amount":1}}"#
+            )))),
+            ["requestId"]
+        );
+    }
+
+    #[test]
+    fn only_json_is_consumed() {
+        let with = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(value),
+            );
+            check_content_type(&headers)
+        };
+        assert_eq!(with("application/json"), Ok(()));
+        assert_eq!(with("Application/JSON; charset=utf-8"), Ok(()));
+        assert_eq!(
+            with("text/plain"),
+            Err(ApiError::Custom(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content type text/plain is not supported".into()
+            ))
+        );
+        assert_eq!(
+            check_content_type(&HeaderMap::new()),
+            Err(ApiError::Custom(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content type application/octet-stream is not supported".into()
+            ))
+        );
+        assert_eq!(with(" ;x=y"), check_content_type(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn money_and_email_ids() {
+        assert_eq!(plain_money("5".parse().unwrap()), "5.00");
+        assert_eq!(plain_money("5.005".parse().unwrap()), "5.01");
+        let parsed = parse(&result("")).unwrap();
+        let id = email_request_id(&parsed);
+        assert_eq!(id, email_request_id(&parsed));
+        assert_eq!(id.get_version_num(), 3);
+        assert_ne!(id, parsed.request_id);
+    }
+
+    #[test]
+    fn refunds_need_an_id_an_amount_and_a_reference() {
+        let bind = |json: &str| bind_refund(&json_headers(), json.as_bytes());
+        let request = bind(&format!(
+            r#"{{"requestId":"{REQUEST}","amount":"2.50","reference":"  RMA-1 "}}"#
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(request.amount.to_string(), "2.50");
+        assert_eq!(request.reference, "RMA-1");
+        assert_eq!(
+            errors(bind("{}")),
+            [
+                ("amount".to_owned(), "amount is required".to_owned()),
+                ("reference".to_owned(), "reference is required".to_owned()),
+                ("requestId".to_owned(), "requestId is required".to_owned()),
+            ]
+        );
+        assert_eq!(
+            errors(bind(&format!(
+                r#"{{"requestId":"{REQUEST}","amount":0,"reference":"r"}}"#
+            ))),
+            [(
+                "amount".to_owned(),
+                "amount must be at least 0.01".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(bind(&format!(
+                r#"{{"requestId":"{REQUEST}","amount":1.001,"reference":"r"}}"#
+            ))),
+            [(
+                "amount".to_owned(),
+                "amount must have at most 2 decimal places".to_owned()
+            )]
+        );
+        assert_eq!(
+            fields(&errors(bind(&format!(
+                r#"{{"requestId":"{REQUEST}","amount":1,"reference":"{}"}}"#,
+                "r".repeat(256)
+            )))),
+            ["reference"]
+        );
+    }
 }

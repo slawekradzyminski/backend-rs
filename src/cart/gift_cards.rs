@@ -849,4 +849,204 @@ mod tests {
         assert!(well_formed("GC-0000-0000-0000").is_err());
         assert!(well_formed("").is_err());
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    fn at(year: i32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(year, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+    }
+
+    fn card(balance: &str) -> GiftCard {
+        GiftCard {
+            id: 1,
+            code: "GC-AAAA-BBBB-CCCC".into(),
+            initial_amount: "50.00".parse().unwrap(),
+            balance: balance.parse().unwrap(),
+            expires_at: None,
+            disabled_at: None,
+            recipient_username: None,
+            note: None,
+            created_by: "admin".into(),
+            created_at: at(2020),
+            updated_at: at(2020),
+        }
+    }
+
+    #[test]
+    fn status_checks_disabled_then_expired_then_balance() {
+        assert_eq!(card("10.00").status(), "ACTIVE");
+        assert_eq!(card("0.00").status(), "REDEEMED");
+        assert_eq!(card("-1").status(), "REDEEMED");
+        let mut expired = card("0.00");
+        expired.expires_at = Some(at(2000));
+        assert_eq!(expired.status(), "EXPIRED");
+        expired.disabled_at = Some(at(2000));
+        assert_eq!(expired.status(), "DISABLED");
+        let mut future = card("5.00");
+        future.expires_at = Some(at(2999));
+        assert_eq!(future.status(), "ACTIVE");
+    }
+
+    #[test]
+    fn only_active_cards_can_pay() {
+        assert_eq!(card("12.34").usable_balance().to_string(), "12.34");
+        assert_eq!(card("12.34").failure(), None);
+        assert_eq!(card("0").usable_balance(), Decimal::ZERO);
+        assert_eq!(
+            card("0").failure(),
+            Some(DomainError::Conflict(
+                "Gift card has no remaining balance".into()
+            ))
+        );
+        let mut disabled = card("12.34");
+        disabled.disabled_at = Some(at(2020));
+        assert_eq!(disabled.usable_balance(), Decimal::ZERO);
+        assert_eq!(
+            disabled.failure(),
+            Some(DomainError::Invalid("Gift card is disabled".into()))
+        );
+        let mut expired = card("12.34");
+        expired.expires_at = Some(at(2000));
+        assert_eq!(
+            expired.failure(),
+            Some(DomainError::Invalid("Gift card has expired".into()))
+        );
+    }
+
+    #[test]
+    fn codes_use_the_unambiguous_alphabet() {
+        for bad in [
+            "GC-AAAA-BBBB-CCC",
+            "GC-AAAA-BBBB-CCCCC",
+            "GC-OOOO-BBBB-CCCC",
+            "GC-IIII-BBBB-CCCC",
+            "GC-1111-BBBB-CCCC",
+            "GCAAAABBBBCCCC",
+            "XX-AAAA-BBBB-CCCC",
+            "GC-AAAA-BBBB-CCCC-DDDD",
+        ] {
+            assert_eq!(
+                well_formed(bad),
+                Err(DomainError::Invalid(
+                    "Gift card code must look like GC-XXXX-XXXX-XXXX".into()
+                )),
+                "{bad}"
+            );
+        }
+        assert!(well_formed("\tgc-zzzz-9999-2345\n").is_ok());
+        let code = generate_code();
+        assert_eq!(code.len(), 17);
+        assert!(
+            code.bytes()
+                .filter(|b| *b != b'-')
+                .skip(2)
+                .all(|b| ALPHABET.contains(&b))
+        );
+        assert_eq!(order_reference(42), "order:42");
+        assert_eq!(
+            not_found(),
+            DomainError::NotFound("Gift card not found".into())
+        );
+    }
+
+    #[test]
+    fn issue_requests_bound_the_amount() {
+        let bind = |json: &str| bind_issue(&json_headers(), json.as_bytes());
+        let request = bind(r#"{"amount":"25","recipientUsername":"  bob ","note":"   "}"#)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(request.amount.to_string(), "25.00");
+        assert_eq!(request.recipient.as_deref(), Some("bob"));
+        assert_eq!(request.note, None);
+        assert!(request.expires_at.is_none());
+        for ok in ["1.00", "1000", "999.99"] {
+            assert!(bind(&format!(r#"{{"amount":{ok}}}"#)).is_ok(), "{ok}");
+        }
+        assert_eq!(
+            errors(bind("{}")),
+            [(
+                "amount".to_owned(),
+                "Gift card amount is required".to_owned()
+            )]
+        );
+        for out_of_range in ["0.99", "1000.01", "-5"] {
+            assert_eq!(
+                errors(bind(&format!(r#"{{"amount":{out_of_range}}}"#))),
+                [("amount".to_owned(), AMOUNT_RANGE.to_owned())],
+                "{out_of_range}"
+            );
+        }
+        assert_eq!(
+            errors(bind(r#"{"amount":10.001}"#)),
+            [(
+                "amount".to_owned(),
+                "Gift card amount must have at most 2 decimals".to_owned()
+            )]
+        );
+        assert_eq!(
+            fields(&errors(bind(&format!(
+                r#"{{"amount":5,"recipientUsername":"{0}","note":"{0}"}}"#,
+                "x".repeat(256)
+            )))),
+            ["note", "recipientUsername"]
+        );
+    }
+
+    #[test]
+    fn apply_bodies_need_a_code_of_at_most_32_characters() {
+        let bind = |json: &str| bind_code(&json_headers(), json.as_bytes());
+        assert_eq!(bind(r#"{"code":"gc-x"}"#).unwrap(), "gc-x");
+        assert_eq!(fields(&errors(bind(r#"{"code":null}"#))), ["code"]);
+        assert_eq!(
+            errors(bind(&format!(r#"{{"code":"{}"}}"#, "c".repeat(33)))),
+            [(
+                "code".to_owned(),
+                "Gift card code must be 1-32 characters".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn paging_parameters_are_error_dtos() {
+        let query = |q: &str| Query::of(&format!("/x?{q}").parse::<Uri>().unwrap());
+        assert_eq!(int_parameter(&query(""), "page", 7).unwrap(), 7);
+        assert_eq!(int_parameter(&query("page="), "page", 7).unwrap(), 7);
+        assert_eq!(int_parameter(&query("page=3"), "page", 7).unwrap(), 3);
+        assert_eq!(
+            int_parameter(&query("size=big"), "size", 20),
+            Err(ApiError::Custom(
+                StatusCode::BAD_REQUEST,
+                "Invalid size 'big'".into()
+            ))
+        );
+        assert_eq!(
+            code_of(
+                &"/api/v1/admin/gift-cards/GC-AAAA-BBBB-CCCC"
+                    .parse()
+                    .unwrap()
+            ),
+            "GC-AAAA-BBBB-CCCC"
+        );
+    }
 }

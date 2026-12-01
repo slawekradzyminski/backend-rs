@@ -432,3 +432,114 @@ async fn queue_notification(state: &AppState, request: NotificationRequest) -> D
     effects.run(state).await;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(crate::error::ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    use crate::orders::tests::{d, order};
+
+    #[test]
+    fn internal_orders_always_carry_the_amounts() {
+        let mut order = order();
+        order.coupon_code = None;
+        order.gift_card_amount = Some(d("5.00"));
+        let json = crate::json::to_string(&InternalOrderDto::from(&order));
+        assert_eq!(
+            json,
+            concat!(
+                r#"{"id":10,"username":"client","status":"DELIVERED","fulfilmentState":"NONE","#,
+                r#""subtotalAmount":25.00,"discountAmount":0.00,"totalAmount":25.00,"couponCode":null,"#,
+                r#""refundedAmount":0.00,"amountDue":20.00,"#,
+                r#""shippingAddress":{"street":"Main 1","city":"Town","state":"ST","zipCode":"12-345","country":"PL"},"#,
+                r#""items":[{"productId":7,"productName":"Product 7","category":"Home","quantity":2,"unitPrice":10.00},"#,
+                r#"{"productId":3,"productName":"Product 3","category":"Home","quantity":1,"unitPrice":5.00}],"#,
+                r#""createdAt":"2026-01-02T03:04:05","updatedAt":"2026-01-02T03:04:05"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn id_lists_are_comma_separated_longs() {
+        let ids = |q: &str| parse_ids(&Query::of(&format!("/x?{q}").parse::<Uri>().unwrap()));
+        assert_eq!(ids("ids=3,1,2").unwrap(), [3, 1, 2]);
+        assert_eq!(ids("ids=,5,,").unwrap(), [5]);
+        assert_eq!(ids("ids=").unwrap(), Vec::<i64>::new());
+        assert_eq!(ids("").unwrap(), Vec::<i64>::new());
+        assert_eq!(
+            ids("ids=1,x"),
+            Err(ApiError::Argument(
+                "Invalid ids '1,x': must be an array".into()
+            ))
+        );
+        assert_eq!(
+            order_id(&"/internal/v1/orders/9".parse().unwrap()).unwrap(),
+            9
+        );
+    }
+
+    #[test]
+    fn notifications_need_an_id_a_user_and_a_template() {
+        let bind = |json: &str| bind_notification(&json_headers(), json.as_bytes());
+        let request = bind(
+            r#"{"requestId":"6f1c7a1e-0000-4000-8000-000000000001","username":"bob",
+                "template":"GENERIC","properties":{"a":"1","skip":null}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(request.username, "bob");
+        assert_eq!(request.template, "GENERIC");
+        assert_eq!(request.properties, [("a".to_owned(), "1".to_owned())]);
+        assert_eq!(
+            request.request_id.to_string(),
+            "6f1c7a1e-0000-4000-8000-000000000001"
+        );
+        assert_eq!(
+            errors(bind("{}")),
+            [
+                ("requestId".to_owned(), "requestId is required".to_owned()),
+                ("template".to_owned(), "template is required".to_owned()),
+                ("username".to_owned(), "username is required".to_owned()),
+            ]
+        );
+        let many: Vec<String> = (0..21).map(|i| format!(r#""p{i}":"v""#)).collect();
+        let found = errors(bind(&format!(
+            r#"{{"requestId":"6f1c7a1e-0000-4000-8000-000000000001","username":"bob","template":"GENERIC","properties":{{{}}}}}"#,
+            many.join(",")
+        )));
+        assert_eq!(fields(&found), ["properties"]);
+        assert!(matches!(
+            bind(r#"{"properties":[]}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+        assert!(matches!(
+            bind(r#"{"properties":{"a":{}}}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+        assert!(matches!(
+            bind(r#"{"template":"NOPE"}"#),
+            Err(ApiError::Unreadable(..))
+        ));
+    }
+}

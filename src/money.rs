@@ -85,4 +85,57 @@ mod tests {
         assert_eq!((d("10.00") * Decimal::from(3)).to_string(), "30.00");
         assert_eq!((Decimal::ZERO + d("1.5")).to_string(), "1.5");
     }
+    #[test]
+    fn set_scale_rounds_half_away_from_zero_at_every_scale() {
+        assert_eq!(set_scale(d("1.005"), 2).to_string(), "1.01");
+        assert_eq!(set_scale(d("-1.005"), 2).to_string(), "-1.01");
+        assert_eq!(set_scale(d("2.5"), 0).to_string(), "3");
+        assert_eq!(set_scale(d("-2.5"), 0).to_string(), "-3");
+        assert_eq!(set_scale(d("2.4999"), 0).to_string(), "2");
+        assert_eq!(set_scale(d("0"), 3).to_string(), "0.000");
+        assert_eq!(set_scale(d("12.30"), 1).to_string(), "12.3");
+    }
+
+    #[test]
+    fn division_by_zero_gives_zero_at_the_scale() {
+        assert_eq!(divide(d("10"), Decimal::ZERO, 2).to_string(), "0.00");
+        assert_eq!(divide(d("-1"), d("8"), 2).to_string(), "-0.13");
+        assert_eq!(divide(d("1"), d("3"), 0).to_string(), "0");
+    }
+
+    #[test]
+    fn request_decimals_convert_through_their_plain_string() {
+        let java = |text: &str| from_java(&JavaDecimal::parse(text).unwrap());
+        assert_eq!(java("12.50").to_string(), "12.50");
+        assert_eq!(java("1E+2").to_string(), "100");
+        assert_eq!(java("-0.01").to_string(), "-0.01");
+        // Out of rust_decimal's range: zero (validation bounds the digits first).
+        assert_eq!(java("1e400"), Decimal::ZERO);
+    }
+
+    #[test]
+    fn numbers_serialise_with_their_scale() {
+        #[derive(Serialize)]
+        struct Row {
+            #[serde(serialize_with = "number")]
+            price: Decimal,
+            #[serde(serialize_with = "optional_number")]
+            discount: Option<Decimal>,
+        }
+        let json = |row: &Row| serde_json::to_string(row).unwrap();
+        assert_eq!(
+            json(&Row {
+                price: d("20.00"),
+                discount: Some(d("-0.50")),
+            }),
+            r#"{"price":20.00,"discount":-0.50}"#
+        );
+        assert_eq!(
+            json(&Row {
+                price: d("0"),
+                discount: None,
+            }),
+            r#"{"price":0,"discount":null}"#
+        );
+    }
 }

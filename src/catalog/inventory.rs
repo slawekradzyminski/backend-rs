@@ -591,4 +591,93 @@ mod tests {
         assert_eq!(classify(5, 5), "LOW_STOCK");
         assert_eq!(classify(6, 5), "IN_STOCK");
     }
+    #[test]
+    fn statuses_at_the_boundaries() {
+        assert_eq!(classify(1, 1), "LOW_STOCK");
+        assert_eq!(classify(2, 1), "IN_STOCK");
+        assert_eq!(classify(0, 0), "OUT_OF_STOCK");
+        assert_eq!(classify(1, 0), "IN_STOCK");
+        assert_eq!(classify(i32::MAX, i32::MAX), "LOW_STOCK");
+    }
+
+    #[test]
+    fn items_carry_the_product_and_its_status() {
+        let at = chrono::NaiveDate::from_ymd_opt(2024, 5, 6)
+            .unwrap()
+            .and_hms_opt(7, 8, 9)
+            .unwrap();
+        let product = Product {
+            id: 3,
+            name: "Mug".into(),
+            description: "d".into(),
+            price: crate::decimal::JavaDecimal::from_i64(5),
+            stock_quantity: 4,
+            version: 0,
+            category: "Home".into(),
+            image_url: None,
+            created_at: at,
+            updated_at: at,
+        };
+        let item = item_of(&product, 5);
+        assert_eq!(item.stock_status, "LOW_STOCK");
+        assert_eq!(
+            crate::json::to_string(&item),
+            r#"{"productId":3,"name":"Mug","category":"Home","availableQuantity":4,"stockStatus":"LOW_STOCK","lastChangedAt":"2024-05-06T07:08:09"}"#
+        );
+    }
+
+    #[test]
+    fn thresholds_start_at_one() {
+        assert_eq!(validate_threshold(1), Ok(()));
+        assert_eq!(
+            validate_threshold(0),
+            Err(DomainError::IllegalArgument(
+                "lowStockThreshold must be at least 1".into()
+            ))
+        );
+        assert!(validate_threshold(i32::MIN).is_err());
+    }
+
+    fn sql(filter: &Filter) -> String {
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new("");
+        filter.push(&mut query);
+        query.sql().as_str().to_owned()
+    }
+
+    #[test]
+    fn filters_bind_every_value() {
+        let filter = |status: Option<&str>| Filter {
+            search: Some("%mug%".into()),
+            category: Some("home".into()),
+            status: status.map(str::to_owned),
+            threshold: 5,
+        };
+        assert_eq!(
+            sql(&filter(None)),
+            "TRUE AND lower(name) LIKE $1 AND lower(category) = $2"
+        );
+        assert!(sql(&filter(Some("OUT_OF_STOCK"))).ends_with(" AND stock_quantity = 0"));
+        assert!(sql(&filter(Some("LOW_STOCK"))).ends_with(" AND stock_quantity BETWEEN 1 AND $3"));
+        assert!(sql(&filter(Some("IN_STOCK"))).ends_with(" AND stock_quantity > $3"));
+        let none = Filter {
+            search: None,
+            category: None,
+            status: None,
+            threshold: 1,
+        };
+        assert_eq!(sql(&none), "TRUE");
+    }
+
+    #[test]
+    fn movement_errors_wrap_domain_errors() {
+        let MovementError::Domain(error) = MovementError::from(DomainError::NotFound("x".into()))
+        else {
+            panic!()
+        };
+        assert_eq!(error, DomainError::NotFound("x".into()));
+        assert!(matches!(
+            MovementError::from(sqlx::Error::RowNotFound),
+            MovementError::Domain(DomainError::Internal(_))
+        ));
+    }
 }

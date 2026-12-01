@@ -416,4 +416,170 @@ mod tests {
         assert_eq!(mime_decode("aGVsbG8").unwrap(), b"hello");
         assert!(parse_private_key("not a key").is_err());
     }
+    /// A token with this header and payload, signed with `keys`.
+    fn signed(keys: &JwtKeys, header: &str, payload: &str) -> String {
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header),
+            URL_SAFE_NO_PAD.encode(payload)
+        );
+        let signature = keys.signing.sign(input.as_bytes());
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
+
+    #[test]
+    fn tokens_signed_with_other_algorithms_or_headers_are_rejected() {
+        let keys = keys();
+        let payload = r#"{"sub":"a","ver":0}"#;
+        assert!(
+            keys.verify_at(&signed(&keys, r#"{"alg":"RS256"}"#, payload), 0)
+                .is_some()
+        );
+        for header in [
+            r#"{"alg":"none"}"#,
+            r#"{"alg":"HS256"}"#,
+            r#"{"alg":"rs256"}"#,
+            r"{}",
+            r#"{"alg":"RS256","enc":"A128GCM"}"#,
+            r#"{"alg":"RS256","b64":false}"#,
+            r#"{"alg":"RS256","b64":"true"}"#,
+            r#"["RS256"]"#,
+            "not json",
+        ] {
+            assert!(
+                keys.verify_at(&signed(&keys, header, payload), 0).is_none(),
+                "{header}"
+            );
+        }
+        assert!(
+            keys.verify_at(&signed(&keys, r#"{"alg":"RS256","b64":true}"#, payload), 0)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn unsigned_and_malformed_tokens_are_rejected() {
+        let keys = keys();
+        let token = keys.create_token_at("a", &[], 0, 0);
+        let (input, _) = token.rsplit_once('.').unwrap();
+        assert!(keys.verify_at(&format!("{input}."), 0).is_none());
+        assert!(keys.verify_at(&format!("{token}.x"), 0).is_none());
+        assert!(
+            keys.verify_at(&format!(".{}", &token[token.find('.').unwrap() + 1..]), 0)
+                .is_none()
+        );
+        assert!(keys.verify_at("a.b.c", 0).is_none());
+        assert!(keys.verify_at("!!.??.**", 0).is_none());
+        // A payload that is not an object.
+        assert!(
+            keys.verify_at(&signed(&keys, r#"{"alg":"RS256"}"#, "[1]"), 0)
+                .is_none()
+        );
+        assert!(
+            keys.verify_at(&signed(&keys, r#"{"alg":"RS256"}"#, "x"), 0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn padded_parts_are_tolerated() {
+        let keys = keys();
+        let token = keys.create_token_at("a", &[], 0, 0);
+        let parts: Vec<&str> = token.split('.').collect();
+        let padded = format!("{}==.{}.{}", parts[0], parts[1], parts[2]);
+        // The signature covers the padded input, so it no longer verifies.
+        assert!(keys.verify_at(&padded, 0).is_none());
+        assert_eq!(decode_part("YQ=="), Some(b"a".to_vec()));
+        assert_eq!(decode_part("YQ"), Some(b"a".to_vec()));
+        assert_eq!(decode_part("Y+=="), None);
+    }
+
+    #[test]
+    fn expiry_and_not_before_are_checked_in_milliseconds() {
+        let keys = keys();
+        let header = r#"{"alg":"RS256"}"#;
+        let token = signed(&keys, header, r#"{"sub":"a","nbf":100}"#);
+        assert!(keys.verify_at(&token, 99_999).is_none());
+        assert!(keys.verify_at(&token, 100_000).is_some());
+        let token = signed(&keys, header, r#"{"sub":"a","exp":100.5}"#);
+        assert!(keys.verify_at(&token, 100_500).is_some());
+        assert!(keys.verify_at(&token, 100_501).is_none());
+        for bad in [r#"{"exp":"100"}"#, r#"{"nbf":null}"#, r#"{"exp":true}"#] {
+            assert!(
+                keys.verify_at(&signed(&keys, header, bad), 0).is_none(),
+                "{bad}"
+            );
+        }
+        // No exp: never expires.
+        let token = signed(&keys, header, r#"{"sub":"a"}"#);
+        assert!(keys.verify_at(&token, i128::from(i64::MAX)).is_some());
+    }
+
+    #[test]
+    fn subjects_and_versions_are_read_leniently() {
+        let keys = keys();
+        let claims = |payload: &str| {
+            keys.verify_at(&signed(&keys, r#"{"alg":"RS256"}"#, payload), 0)
+                .unwrap()
+        };
+        assert_eq!(
+            claims("{}"),
+            Claims {
+                subject: None,
+                version: 0
+            }
+        );
+        assert_eq!(claims(r#"{"sub":null}"#).subject, None);
+        assert_eq!(claims(r#"{"sub":5}"#).subject, Some(Err(())));
+        assert_eq!(claims(r#"{"sub":"żółw"}"#).subject, Some(Ok("żółw".into())));
+        assert_eq!(claims(r#"{"ver":-2}"#).version, -2);
+        assert_eq!(claims(r#"{"ver":1e10}"#).version, i32::MAX);
+        assert_eq!(claims(r#"{"ver":[1]}"#).version, 0);
+    }
+
+    #[test]
+    fn roles_are_written_in_order_and_expiry_saturates() {
+        let keys = JwtKeys::from_key(
+            RsaPrivateKey::new(&mut rand::rng(), 2048).unwrap(),
+            u64::MAX,
+        );
+        let token = keys.create_token_at("u", &[Role::Admin, Role::Warehouse], 1, 5_999);
+        let payload = token.split('.').nth(1).unwrap();
+        let payload = String::from_utf8(decode_part(payload).unwrap()).unwrap();
+        assert_eq!(
+            payload,
+            format!(
+                r#"{{"sub":"u","auth":[{{"authority":"ROLE_ADMIN"}},{{"authority":"ROLE_WAREHOUSE"}}],"ver":1,"iat":5,"exp":{}}}"#,
+                u64::MAX / 1000
+            )
+        );
+    }
+
+    #[test]
+    fn the_jwk_set_publishes_the_public_key() {
+        let keys = keys();
+        let jwks = keys.jwks();
+        let jwk = &jwks["keys"][0];
+        let names: Vec<&str> = jwk
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(names, ["kty", "use", "alg", "kid", "n", "e"]);
+        assert_eq!(jwk["kid"], keys.kid());
+        assert_eq!(jwk["e"], "AQAB");
+        assert_eq!(jwks["keys"].as_array().unwrap().len(), 1);
+        assert_eq!(thumbprint(&keys.public), keys.kid());
+        assert!(format!("{keys:?}").contains(keys.kid()));
+    }
+
+    #[test]
+    fn mime_decoding_stops_at_padding_and_skips_noise() {
+        assert_eq!(mime_decode("aG Vs*bG8").unwrap(), b"hello");
+        assert_eq!(mime_decode("YQ==garbage").unwrap(), b"a");
+        assert_eq!(mime_decode("").unwrap(), b"");
+        assert!(mime_decode("a").is_none());
+        assert!(mime_decode("abcde").is_none());
+    }
 }

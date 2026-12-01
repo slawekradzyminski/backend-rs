@@ -923,4 +923,299 @@ mod tests {
         assert_eq!(keys, ["imageUrl", "name", "price", "stockQuantity"]);
         assert_eq!(PageDto::<i32>::new(vec![], 0, 20, 41).total_pages, 3);
     }
+    fn fields_with(edit: impl FnOnce(&mut ProductFields)) -> ProductFields {
+        let mut fields = ProductFields {
+            name: Some("Laptop".into()),
+            description: Some("A fast laptop".into()),
+            price: JavaDecimal::parse("999.99"),
+            stock_quantity: Some(5),
+            category: Some("Electronics".into()),
+            image_url: None,
+        };
+        edit(&mut fields);
+        fields
+    }
+
+    fn create_errors(fields: &ProductFields) -> Vec<(String, String)> {
+        match fields.create_violations().finish() {
+            Ok(()) => Vec::new(),
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    fn update_errors(fields: &ProductFields) -> Vec<(String, String)> {
+        match fields.validate_update() {
+            Ok(()) => Vec::new(),
+            Err(ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_complete_product_is_valid() {
+        assert_eq!(create_errors(&fields_with(|_| {})), Vec::new());
+        assert_eq!(update_errors(&ProductFields::default()), Vec::new());
+        let product = NewProduct::from_valid(fields_with(|f| f.image_url = None));
+        assert_eq!(product.image_url, "");
+        assert_eq!(product.price.to_string(), "999.99");
+        let empty = NewProduct::from_valid(ProductFields::default());
+        assert_eq!(empty.price.to_string(), "0");
+        assert_eq!(empty.stock_quantity, 0);
+    }
+
+    #[test]
+    fn creation_requires_every_field() {
+        let errors = create_errors(&ProductFields::default());
+        assert_eq!(
+            errors,
+            [
+                ("category".to_owned(), "Category is required".to_owned()),
+                ("price".to_owned(), "Price is required".to_owned()),
+                (
+                    "description".to_owned(),
+                    "Product description is required".to_owned()
+                ),
+                ("name".to_owned(), "Product name is required".to_owned()),
+                (
+                    "stockQuantity".to_owned(),
+                    "Stock quantity is required".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn name_length_is_one_message_for_both_bounds() {
+        for name in ["ab".to_owned(), "n".repeat(101)] {
+            assert_eq!(
+                create_errors(&fields_with(|f| f.name = Some(name.clone()))),
+                [("name".to_owned(), NAME_LENGTH.to_owned())]
+            );
+        }
+        assert_eq!(
+            create_errors(&fields_with(|f| f.name = Some("abc".into()))),
+            Vec::new()
+        );
+        assert_eq!(
+            create_errors(&fields_with(|f| f.name = Some("n".repeat(100)))),
+            Vec::new()
+        );
+        // Three UTF-16 units: one emoji and a letter.
+        assert_eq!(
+            create_errors(&fields_with(|f| f.name = Some("😀a".into()))),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn prices_need_a_cent_and_at_most_eight_digits() {
+        let price =
+            |text: &str| create_errors(&fields_with(|f| f.price = JavaDecimal::parse(text)));
+        assert_eq!(price("0.01"), Vec::new());
+        assert_eq!(price("99999999.99"), Vec::new());
+        assert_eq!(price("0.001"), [("price".to_owned(), PRICE_MIN.to_owned())]);
+        assert_eq!(
+            price("100000000"),
+            [("price".to_owned(), PRICE_DIGITS.to_owned())]
+        );
+        assert_eq!(price("-5"), [("price".to_owned(), PRICE_MIN.to_owned())]);
+        assert_eq!(
+            price("1.000"),
+            [("price".to_owned(), PRICE_DIGITS.to_owned())]
+        );
+    }
+
+    #[test]
+    fn image_urls_are_http_and_short() {
+        let image = |url: String| create_errors(&fields_with(|f| f.image_url = Some(url)));
+        assert_eq!(image(String::new()), Vec::new());
+        assert_eq!(image("https://example.com/a.png".into()), Vec::new());
+        assert_eq!(
+            image("ftp://example.com/a.png".into()),
+            [("imageUrl".to_owned(), IMAGE_URL.to_owned())]
+        );
+        let long = format!("https://example.com/{}", "a".repeat(240));
+        assert_eq!(
+            image(long),
+            [("imageUrl".to_owned(), IMAGE_URL_LENGTH.to_owned())]
+        );
+    }
+
+    #[test]
+    fn updates_reject_invisible_names_but_allow_empty_categories() {
+        assert_eq!(
+            update_errors(&ProductFields {
+                name: Some("\u{200B}\u{200B}\u{200B}".into()),
+                ..ProductFields::default()
+            }),
+            [("name".to_owned(), "Product name is required".to_owned())]
+        );
+        assert_eq!(
+            update_errors(&ProductFields {
+                category: Some(String::new()),
+                ..ProductFields::default()
+            }),
+            Vec::new()
+        );
+        assert_eq!(
+            update_errors(&ProductFields {
+                category: Some("   ".into()),
+                ..ProductFields::default()
+            }),
+            [(
+                "category".to_owned(),
+                "Category must not be blank".to_owned()
+            )]
+        );
+        assert_eq!(
+            update_errors(&ProductFields {
+                description: Some("d".repeat(1001)),
+                ..ProductFields::default()
+            }),
+            [("description".to_owned(), DESCRIPTION_LENGTH.to_owned())]
+        );
+    }
+
+    #[test]
+    fn bodies_bind_by_field_name() {
+        let object = |json: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            body::read_object(&headers, json.as_bytes()).unwrap()
+        };
+        let fields = ProductFields::bind(&object(
+            r#"{"name":"X","price":"12.50","stockQuantity":3,"category":null,"extra":1}"#,
+        ))
+        .unwrap();
+        assert_eq!(fields.name.as_deref(), Some("X"));
+        assert_eq!(fields.price.unwrap().to_string(), "12.50");
+        assert_eq!(fields.stock_quantity, Some(3));
+        assert_eq!(fields.category, None);
+        assert!(ProductFields::bind(&object(r#"{"stockQuantity":"many"}"#)).is_err());
+        assert!(ProductFields::bind(&object(r#"{"name":[]}"#)).is_err());
+    }
+
+    #[test]
+    fn versions_are_quoted_longs() {
+        assert_eq!(version_of("\"0\""), Some(0));
+        assert_eq!(version_of("\"-1\""), Some(-1));
+        assert_eq!(version_of("W/\"9223372036854775807\""), Some(i64::MAX));
+        assert_eq!(version_of("\"9223372036854775808\""), None);
+        assert_eq!(version_of("\"\""), None);
+        assert_eq!(version_of("\"+\""), None);
+        assert_eq!(version_of("\"1"), None);
+        assert_eq!(version_of("w/\"1\""), None);
+        assert_eq!(version_of("\"1 \""), None);
+        assert_eq!(etag(42), "\"42\"");
+    }
+
+    #[test]
+    fn if_none_match_lists_are_split_and_trimmed() {
+        assert!(!entity_tags_match(None, 1));
+        assert!(entity_tags_match(Some("\"2\",\t\"1\""), 1));
+        assert!(!entity_tags_match(Some("\"2\", \"3\""), 1));
+        assert!(entity_tags_match(Some("\"x\", *"), 1));
+        assert!(!entity_tags_match(Some(""), 1));
+    }
+
+    #[test]
+    fn spring_etag_parsing_skips_garbage() {
+        assert_eq!(spring_etags(""), Vec::<String>::new());
+        assert_eq!(spring_etags("\"\", \" \""), Vec::<String>::new());
+        assert_eq!(spring_etags("\"a\"\"b\""), ["a"]);
+        assert_eq!(spring_etags("W/\"7\",W/\"8\""), ["7", "8"]);
+        assert_eq!(spring_etags("\"unterminated"), Vec::<String>::new());
+        assert_eq!(spring_etags("* , \"1\""), ["*", "1"]);
+    }
+
+    #[test]
+    fn not_modified_checks_every_if_none_match_header() {
+        let mut headers = HeaderMap::new();
+        assert!(!spring_not_modified(&headers, 3));
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"1\""));
+        assert!(!spring_not_modified(&headers, 3));
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"3\""));
+        assert!(spring_not_modified(&headers, 3));
+        assert_eq!(
+            header_text(&headers, header::IF_NONE_MATCH).as_deref(),
+            Some("\"1\",W/\"3\"")
+        );
+        assert_eq!(header_text(&headers, header::IF_MATCH), None);
+        let mut latin = HeaderMap::new();
+        latin.insert(
+            header::IF_MATCH,
+            HeaderValue::from_bytes(b"\"\xe9\"").unwrap(),
+        );
+        assert_eq!(
+            header_text(&latin, header::IF_MATCH).as_deref(),
+            Some("\"é\"")
+        );
+    }
+
+    #[test]
+    fn if_match_errors_and_version_checks() {
+        assert_eq!(parse_if_match(Some("")).unwrap(), None);
+        assert_eq!(parse_if_match(Some(" \"5\" ")).unwrap(), Some(5));
+        assert_eq!(
+            parse_if_match(Some("\"five\"")),
+            Err(ApiError::custom(
+                StatusCode::BAD_REQUEST,
+                "If-Match must be a quoted product version such as \"3\""
+            ))
+        );
+        let at = chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let product = Product {
+            id: 1,
+            name: "n".into(),
+            description: "d".into(),
+            price: JavaDecimal::from_i64(1),
+            stock_quantity: 0,
+            version: 4,
+            category: "c".into(),
+            image_url: None,
+            created_at: at,
+            updated_at: at,
+        };
+        assert_eq!(check_version(&product, None), Ok(()));
+        assert_eq!(check_version(&product, Some(4)), Ok(()));
+        assert_eq!(
+            check_version(&product, Some(3)),
+            Err(DomainError::PreconditionFailed(
+                "Product was modified by someone else; reload it and try again".into()
+            ))
+        );
+        let dto = ProductDto::from(&product);
+        assert_eq!(
+            crate::json::to_string(&dto),
+            r#"{"id":1,"name":"n","description":"d","price":1,"stockQuantity":0,"category":"c","imageUrl":null,"createdAt":"2024-01-01T00:00:00","updatedAt":"2024-01-01T00:00:00"}"#
+        );
+    }
+
+    #[test]
+    fn pages_round_up_and_tolerate_a_zero_size() {
+        assert_eq!(PageDto::<i32>::new(vec![], 0, 20, 0).total_pages, 0);
+        assert_eq!(PageDto::<i32>::new(vec![], 0, 20, 40).total_pages, 2);
+        assert_eq!(PageDto::<i32>::new(vec![], 0, 0, 40).total_pages, 1);
+        assert_eq!(
+            PageDto::<i32>::new(vec![], 0, 1, i64::MAX / 2).total_pages,
+            i32::MAX
+        );
+        assert_eq!(
+            crate::json::to_string(&PageDto::new(vec![1, 2], 1, 2, 5)),
+            r#"{"content":[1,2],"pageNumber":1,"pageSize":2,"totalElements":5,"totalPages":3}"#
+        );
+    }
+
+    #[test]
+    fn local_now_has_microsecond_precision() {
+        let now = local_now();
+        assert_eq!(chrono::Timelike::nanosecond(&now) % 1000, 0);
+    }
 }

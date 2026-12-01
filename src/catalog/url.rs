@@ -360,4 +360,35 @@ mod tests {
             assert!(!is_valid_http_url(bad), "{bad}");
         }
     }
+    #[test]
+    fn more_urls_accepted() {
+        for ok in [
+            "https://example.com:8443/a/b?c=d&e=f#frag",
+            "HtTpS://a",
+            "http://a/%41%42",
+            "http://a.b-c.d/~user/file_(1).png",
+            "http://[2001:db8::1]:8080/x",
+        ] {
+            assert!(is_valid_http_url(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn more_urls_rejected() {
+        for bad in [
+            "http",
+            "http:",
+            "mailto:a@b.com",
+            "http://a.com/\tx",
+            "http://a.com\n",
+            "http://a.com/\u{2028}",
+            "http://a.com/\u{0085}",
+            " http://a.com",
+            "http://[::1",
+            "http://a/%4",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(!is_valid_http_url(bad), "{bad:?}");
+        }
+    }
 }

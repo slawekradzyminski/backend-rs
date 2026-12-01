@@ -536,4 +536,343 @@ mod tests {
         let unknown: Value = serde_json::from_str(r#"{"type":"STOLEN"}"#).unwrap();
         assert!(parse_ledger_movement(&unknown).is_none());
     }
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A one-request HTTP server on a free local port: answers `status` with `body` and returns
+    /// the request it read.
+    async fn serve(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|value| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if read == 0 {
+                    break;
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (url, handle)
+    }
+
+    fn client(url: &str, token: &str) -> LedgerClient {
+        let config = crate::config::Config::from_vars(
+            [
+                ("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned()),
+                ("WAREHOUSE_URL".to_owned(), format!("{url}/")),
+                ("BACKEND_SERVICE_TOKEN".to_owned(), token.to_owned()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        LedgerClient::new(&config.warehouse)
+    }
+
+    #[tokio::test]
+    async fn reservations_send_the_lines_and_read_the_levels() {
+        let (url, request) = serve(
+            "200 OK",
+            r#"{"lines":[{"productId":1,"quantityAfter":4,"ledgerVersion":"7"},{"productId":2}]}"#,
+        )
+        .await;
+        let id = Uuid::nil();
+        let lines = client(&url, " test-token ")
+            .reserve(id, "alice", &[(1, 2)])
+            .await
+            .unwrap();
+        assert_eq!(
+            lines,
+            [ReservedLine {
+                product_id: 1,
+                quantity_after: 4,
+                ledger_version: 7,
+            }]
+        );
+        let request = request.await.unwrap();
+        assert!(
+            request.starts_with("POST /internal/v1/stock/reservations HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let lower = request.to_ascii_lowercase();
+        assert!(
+            lower.contains("authorization: bearer test-token\r\n"),
+            "{request}"
+        );
+        assert!(lower.contains("content-type: application/json\r\n"));
+        assert!(lower.contains("x-request-id: "));
+        assert!(
+            request.ends_with(
+                r#"{"reservationId":"00000000-0000-0000-0000-000000000000","username":"alice","lines":[{"productId":1,"quantity":2}]}"#
+            ),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blank_token_sends_no_authorization() {
+        let (url, request) = serve("204 No Content", "").await;
+        client(&url, "  ").release(Uuid::nil()).await.unwrap();
+        let request = request.await.unwrap();
+        assert!(request.starts_with(
+            "POST /internal/v1/stock/reservations/00000000-0000-0000-0000-000000000000/release "
+        ));
+        assert!(!request.to_ascii_lowercase().contains("authorization:"));
+        assert!(!request.to_ascii_lowercase().contains("content-type:"));
+    }
+
+    #[tokio::test]
+    async fn not_found_and_conflict_are_rejections() {
+        let (url, _) = serve(
+            "409 Conflict",
+            r#"{"message":"Insufficient stock","productId":5}"#,
+        )
+        .await;
+        let error = client(&url, "t").confirm(Uuid::nil(), 1).await.unwrap_err();
+        assert_eq!(
+            error,
+            LedgerError::Rejected {
+                status: 409,
+                message: Some("Insufficient stock".into()),
+                product_id: Some(5),
+            }
+        );
+        assert!(!error.is_not_found());
+        let (url, _) = serve("404 Not Found", "not json").await;
+        let error = client(&url, "t").delete_item(5).await.unwrap_err();
+        assert_eq!(
+            error,
+            LedgerError::Rejected {
+                status: 404,
+                message: None,
+                product_id: None,
+            }
+        );
+        assert!(error.is_not_found());
+    }
+
+    #[tokio::test]
+    async fn other_statuses_and_bad_bodies_are_unavailable() {
+        for (status, body) in [
+            ("500 Internal Server Error", r#"{"message":"boom"}"#),
+            ("400 Bad Request", r#"{"message":"bad"}"#),
+            ("401 Unauthorized", ""),
+            ("200 OK", "{not json"),
+        ] {
+            let (url, _) = serve(status, body).await;
+            assert_eq!(
+                client(&url, "t").confirm(Uuid::nil(), 1).await,
+                Err(LedgerError::Unavailable),
+                "{status}"
+            );
+        }
+        // Nothing listens on the port any more.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        assert_eq!(
+            client(&url, "t").delete_item(1).await,
+            Err(LedgerError::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn stock_items_need_both_numbers() {
+        let request = CreateStockItemRequest {
+            initial_quantity: Some(3),
+            actor: Some("admin".into()),
+            request_id: Uuid::nil(),
+        };
+        let (url, sent) = serve("200 OK", r#"{"quantity":3,"ledgerVersion":1}"#).await;
+        assert_eq!(
+            client(&url, "t").create_item(9, &request).await,
+            Ok(StockLevel {
+                quantity: 3,
+                ledger_version: 1,
+            })
+        );
+        let sent = sent.await.unwrap();
+        assert!(sent.starts_with("PUT /internal/v1/stock/items/9 "));
+        assert!(sent.ends_with(
+            r#"{"initialQuantity":3,"actor":"admin","requestId":"00000000-0000-0000-0000-000000000000"}"#
+        ));
+        let (url, _) = serve("200 OK", r#"{"quantity":3}"#).await;
+        assert_eq!(
+            client(&url, "t").create_item(9, &request).await,
+            Err(LedgerError::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn adjustments_return_the_movement() {
+        let adjust = AdjustStockRequest {
+            product_id: 4,
+            delta: -1,
+            reason: None,
+            request_id: Uuid::nil(),
+            actor: "admin".into(),
+        };
+        let (url, _) = serve(
+            "200 OK",
+            r#"{"id":1,"type":"ADMIN_ADJUSTMENT","delta":-1,"ledgerVersion":3}"#,
+        )
+        .await;
+        let movement = client(&url, "t").adjust(&adjust).await.unwrap();
+        assert_eq!(movement.ledger_version, Some(3));
+        assert_eq!(movement.movement.delta, Some(-1));
+        let (url, _) = serve("200 OK", r#"{"type":"TELEPORTED"}"#).await;
+        assert_eq!(
+            client(&url, "t").adjust(&adjust).await,
+            Err(LedgerError::Unavailable)
+        );
+    }
+
+    #[tokio::test]
+    async fn movement_pages_correct_a_contradicting_total() {
+        let (url, sent) = serve(
+            "200 OK",
+            r#"{"content":[{"id":1},{"id":2}],"totalElements":50}"#,
+        )
+        .await;
+        let page = client(&url, "t").movements(7, 0, 20).await.unwrap();
+        assert_eq!(page.total, 50);
+        assert_eq!(page.content.len(), 2);
+        assert!(
+            sent.await
+                .unwrap()
+                .starts_with("GET /internal/v1/stock/movements?productId=7&page=0&size=20 ")
+        );
+        // The last page: the offset plus what it holds.
+        let (url, _) = serve(
+            "200 OK",
+            r#"{"content":[{"id":1}],"page":{"totalElements":10}}"#,
+        )
+        .await;
+        assert_eq!(
+            client(&url, "t").movements(7, 2, 20).await.unwrap().total,
+            41
+        );
+        // No total: the content size.
+        let (url, _) = serve("200 OK", r#"{"content":[{"id":1},{"id":2}]}"#).await;
+        assert_eq!(
+            client(&url, "t").movements(7, 0, 20).await.unwrap().total,
+            2
+        );
+        let (url, _) = serve("200 OK", "{}").await;
+        assert_eq!(
+            client(&url, "t").movements(7, 0, 20).await.unwrap(),
+            MovementPage {
+                content: vec![],
+                total: 0,
+            }
+        );
+        let (url, _) = serve("200 OK", r#"{"content":[{"delta":"x"}]}"#).await;
+        assert_eq!(
+            client(&url, "t").movements(7, 0, 20).await,
+            Err(LedgerError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn errors_map_to_domain_errors() {
+        let rejected = |status, message: Option<&str>| LedgerError::Rejected {
+            status,
+            message: message.map(str::to_owned),
+            product_id: None,
+        };
+        assert_eq!(rejected(409, None).message(), "StockLedgerRejection");
+        assert_eq!(rejected(409, Some("short")).message(), "short");
+        assert_eq!(LedgerError::Unavailable.message(), UNAVAILABLE);
+        assert_eq!(
+            DomainError::from(LedgerError::Unavailable),
+            DomainError::Unavailable(UNAVAILABLE.into())
+        );
+        assert_eq!(
+            DomainError::from(rejected(404, Some("no item"))),
+            DomainError::NotFound("no item".into())
+        );
+        assert_eq!(
+            DomainError::from(rejected(409, None)),
+            DomainError::Conflict(String::new())
+        );
+    }
+
+    #[test]
+    fn numbers_are_read_from_numbers_or_strings() {
+        assert_eq!(long(&serde_json::json!(5)), Some(5));
+        assert_eq!(long(&serde_json::json!(" 6 ")), Some(6));
+        assert_eq!(long(&serde_json::json!(1.5)), None);
+        assert_eq!(long(&serde_json::json!(true)), None);
+        assert_eq!(int(&serde_json::json!(2_147_483_648_i64)), None);
+        assert_eq!(int(&serde_json::json!("-3")), Some(-3));
+    }
+
+    #[test]
+    fn movement_fields_are_lenient_but_typed() {
+        let parse = |json: &str| parse_ledger_movement(&serde_json::from_str(json).unwrap());
+        let empty = parse("{}").unwrap();
+        assert_eq!(empty.movement.kind, None);
+        assert_eq!(empty.ledger_version, None);
+        let coerced = parse(r#"{"id":"12","actor":42,"reason":true,"requestId":""}"#).unwrap();
+        assert_eq!(coerced.movement.id, Some(12));
+        assert_eq!(coerced.movement.actor.as_deref(), Some("42"));
+        assert_eq!(coerced.movement.reason.as_deref(), Some("true"));
+        assert_eq!(coerced.movement.request_id, None);
+        for bad in [
+            r#"{"type":5}"#,
+            r#"{"delta":3000000000}"#,
+            r#"{"actor":[]}"#,
+            r#"{"requestId":"nope"}"#,
+            r#"{"createdAt":"yesterday"}"#,
+            r#"{"id":{}}"#,
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn local_date_times_parse_with_or_without_seconds() {
+        let at = |text| parse_local_date_time(text).map(|t| t.to_string());
+        assert_eq!(
+            at("2026-01-02T03:04").as_deref(),
+            Some("2026-01-02 03:04:00")
+        );
+        assert_eq!(
+            at("2026-01-02T03:04:05").as_deref(),
+            Some("2026-01-02 03:04:05")
+        );
+        assert_eq!(
+            at("2026-01-02T03:04:05.123456").as_deref(),
+            Some("2026-01-02 03:04:05.123456")
+        );
+        assert_eq!(at("2026-01-02 03:04:05"), None);
+        assert_eq!(at("2026-01-02"), None);
+        assert_eq!(at("2026-13-02T03:04"), None);
+    }
 }

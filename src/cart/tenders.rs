@@ -188,4 +188,42 @@ mod tests {
         assert_eq!(s.gift_card_amount.unwrap().to_string(), "0.00");
         assert_eq!(s.amount_due.to_string(), "10.00");
     }
+    #[test]
+    fn points_cover_only_what_the_gift_card_left() {
+        let s = split(d("10.00"), Some(d("4.00")), Some(100_000));
+        assert_eq!(s.gift_card_amount, Some(d("4.00")));
+        assert_eq!(s.points_redeemed, Some(600));
+        assert_eq!(s.points_amount, Some(d("6.00")));
+        assert_eq!(s.amount_due.to_string(), "0.00");
+    }
+
+    #[test]
+    fn negative_inputs_are_clamped() {
+        let s = split(d("-5"), Some(d("-1")), Some(-100));
+        assert_eq!(s.gift_card_amount.unwrap().to_string(), "0.00");
+        assert_eq!(s.points_redeemed, Some(0));
+        assert_eq!(s.points_amount.unwrap().to_string(), "0.00");
+        assert_eq!(s.amount_due.to_string(), "0.00");
+    }
+
+    #[test]
+    fn totals_are_rounded_to_cents_first() {
+        let s = split(d("10.005"), None, None);
+        assert_eq!(
+            s,
+            Split {
+                gift_card_amount: None,
+                points_redeemed: None,
+                points_amount: None,
+                amount_due: d("10.01"),
+            }
+        );
+        let s = split(d("10.00"), Some(d("100")), Some(500));
+        assert_eq!(s.gift_card_amount.unwrap().to_string(), "10.00");
+        assert_eq!(s.points_redeemed, Some(0));
+        assert_eq!(s.amount_due.to_string(), "0.00");
+        let s = split(d("1.00"), None, Some(50));
+        assert_eq!(s.points_redeemed, Some(50));
+        assert_eq!(s.amount_due.to_string(), "0.50");
+    }
 }

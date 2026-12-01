@@ -687,4 +687,146 @@ mod tests {
         assert!(idempotency_pattern().is_match("abc-DEF_12"));
         assert!(!idempotency_pattern().is_match("short"));
     }
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    /// The validation map of a rejected body.
+    fn errors<T>(result: ApiResult<T>) -> Vec<(String, String)> {
+        match result {
+            Err(crate::error::ApiError::Validation(errors)) => errors,
+            Err(other) => panic!("expected a validation error, got {other:?}"),
+            Ok(_) => panic!("expected a validation error, the body was accepted"),
+        }
+    }
+
+    fn fields(errors: &[(String, String)]) -> Vec<&str> {
+        errors.iter().map(|(field, _)| field.as_str()).collect()
+    }
+
+    fn address(json: &str) -> ApiResult<Address> {
+        bind_address(&json_headers(), json.as_bytes())
+    }
+
+    #[test]
+    fn addresses_need_every_field() {
+        let ok = address(
+            r#"{"street":"Main 1","city":"Town","state":"ST","zipCode":"12345","country":"PL"}"#,
+        )
+        .unwrap();
+        assert_eq!(ok.zip_code.as_deref(), Some("12345"));
+        assert_eq!(
+            errors(address("{}")),
+            [
+                ("city".to_owned(), "City is required".to_owned()),
+                ("country".to_owned(), "Country is required".to_owned()),
+                ("state".to_owned(), "State is required".to_owned()),
+                ("street".to_owned(), "Street is required".to_owned()),
+                ("zipCode".to_owned(), "Zip code is required".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn zip_codes_are_polish_or_us() {
+        for ok in ["12", "12-345", "12345", "12345-6789"] {
+            assert!(zip_pattern().is_match(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "1",
+            "123",
+            "12-34",
+            "1234-5678",
+            "12345-678",
+            "ab-cde",
+            " 12345",
+            "12345\n",
+        ] {
+            assert!(!zip_pattern().is_match(bad), "{bad:?}");
+        }
+        let found = errors(address(
+            r#"{"street":"s","city":"c","state":"s","zipCode":"1234","country":"PL"}"#,
+        ));
+        assert_eq!(
+            found,
+            [(
+                "zipCode".to_owned(),
+                "Invalid postal/zip code format".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn long_fields_are_rejected() {
+        let long = "x".repeat(256);
+        let found = errors(address(&format!(
+            r#"{{"street":"{long}","city":"{long}","state":"{long}","zipCode":"12345","country":"{long}"}}"#
+        )));
+        assert_eq!(fields(&found), ["city", "country", "state", "street"]);
+        assert!(
+            address(&format!(
+                r#"{{"street":"{0}","city":"c","state":"s","zipCode":"12345","country":"PL"}}"#,
+                "x".repeat(255)
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn idempotency_keys() {
+        assert!(idempotency_pattern().is_match(&"k".repeat(64)));
+        assert!(!idempotency_pattern().is_match(&"k".repeat(65)));
+        assert!(!idempotency_pattern().is_match("1234567"));
+        assert!(!idempotency_pattern().is_match("key with spaces"));
+        let mut headers = HeaderMap::new();
+        assert_eq!(idempotency_key(&headers), None);
+        headers.append("idempotency-key", HeaderValue::from_static("first-key"));
+        headers.append("idempotency-key", HeaderValue::from_static("second"));
+        assert_eq!(
+            idempotency_key(&headers).as_deref(),
+            Some("first-key,second")
+        );
+    }
+
+    #[test]
+    fn the_request_hash_depends_on_every_field() {
+        let base = Address {
+            street: Some("a".into()),
+            city: Some("b".into()),
+            state: Some("c".into()),
+            zip_code: Some("12".into()),
+            country: Some("d".into()),
+        };
+        let other = Address {
+            country: Some("e".into()),
+            ..base.clone()
+        };
+        assert_ne!(request_hash(&base), request_hash(&other));
+        assert_eq!(
+            request_hash(&Address::default()),
+            hex(&Sha256::digest("\u{1f}\u{1f}\u{1f}\u{1f}".as_bytes()))
+        );
+        assert_eq!(hex(&[0, 15, 255]), "000fff");
+    }
+
+    #[test]
+    fn quantities_are_summed_per_product_in_id_order() {
+        let line = |product_id, quantity| CartLine {
+            product_id,
+            quantity,
+            price: Decimal::ONE,
+            stock: 0,
+        };
+        let summed = quantities(&[line(9, 1), line(2, 3), line(9, 4)]);
+        assert_eq!(summed.into_iter().collect::<Vec<_>>(), [(2, 3), (9, 5)]);
+        // Java's int addition wraps.
+        let wrapped = quantities(&[line(1, i32::MAX), line(1, 1)]);
+        assert_eq!(wrapped[&1], i32::MIN);
+    }
 }

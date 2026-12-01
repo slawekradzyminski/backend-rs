@@ -644,3 +644,161 @@ pub(crate) fn respond(
 ) -> ApiResult<Response> {
     crate::users::json_status(headers, status, &OrderDto::from(order))
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn d(text: &str) -> Decimal {
+        text.parse().unwrap()
+    }
+
+    /// A delivered order of two lines without coupon, tax or tenders.
+    pub(crate) fn order() -> Order {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 1, 2)
+            .unwrap()
+            .and_hms_opt(3, 4, 5)
+            .unwrap();
+        let item = |id, product_id, quantity, price: &str| Item {
+            id,
+            product_id,
+            product_name: format!("Product {product_id}"),
+            category: "Home".into(),
+            quantity,
+            price: d(price),
+        };
+        Order {
+            id: 10,
+            username: "client".into(),
+            status: "DELIVERED".into(),
+            total_amount: d("25.00"),
+            subtotal_amount: None,
+            discount_amount: d("0.00"),
+            coupon_code: None,
+            refunded_amount: d("0.00"),
+            tax_country: None,
+            tax_rate: None,
+            tax_amount: None,
+            net_amount: None,
+            gift_card_code: None,
+            gift_card_amount: None,
+            points_redeemed: None,
+            points_amount: None,
+            inventory_state: "DEDUCTED".into(),
+            fulfilment_state: "NONE".into(),
+            reservation_expires_at: None,
+            stock_reservation_id: None,
+            street: Some("Main 1".into()),
+            city: Some("Town".into()),
+            state: Some("ST".into()),
+            zip_code: Some("12-345".into()),
+            country: Some("PL".into()),
+            created_at: at,
+            updated_at: at,
+            items: vec![item(1, 7, 2, "10.00"), item(2, 3, 1, "5.00")],
+        }
+    }
+
+    #[test]
+    fn amount_due_subtracts_the_tenders() {
+        let mut order = order();
+        assert!(!order.has_tenders());
+        assert_eq!(order.amount_due(), d("25.00"));
+        order.gift_card_amount = Some(d("10.00"));
+        assert!(order.has_tenders());
+        assert_eq!(order.amount_due().to_string(), "15.00");
+        order.gift_card_amount = None;
+        order.points_amount = Some(d("0.00"));
+        assert!(order.has_tenders());
+        order.points_amount = Some(d("5.50"));
+        assert_eq!(order.amount_due().to_string(), "19.50");
+        let facts = order.facts();
+        assert_eq!((facts.id, facts.status.as_str()), (10, "DELIVERED"));
+        assert_eq!(order.fulfilment(), "NONE");
+    }
+
+    #[test]
+    fn a_plain_order_omits_the_optional_fields() {
+        assert_eq!(
+            crate::json::to_string(&OrderDto::from(&order())),
+            concat!(
+                r#"{"id":10,"username":"client","items":["#,
+                r#"{"id":1,"productId":7,"quantity":2,"productName":"Product 7","unitPrice":10.00,"totalPrice":20.00},"#,
+                r#"{"id":2,"productId":3,"quantity":1,"productName":"Product 3","unitPrice":5.00,"totalPrice":5.00}],"#,
+                r#""totalAmount":25.00,"status":"DELIVERED","#,
+                r#""shippingAddress":{"street":"Main 1","city":"Town","state":"ST","zipCode":"12-345","country":"PL"},"#,
+                r#""createdAt":"2026-01-02T03:04:05","updatedAt":"2026-01-02T03:04:05"}"#
+            )
+        );
+    }
+
+    #[test]
+    fn coupons_tenders_and_fulfilment_add_their_fields() {
+        let mut order = order();
+        order.discount_amount = d("5.00");
+        order.subtotal_amount = None;
+        order.refunded_amount = d("1.00");
+        order.fulfilment_state = "PICKED".into();
+        order.points_redeemed = Some(100);
+        order.points_amount = Some(d("1.00"));
+        order.reservation_expires_at =
+            Some(chrono::DateTime::from_timestamp_millis(1_700_000_000_123).unwrap());
+        let json: serde_json::Value =
+            serde_json::from_str(&crate::json::to_string(&OrderDto::from(&order))).unwrap();
+        // Without a stored subtotal the total stands in for it.
+        assert_eq!(json["subtotalAmount"].to_string(), "25.00");
+        assert_eq!(json["discountAmount"].to_string(), "5.00");
+        assert!(json.get("couponCode").is_none());
+        assert_eq!(json["fulfilmentState"], "PICKED");
+        assert_eq!(json["refundedAmount"].to_string(), "1.00");
+        assert_eq!(json["pointsRedeemed"], 100);
+        assert_eq!(json["amountDue"].to_string(), "24.00");
+        assert_eq!(json["reservationExpiresAt"], "2023-11-14T22:13:20.123Z");
+        assert!(json.get("giftCardAmount").is_none());
+
+        let mut coupon_only = self::order();
+        coupon_only.coupon_code = Some("SAVE".into());
+        let json: serde_json::Value =
+            serde_json::from_str(&crate::json::to_string(&OrderDto::from(&coupon_only))).unwrap();
+        assert_eq!(json["couponCode"], "SAVE");
+        assert_eq!(json["discountAmount"].to_string(), "0.00");
+    }
+
+    #[test]
+    fn page_requests_follow_spring_data() {
+        assert_eq!(page_request(0, 20).unwrap(), (20, 0));
+        assert_eq!(page_request(3, 10).unwrap(), (10, 30));
+        assert_eq!(
+            page_request(i32::MAX, i32::MAX).unwrap(),
+            (
+                i64::from(i32::MAX),
+                i64::from(i32::MAX) * i64::from(i32::MAX)
+            )
+        );
+        assert_eq!(
+            page_request(-1, 20),
+            Err(ApiError::Argument(
+                "Page index must not be less than zero".into()
+            ))
+        );
+        assert_eq!(
+            page_request(0, 0),
+            Err(ApiError::Argument(
+                "Page size must not be less than one".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn ids_and_scales() {
+        assert_eq!(
+            order_id(&"/api/v1/orders/42/cancel".parse().unwrap()).unwrap(),
+            42
+        );
+        assert!(order_id(&"/api/v1/orders/abc".parse().unwrap()).is_err());
+        assert_eq!(cents(Some(d("0"))).unwrap().to_string(), "0.00");
+        assert_eq!(cents(Some(d("1.005"))).unwrap().to_string(), "1.01");
+        assert_eq!(cents(None), None);
+        assert_eq!(not_found(), DomainError::NotFound("Order not found".into()));
+    }
+}

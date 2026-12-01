@@ -180,4 +180,33 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    fn hashes_are_lower_case_hex_sha256() {
+        assert_eq!(
+            hash(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(hash("ż").len(), 64);
+        assert_ne!(hash("a"), hash("A"));
+    }
+
+    #[test]
+    fn values_are_random_and_the_clock_is_in_microseconds() {
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap()
+        .jwt;
+        assert_ne!(new_value(&config), new_value(&config));
+        assert_eq!(now().timestamp_subsec_nanos() % 1000, 0);
+        assert_eq!(
+            lifetime(&config).num_milliseconds(),
+            i64::try_from(config.refresh_expire_length.as_millis()).unwrap()
+        );
+        assert_eq!(
+            invalid(),
+            DomainError::Unauthenticated(INVALID_REFRESH_TOKEN.into())
+        );
+    }
 }
