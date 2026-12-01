@@ -791,4 +791,98 @@ mod tests {
         baselined.extend((2..=29).map(|v| row(v, v, true)));
         assert!(validate(&baselined).is_ok());
     }
+
+    fn dotted(rank: i32, version: &str, success: bool) -> Applied {
+        Applied {
+            rank,
+            version: Some(version.into()),
+            description: "branch".into(),
+            kind: "SQL".into(),
+            checksum: Some(1),
+            success,
+        }
+    }
+
+    #[test]
+    fn versions_compare_as_numbers_without_trailing_zeros() {
+        assert_eq!(version_parts("7"), Some(vec![7]));
+        assert_eq!(version_parts("7.0.0"), Some(vec![7]));
+        assert_eq!(version_parts("7_1"), Some(vec![7, 1]));
+        assert_eq!(version_parts("2026.11.1"), Some(vec![2026, 11, 1]));
+        assert_eq!(version_parts("0"), Some(vec![0]));
+        assert_eq!(version_parts("7.a"), None);
+        assert_eq!(version_parts(""), None);
+        assert_eq!(version_parts("7."), None);
+        assert!(version_parts("7.10") > version_parts("7.9"));
+    }
+
+    #[test]
+    fn dotted_versions_are_unresolved_below_the_newest_script_and_future_above() {
+        let all: Vec<Applied> = (1..=29).map(|v| row(v, v, true)).collect();
+        let mut below = all.clone();
+        below.push(dotted(30, "7.1", true));
+        assert!(
+            validate(&below)
+                .unwrap_err()
+                .contains("Detected applied migration not resolved locally: 7.1")
+        );
+        let mut above = all.clone();
+        above.push(dotted(30, "29.1", true));
+        assert!(validate(&above).is_ok());
+        let mut failed = all;
+        failed.push(dotted(30, "29.1", false));
+        assert!(
+            validate(&failed)
+                .unwrap_err()
+                .contains("Detected failed migration to version 29.1 (branch)")
+        );
+    }
+
+    #[test]
+    fn type_and_null_checksum_mismatches_are_reported() {
+        let mut all: Vec<Applied> = (1..=29).map(|v| row(v, v, true)).collect();
+        all[2].kind = "JDBC".into();
+        all[3].checksum = None;
+        let error = validate(&all).unwrap_err();
+        assert!(
+            error.contains("Migration type mismatch for migration version 3"),
+            "{error}"
+        );
+        assert!(error.contains("-> Applied to database : null"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_or_partial_history_is_valid() {
+        assert!(validate(&[]).is_ok());
+        let first_five: Vec<Applied> = (1..=5).map(|v| row(v, v, true)).collect();
+        assert!(validate(&first_five).is_ok());
+        // Rows without a version (repeatables) are ignored.
+        let mut with_null = first_five;
+        with_null.push(Applied {
+            rank: 6,
+            version: None,
+            description: "repeatable".into(),
+            kind: "SQL".into(),
+            checksum: Some(1),
+            success: true,
+        });
+        assert!(validate(&with_null).is_ok());
+    }
+
+    #[test]
+    fn every_migration_has_a_description_and_a_distinct_version() {
+        for migration in MIGRATIONS {
+            let description = migration.description();
+            assert!(!description.is_empty(), "{}", migration.script);
+            assert!(!description.contains('_'), "{description}");
+            assert!(
+                migration
+                    .script
+                    .starts_with(&format!("V{}__", migration.version)),
+                "{}",
+                migration.script
+            );
+        }
+        assert_ne!(lock_number("other"), lock_number("public"));
+    }
 }

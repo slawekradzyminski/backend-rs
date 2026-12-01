@@ -97,3 +97,58 @@ impl Traffic {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_valid_sessions_are_traced() {
+        assert!(Traffic::start_protocol(None).is_none());
+        assert!(Traffic::start_protocol(Some("short")).is_none());
+        let trace = Traffic::start_protocol(Some(" session-0123456789 ")).unwrap();
+        assert_eq!(trace.session, "session-0123456789");
+        assert!(uuid::Uuid::parse_str(&trace.id).is_ok());
+        assert_eq!(fixed("{}").original_length, 2);
+        assert_eq!(fixed("\u{1F600}").stored_length, 2);
+    }
+
+    #[tokio::test]
+    async fn a_completed_call_queues_one_row_and_one_event() {
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap();
+        let pool = sqlx::PgPool::connect_lazy("postgres://user:pass@127.0.0.1:1/none").unwrap();
+        let traffic = Traffic::new(&config.traffic, pool);
+        let trace = Traffic::start_protocol(Some("session-0123456789")).unwrap();
+        let id = trace.id.clone();
+        traffic.complete_protocol(
+            trace,
+            Some("alice".into()),
+            "GRAPHQL",
+            "/api/v1/graphql",
+            200,
+            Summary {
+                operation: "query products".into(),
+                outcome: "SUCCESS".into(),
+                codes: vec!["A".into()],
+            },
+        );
+        let meters = traffic.meters();
+        assert_eq!(meters.events_pending, 1);
+        assert_eq!(meters.persistence_pending, 1);
+        let pending = traffic.pending.lock().unwrap();
+        let record = pending.front().unwrap();
+        assert_eq!(record.correlation_id, id);
+        assert_eq!(record.method, "GRAPHQL");
+        assert_eq!(record.owner_username.as_deref(), Some("alice"));
+        assert_eq!(record.request_body.text, "{}");
+        assert_eq!(
+            record.response_body.text,
+            format!(
+                "{{\n  \"protocol\" : \"GRAPHQL\",\n  \"operation\" : \"query products\",\n  \"outcome\" : \"SUCCESS\",\n  \"codes\" : [ \"A\" ],\n  \"correlationId\" : \"{id}\"\n}}"
+            )
+        );
+    }
+}

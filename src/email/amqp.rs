@@ -167,4 +167,16 @@ mod tests {
         assert_eq!(broker_address("(tcp://a:1,tcp://b:2)"), ("a".into(), 1));
         assert_eq!(broker_address("tcp://host"), ("host".into(), 61616));
     }
+
+    #[test]
+    fn broker_urls_without_scheme_or_with_ipv6_hosts() {
+        assert_eq!(broker_address("broker:5672"), ("broker".into(), 5672));
+        assert_eq!(broker_address("tcp://[::1]:61617"), ("::1".into(), 61617));
+        assert_eq!(
+            broker_address("tcp://host:notaport"),
+            ("host".into(), 61616)
+        );
+        assert_eq!(broker_address("tcp://host/path"), ("host".into(), 61616));
+        assert_eq!(broker_address(""), (String::new(), 61616));
+    }
 }

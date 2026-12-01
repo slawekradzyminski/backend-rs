@@ -1288,4 +1288,104 @@ mod tests {
         assert!(printed.contains("***"));
         assert_eq!(config.mfa.encryption_password.expose(), "mfa-secret-value");
     }
+
+    #[test]
+    fn jdbc_urls_default_host_port_and_database() {
+        let url = parse_jdbc_url(" jdbc:postgresql://db ").unwrap();
+        assert_eq!(
+            url,
+            JdbcUrl {
+                host: "db".into(),
+                port: 5432,
+                database: "postgres".into(),
+                current_schema: None,
+            }
+        );
+        let url = parse_jdbc_url("jdbc:postgresql:///shop?currentSchema=&x=1").unwrap();
+        assert_eq!(url.host, "localhost");
+        assert_eq!(url.database, "shop");
+        assert_eq!(url.current_schema, None);
+        let url = parse_jdbc_url("jdbc:postgresql://[fe80::1]/db").unwrap();
+        assert_eq!((url.host.as_str(), url.port), ("fe80::1", 5432));
+        for bad in [
+            "jdbc:postgresql:shop",
+            "jdbc:mysql://h/db",
+            "jdbc:postgresql://h:port/db",
+            "jdbc:postgresql://h:70000/db",
+            "jdbc:postgresql://[::1/db",
+        ] {
+            let error = parse_jdbc_url(bad).unwrap_err();
+            assert_eq!(
+                error.0,
+                format!("Driver org.postgresql.Driver claims to not accept jdbcUrl, {bad}"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn rate_limit_policies_have_their_defaults_and_env_names() {
+        assert_eq!(policy_env("signin-ip-username"), "SIGNIN_IP_USERNAME");
+        for name in RATE_LIMIT_POLICIES {
+            let (capacity, window) = default_policy(name);
+            assert!(capacity > 0, "{name}");
+            assert_ne!(window, "0", "{name}");
+        }
+        assert_eq!(default_policy("password-forgot-identifier"), (3, "30m"));
+        assert_eq!(default_policy("unknown"), (0, "0"));
+        let config = config(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("SECURITY_RATE_LIMIT_MFA_CHALLENGE_CAPACITY", "9"),
+            ("SECURITY_RATE_LIMIT_MFA_CHALLENGE_WINDOW", "PT2M"),
+        ]);
+        let policy = config.rate_limit.policy("mfa-challenge");
+        assert_eq!(policy.capacity, 9);
+        assert_eq!(policy.window, Duration::from_mins(2));
+        assert!(policy.is_active());
+        assert!(
+            !RateLimitPolicy {
+                capacity: 1,
+                window: Duration::ZERO
+            }
+            .is_active()
+        );
+    }
+
+    #[test]
+    fn forwarded_headers_and_exposure_follow_their_settings() {
+        let config = config(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("SERVER_FORWARD_HEADERS_STRATEGY", "native"),
+            ("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "health, info"),
+        ]);
+        assert!(config.trusts_forwarded_headers());
+        assert!(config.management.exposes("info"));
+        assert!(!config.management.exposes("prometheus"));
+        assert!(config.has_profile("local"));
+        assert!(!config.has_profile("Local"));
+        let none = Config::from_vars(vars(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("SERVER_FORWARD_HEADERS_STRATEGY", "none"),
+            ("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE", "*"),
+        ]))
+        .unwrap();
+        assert!(!none.trusts_forwarded_headers());
+        assert!(none.management.exposes("anything"));
+    }
+
+    #[test]
+    fn ports_must_fit_sixteen_bits() {
+        let error = Config::from_vars(vars(&[
+            ("SPRING_PROFILES_ACTIVE", "local"),
+            ("SERVER_PORT", "70000"),
+        ]))
+        .unwrap_err();
+        assert!(error.0.starts_with("SERVER_PORT=70000"), "{}", error.0);
+        assert_eq!(
+            config(&[("SPRING_PROFILES_ACTIVE", "local"), ("GRPC_PORT", " 9999 ")])
+                .grpc
+                .port,
+            9999
+        );
+    }
 }

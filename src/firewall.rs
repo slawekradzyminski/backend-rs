@@ -243,4 +243,98 @@ mod tests {
         assert!(!query_decodes("x=%"));
         assert!(!query_decodes("x=%C3"));
     }
+
+    fn status(response: Option<Response>) -> Option<StatusCode> {
+        response.map(|response| response.status())
+    }
+
+    #[test]
+    fn tomcat_statuses_and_rejected_characters() {
+        assert_eq!(
+            status(tomcat(&Method::CONNECT, &uri("/x"))),
+            Some(StatusCode::NOT_IMPLEMENTED)
+        );
+        assert_eq!(
+            status(tomcat(&Method::GET, &uri("/a%2fb"))),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        for path in ["/a%5c", "/a%00b", "/a%2F"] {
+            assert!(tomcat(&Method::GET, &uri(path)).is_some(), "{path}");
+        }
+        // Encoded slashes are fine in the query.
+        assert!(tomcat(&Method::GET, &uri("/a?x=%2F%5C%00")).is_none());
+        assert!(tomcat(&Method::POST, &uri("/api/v1/users/signin")).is_none());
+    }
+
+    #[test]
+    fn escapes_need_two_hex_digits() {
+        assert!(valid_escapes(b""));
+        assert!(valid_escapes(b"plain"));
+        assert!(valid_escapes(b"%41%4a%4F"));
+        assert!(!valid_escapes(b"%"));
+        assert!(!valid_escapes(b"%4"));
+        assert!(!valid_escapes(b"a%4"));
+        assert!(!valid_escapes(b"%g1"));
+        assert!(!valid_escapes(b"%1g"));
+        assert!(valid_escapes(b"%41"));
+        assert!(valid_escapes(b"a%41"));
+    }
+
+    #[test]
+    fn trace_is_refused_with_an_allow_header() {
+        assert!(trace(&Method::GET, "/x").is_none());
+        let response = trace(&Method::TRACE, "/x").unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(response.headers()[header::ALLOW], "OPTIONS");
+    }
+
+    #[test]
+    fn the_strict_firewall_allows_the_seven_standard_methods() {
+        for method in ALLOWED_METHODS {
+            assert!(strict(&method, "/api/v1/products").is_none(), "{method}");
+        }
+        assert_eq!(
+            status(strict(&Method::TRACE, "/")),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert_eq!(
+            status(strict(&Method::CONNECT, "/")),
+            Some(StatusCode::BAD_REQUEST)
+        );
+        assert!(rejects(&Method::GET, "/a/%E2%80%A9"));
+        assert!(rejects(&Method::GET, "/.."));
+        assert!(rejects(&Method::GET, "/."));
+        assert!(!rejects(&Method::GET, "/..."));
+        assert!(!rejects(&Method::GET, ""));
+    }
+
+    #[test]
+    fn percent_decoding_handles_plus_utf8_and_bad_escapes() {
+        assert_eq!(percent_decode("a+b", true).as_deref(), Some("a b"));
+        assert_eq!(percent_decode("a+b", false).as_deref(), Some("a+b"));
+        assert_eq!(percent_decode("%2B", true).as_deref(), Some("+"));
+        assert_eq!(percent_decode("%e2%82%ac", false).as_deref(), Some("€"));
+        assert_eq!(percent_decode("", true).as_deref(), Some(""));
+        assert_eq!(percent_decode("%", true), None);
+        assert_eq!(percent_decode("%4", true), None);
+        assert_eq!(percent_decode("%FF", true), None);
+        assert_eq!(percent_decode("%C3%28", true), None);
+        assert_eq!(percent_decode("ä", true).as_deref(), Some("ä"));
+    }
+
+    #[test]
+    #[ignore = "possible bug: from_str_radix accepts a leading '+', so `%+1` decodes to U+0001 \
+                instead of failing like Tomcat's hex check"]
+    fn a_signed_escape_does_not_decode() {
+        assert_eq!(percent_decode("%+1", true), None);
+        assert!(!query_decodes("x=%+1"));
+    }
+
+    #[test]
+    fn query_decoding_skips_empty_pairs() {
+        assert!(query_decodes(""));
+        assert!(query_decodes("&&"));
+        assert!(query_decodes("=&a=&=b"));
+        assert!(!query_decodes("a=1&b=%G0"));
+    }
 }

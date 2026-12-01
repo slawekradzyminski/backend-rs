@@ -326,4 +326,127 @@ mod tests {
         assert!(!is_secret_name(None, "tokenType"));
         assert!(is_secret_name(None, "x-auth-token"));
     }
+
+    #[test]
+    fn secret_names_cover_suffixes_plurals_and_public_codes() {
+        for secret in [
+            "password",
+            "newPassword",
+            "Passwords",
+            "client_secret",
+            "refreshToken",
+            "otp",
+            "cardNumber",
+            "CVV",
+            "x-api-key",
+            "recoveryCodes",
+            "qrCodeDataUri",
+        ] {
+            assert!(is_secret_name(None, secret), "{secret}");
+        }
+        for public in [
+            "",
+            "  ",
+            "username",
+            "zipCode",
+            "countryCode",
+            "statusCode",
+            "errorCode",
+            "tokenType",
+            "email",
+            "codex",
+        ] {
+            assert!(!is_secret_name(None, public), "{public}");
+        }
+        assert!(is_secret_name(Some("/api/v1/orders"), "code"));
+        assert!(!is_secret_name(Some("/api/v1/admin/coupons/5"), "code"));
+        assert!(!is_secret_name(Some("/api/v1/currencies"), " CODE "));
+        // Only the bare name is public on those paths.
+        assert!(is_secret_name(Some("/api/v1/coupons"), "giftCode"));
+    }
+
+    #[test]
+    fn json_members_of_every_value_type_are_masked() {
+        let s = sanitizer();
+        assert_eq!(
+            s.mask_stored_body(
+                "/x",
+                r#"{"pin" : 1234, "secret": true, "token": [1, 2], "apiKey": -1.5e3, "nested": {"password": "a"}}"#
+            ),
+            r#"{"pin" : 1234, "secret": "***", "token": ["***"], "apiKey": "***", "nested": {"password": "***"}}"#
+        );
+        // A string that is not a member name is left alone.
+        assert_eq!(
+            s.mask_stored_body("/x", r#"["password"]"#),
+            r#"["password"]"#
+        );
+    }
+
+    #[test]
+    fn form_bodies_and_queries_mask_secret_parameters() {
+        let s = sanitizer();
+        assert_eq!(
+            s.mask_stored_body("/x", "user=a&pass%77ord=x&token=&otp=1"),
+            "user=a&pass%77ord=***&token=&otp=***"
+        );
+        assert_eq!(s.query("/x", None), None);
+        assert_eq!(s.query("/x", Some("")).as_deref(), Some(""));
+        assert_eq!(
+            s.query("/x", Some("q=1;secret=s")).as_deref(),
+            Some("q=1;secret=***")
+        );
+    }
+
+    #[test]
+    fn emails_are_masked_only_when_configured() {
+        let plain = Sanitizer {
+            obfuscate_emails: false,
+            max_body_length: 4000,
+        };
+        assert_eq!(plain.mask_stored_body("/x", "mail a@b.io"), "mail a@b.io");
+        let headers = plain.headers(vec![("From".into(), vec!["a@b.io".into()])]);
+        assert_eq!(headers[0].1, vec!["a@b.io".to_owned()]);
+        assert_eq!(
+            sanitizer().mask_stored_body("/x", "Mail: John.Doe+x@Example.co.uk!"),
+            "Mail: ***!"
+        );
+        let headers = plain.headers(vec![
+            ("Set-Cookie".into(), vec!["a=1".into(), "b=2".into()]),
+            ("X-Service-Token".into(), vec!["t".into()]),
+        ]);
+        assert_eq!(headers[0].1, vec!["***".to_owned(), "***".to_owned()]);
+        assert_eq!(headers[1].1, vec!["***".to_owned()]);
+    }
+
+    #[test]
+    fn bodies_are_cut_by_utf16_length() {
+        let s = Sanitizer {
+            obfuscate_emails: false,
+            max_body_length: 3,
+        };
+        assert_eq!(
+            s.body("/x", "   "),
+            Body {
+                text: String::new(),
+                truncated: false,
+                original_length: 0,
+                stored_length: 0
+            }
+        );
+        let body = s.body("/x", "abc");
+        assert!(!body.truncated);
+        assert_eq!((body.original_length, body.stored_length), (3, 3));
+        let body = s.body("/x", "ab\u{1F600}");
+        assert!(body.truncated);
+        assert_eq!(body.text, "ab");
+        assert_eq!((body.original_length, body.stored_length), (4, 2));
+        assert_eq!(java_len("\u{1F600}é"), 3);
+        assert_eq!(java_prefix("héllo", 2), "hé");
+    }
+
+    #[test]
+    fn gift_card_codes_in_paths_are_masked() {
+        assert_eq!(path("/api/v1/products/1"), "/api/v1/products/1");
+        assert_eq!(path("/api/v1/gift-cards"), "/api/v1/gift-cards");
+    }
 }

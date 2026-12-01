@@ -1284,4 +1284,197 @@ mod tests {
         assert!(!is_json(Some("text/plain")));
         assert_eq!(bounded("a\0b", 2), "a\u{2400}");
     }
+
+    fn traffic(excluded: &str) -> Traffic {
+        let config = crate::config::Config::from_vars(
+            [
+                ("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned()),
+                ("APP_TRAFFIC_EXCLUDED_PATHS".to_owned(), excluded.to_owned()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let pool = PgPool::connect_lazy("postgres://user:pass@127.0.0.1:1/none").unwrap();
+        Traffic::new(&config.traffic, pool)
+    }
+
+    #[tokio::test]
+    async fn infrastructure_and_excluded_paths_are_not_captured() {
+        let traffic = traffic("/api/v1/qr,/api/v1/ping/");
+        for skipped in [
+            "/internal/v1/events",
+            "/api/v1/graphql",
+            "/api/v1/graphiql",
+            "/v3/api-docs",
+            "/swagger-ui/index.html",
+            "/actuator/health",
+            "/api/v1/ws-traffic/info",
+            "/api/v1/qr",
+            "/api/v1/qr/create",
+            "/api/v1/ping/x",
+        ] {
+            assert!(!traffic.may_capture(skipped), "{skipped}");
+        }
+        for captured in ["/api/v1/products", "/api/v1/qrx", "/api/v1/graphql/x", "/"] {
+            assert!(traffic.may_capture(captured), "{captured}");
+        }
+    }
+
+    #[tokio::test]
+    async fn headers_are_grouped_title_cased_and_masked() {
+        let traffic = traffic("");
+        let mut headers = HeaderMap::new();
+        headers.append("accept", "a".parse().unwrap());
+        headers.append("accept", "b".parse().unwrap());
+        headers.insert("authorization", "Bearer x".parse().unwrap());
+        headers.insert("content-length", "5".parse().unwrap());
+        let request = traffic.serialize_headers(&headers, false);
+        assert_eq!(
+            request,
+            r#"{"Accept":["a","b"],"Authorization":["***"],"Content-Length":["5"]}"#
+        );
+        let response = traffic.serialize_headers(&headers, true);
+        assert!(!response.contains("Content-Length"), "{response}");
+        assert_eq!(traffic.serialize_headers(&HeaderMap::new(), false), "{}");
+    }
+
+    #[test]
+    fn response_bodies_skip_streams_binaries_and_images() {
+        for accept in [
+            "text/event-stream",
+            "TEXT/EVENT-STREAM;q=1",
+            "application/json, application/octet-stream",
+            "IMAGE/webp",
+        ] {
+            assert!(
+                !Traffic::captures_response_body("/x", Some(accept)),
+                "{accept}"
+            );
+        }
+        assert!(Traffic::captures_response_body("/x", Some("  ")));
+        assert!(Traffic::captures_response_body("/x", Some("img")));
+        assert!(!Traffic::captures_response_body(
+            "/api/v1/ollama/generate",
+            None
+        ));
+        assert!(!Traffic::captures_response_body(
+            "/api/v1/ollama/chat/tools/definitions",
+            None
+        ));
+    }
+
+    #[test]
+    fn sessions_come_from_the_header_or_the_cookie() {
+        let session = "abcdefghijklmnop";
+        let mut headers = HeaderMap::new();
+        assert_eq!(client_session(&headers), None);
+        headers.insert(
+            "cookie",
+            format!("a=1; clientSessionId={session}").parse().unwrap(),
+        );
+        assert_eq!(client_session(&headers).as_deref(), Some(session));
+        headers.insert(SESSION_HEADER, "header-session-0001".parse().unwrap());
+        assert_eq!(
+            client_session(&headers).as_deref(),
+            Some("header-session-0001")
+        );
+        // An invalid header falls back to the cookie.
+        headers.insert(SESSION_HEADER, "bad".parse().unwrap());
+        assert_eq!(client_session(&headers).as_deref(), Some(session));
+        assert_eq!(valid_session(Some(&"a".repeat(129))), None);
+        assert_eq!(valid_session(Some("abcdefghijklmno!")), None);
+        assert_eq!(valid_session(None), None);
+        assert_eq!(
+            require_session(Some("bad")).unwrap_err(),
+            ApiError::Argument("A valid X-Client-Session-Id header is required".into())
+        );
+        assert_eq!(topic(session), "/topic/traffic/abcdefghijklmnop");
+    }
+
+    #[test]
+    fn header_names_take_their_conventional_spelling() {
+        assert_eq!(title_case("etag"), "ETag");
+        assert_eq!(title_case("www-authenticate"), "WWW-Authenticate");
+        assert_eq!(title_case("x-xss-protection"), "X-XSS-Protection");
+        assert_eq!(title_case("content-type"), "Content-Type");
+        assert_eq!(title_case("a--b"), "A--B");
+        assert_eq!(title_case(""), "");
+    }
+
+    #[test]
+    fn stored_values_read_back_as_json_or_text() {
+        assert_eq!(json_object(None), Value::Object(Map::new()));
+        assert_eq!(json_object(Some(" ")), Value::Object(Map::new()));
+        assert_eq!(json_object(Some("{bad")), Value::Object(Map::new()));
+        assert_eq!(json_object(Some(r#"{"A":["1"]}"#))["A"][0], "1");
+        assert_eq!(
+            body_value(None, Some("application/json")),
+            Value::String(String::new())
+        );
+        assert_eq!(
+            body_value(Some("{bad".into()), Some("application/json")),
+            Value::String("{bad".into())
+        );
+        assert_eq!(
+            body_value(Some("{}".into()), Some("text/plain")),
+            Value::String("{}".into())
+        );
+        assert!(is_json(Some("*/*")));
+        assert!(is_json(Some("application/*; charset=x")));
+        assert!(!is_json(Some("")));
+        assert!(!is_json(None));
+        assert!(!is_json(Some("json")));
+    }
+
+    #[test]
+    fn instants_parse_as_rfc3339_and_blank_is_none() {
+        assert_eq!(parse_instant(None).unwrap(), None);
+        assert_eq!(parse_instant(Some("  ".into())).unwrap(), None);
+        assert_eq!(
+            parse_instant(Some("2026-11-10T12:00:00+01:00".into()))
+                .unwrap()
+                .unwrap()
+                .to_rfc3339(),
+            "2026-11-10T11:00:00+00:00"
+        );
+        assert_eq!(
+            parse_instant(Some("yesterday".into())).unwrap_err(),
+            ApiError::Argument("Invalid instant format: yesterday".into())
+        );
+    }
+
+    #[test]
+    fn bounded_values_keep_whole_characters() {
+        assert_eq!(bounded("abc", 10), "abc");
+        assert_eq!(bounded("a\u{1F600}", 2), "a");
+        assert_eq!(bounded("\0\0", 1), "\u{2400}");
+        assert_eq!(visible_nulls("x\0y"), "x\u{2400}y");
+    }
+
+    #[tokio::test]
+    async fn stored_headers_are_re_masked_or_reset() {
+        let s = sanitizer::Sanitizer {
+            obfuscate_emails: false,
+            max_body_length: 10,
+        };
+        assert_eq!(mask_stored_headers(&s, ""), "");
+        assert_eq!(mask_stored_headers(&s, "[1]"), "{}");
+        assert_eq!(mask_stored_headers(&s, r#"{"A":"x"}"#), "{}");
+        assert_eq!(mask_stored_headers(&s, r#"{"A":[1]}"#), "{}");
+        let clean = r#"{ "Accept": ["x"] }"#;
+        assert_eq!(mask_stored_headers(&s, clean), clean);
+        assert_eq!(
+            mask_stored_headers(&s, r#"{"Cookie":["a=1"],"Accept":["x"]}"#),
+            r#"{"Cookie":["***"],"Accept":["x"]}"#
+        );
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap();
+        let built = sanitizer_for(&config.traffic);
+        assert_eq!(
+            built.max_body_length,
+            usize::try_from(config.traffic.max_body_length).unwrap()
+        );
+    }
 }

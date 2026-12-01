@@ -698,3 +698,206 @@ async fn chat_with_tools(
 async fn definitions(headers: HeaderMap) -> ApiResult<Response> {
     crate::users::json(&headers, &tools::definitions())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    fn json_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        headers
+    }
+
+    async fn error_body(response: Response) -> (StatusCode, Value) {
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn chat_error(body: &str) -> (StatusCode, Value) {
+        error_body(bind_chat(&json_headers(), body.as_bytes()).err().unwrap()).await
+    }
+
+    #[test]
+    fn chat_requests_bind_with_their_defaults() {
+        let request = bind_chat(
+            &json_headers(),
+            br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(request.model, "m");
+        assert_eq!(request.stream, Some(true));
+        assert_eq!(request.keep_alive, Some(10_000));
+        assert_eq!(request.think, Some(false));
+        assert_eq!(request.tools, Vec::<Value>::new());
+        let message = &request.messages[0];
+        assert_eq!(message["tool_calls"], serde_json::json!([]));
+        assert_eq!(message["contentOrThinkingOrToolCallPresent"], true);
+        let upstream = request.upstream(&request.messages);
+        let keys: Vec<&str> = upstream
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "model",
+                "messages",
+                "options",
+                "tools",
+                "stream",
+                "keepAlive",
+                "think"
+            ]
+        );
+        assert_eq!(upstream["options"], Value::Null);
+    }
+
+    #[test]
+    fn explicit_chat_settings_are_kept() {
+        let request = bind_chat(
+            &json_headers(),
+            br#"{"model":"m","messages":[{"role":"assistant","tool_calls":[{"id":"1"}]}],"stream":false,"keepAlive":0,"think":"true","options":{"t":1},"tools":[{"type":"function"}]}"#,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(request.stream, Some(false));
+        assert_eq!(request.keep_alive, Some(0));
+        assert_eq!(request.think, Some(true));
+        assert_eq!(request.options.unwrap()["t"], 1);
+        assert_eq!(request.tools.len(), 1);
+        // A null message stays null.
+        let request = bind_chat(&json_headers(), br#"{"model":"m","messages":[null]}"#)
+            .ok()
+            .unwrap();
+        assert_eq!(request.messages, vec![Value::Null]);
+    }
+
+    #[tokio::test]
+    async fn chat_validation_lists_every_broken_rule() {
+        let (status, body) = chat_error(r#"{"messages":[]}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["model"], "must not be blank");
+        assert_eq!(body["messages"], "At least one message is required");
+        let (_, body) =
+            chat_error(r#"{"model":"m","messages":[{"role":"bot","content":" "},{"role":"tool","content":"x"}]}"#)
+                .await;
+        assert_eq!(
+            body["messages[0].role"],
+            "Role must be either 'system', 'user', 'assistant' or 'tool'"
+        );
+        assert_eq!(
+            body["messages[0].contentOrThinkingOrToolCallPresent"],
+            "Either content, thinking, or tool calls must be present"
+        );
+        assert_eq!(
+            body["messages[1].toolNamePresentForToolRole"],
+            "Tool messages must include tool_name"
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_json_types_answer_invalid_json_format() {
+        for (body, detail) in [
+            (r#"{"messages":"x"}"#, "messages: Must be an array"),
+            (r#"{"tools":{}}"#, "tools: Must be an array"),
+            (r#"{"options":[]}"#, "options: Must be an object"),
+            (r#"{"model":1}"#, "model: Must be a string"),
+            (r#"{"messages":[1]}"#, "messages[0]: Must be an object"),
+            (
+                r#"{"messages":[{"role":1}]}"#,
+                "messages[0].role: Must be a string",
+            ),
+            (
+                r#"{"messages":[{"tool_calls":{}}]}"#,
+                "messages[0].tool_calls: Must be an array",
+            ),
+            ("{bad", "Malformed JSON request body"),
+        ] {
+            let (status, value) = chat_error(body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(value["status"], 400);
+            assert_eq!(
+                value["message"],
+                format!("Invalid JSON format: {detail}"),
+                "{body}"
+            );
+            assert!(value["timestamp"].is_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_requests_need_model_and_prompt() {
+        let bound = bind_streamed(&json_headers(), br#"{"model":"m","prompt":"p"}"#)
+            .ok()
+            .unwrap();
+        assert_eq!((bound.model.as_str(), bound.prompt.as_str()), ("m", "p"));
+        assert_eq!(bound.think, Some(false));
+        assert!(bound.options.is_none());
+        let response = bind_streamed(&json_headers(), br#"{"model":" ","think":null}"#)
+            .err()
+            .unwrap();
+        let (status, body) = error_body(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["model"], "must not be blank");
+        assert_eq!(body["prompt"], "must not be blank");
+        let response = bind_streamed(&json_headers(), br#"{"think":"maybe"}"#)
+            .err()
+            .unwrap();
+        let (_, body) = error_body(response).await;
+        assert_eq!(
+            body["message"],
+            "Invalid JSON format: think: Must be true or false"
+        );
+    }
+
+    #[test]
+    fn upstream_chunks_are_rewritten_with_every_field() {
+        let chunk = generate_chunk(&serde_json::json!({
+            "model": "m", "response": "hi", "done": true, "context": [1, 2], "extra": 1
+        }));
+        assert_eq!(
+            chunk,
+            serde_json::json!({
+                "model": "m", "created_at": null, "response": "hi", "thinking": null,
+                "done": true, "context": [1, 2], "total_duration": null
+            })
+        );
+        assert_eq!(generate_chunk(&serde_json::json!({}))["done"], false);
+        let chat = chat_chunk(&serde_json::json!({
+            "model": "m",
+            "message": {"role": "assistant", "tool_calls": [
+                {"id": "c1", "function": {"name": "list_products", "arguments": "not an object"}}
+            ]}
+        }));
+        let call = &chat["message"]["tool_calls"][0];
+        assert_eq!(call["id"], "c1");
+        assert_eq!(call["function"]["name"], "list_products");
+        assert_eq!(call["function"]["arguments"], Value::Null);
+        assert_eq!(chat["message"]["contentOrThinkingOrToolCallPresent"], true);
+        assert_eq!(
+            chat_chunk(&serde_json::json!({"message": "x"}))["message"],
+            Value::Null
+        );
+        assert_eq!(
+            &event(&serde_json::json!({"a": 1}))[..],
+            b"data:{\"a\":1}\n\n"
+        );
+    }
+
+    #[test]
+    fn blank_means_missing_or_whitespace() {
+        assert!(blank(None));
+        assert!(blank(Some("")));
+        assert!(blank(Some(" \n")));
+        assert!(!blank(Some("x")));
+    }
+}

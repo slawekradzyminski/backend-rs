@@ -658,3 +658,515 @@ async fn graphiql(
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> AppState {
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap();
+        let pool = sqlx::PgPool::connect_lazy("postgres://user:pass@127.0.0.1:1/none").unwrap();
+        AppState::new(config, pool)
+    }
+
+    async fn outcome(query: &str, operation: Option<&str>) -> (Value, Option<Value>) {
+        let request = GraphQlRequest {
+            query: query.to_owned(),
+            operation_name: operation.map(str::to_owned),
+            variables: Map::new(),
+        };
+        let outcome = run(&state(), Principal::Anonymous, request).await;
+        (Value::Array(outcome.errors), outcome.data)
+    }
+
+    fn errors_of(outcome: &(Value, Option<Value>)) -> Vec<(String, String)> {
+        outcome
+            .0
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|error| {
+                (
+                    error["message"].as_str().unwrap_or_default().to_owned(),
+                    error["extensions"]["classification"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn syntax_and_validation_errors_stop_before_execution() {
+        let syntax = outcome("{ products(", None).await;
+        assert_eq!(syntax.1, None);
+        assert_eq!(
+            syntax.0,
+            serde_json::json!([{
+                "message": "Invalid syntax with offending token '<EOF>' at line 1 column 12",
+                "locations": [{"line": 1, "column": 12}],
+                "extensions": {"classification": "InvalidSyntax"}
+            }])
+        );
+        let unknown = outcome("{ nope }", None).await;
+        assert_eq!(unknown.1, None);
+        assert_eq!(
+            errors_of(&unknown),
+            vec![(
+                "Validation error (FieldUndefined@[nope]) : Field 'nope' in type 'Query' is undefined"
+                    .to_owned(),
+                "ValidationError".to_owned()
+            )]
+        );
+        assert_eq!(
+            unknown.0[0]["locations"],
+            serde_json::json!([{"line": 1, "column": 3}])
+        );
+    }
+
+    #[tokio::test]
+    async fn operations_are_selected_by_name() {
+        let ambiguous = outcome("query A { __typename } query B { __typename }", None).await;
+        assert_eq!(
+            errors_of(&ambiguous),
+            vec![(
+                "Must provide operation name if query contains multiple operations.".to_owned(),
+                "ValidationError".to_owned()
+            )]
+        );
+        let missing = outcome("query A { __typename }", Some("B")).await;
+        assert_eq!(
+            errors_of(&missing),
+            vec![(
+                "Unknown operation named 'B'.".to_owned(),
+                "ValidationError".to_owned()
+            )]
+        );
+        let chosen = outcome(
+            "query A { __typename } mutation B { __typename }",
+            Some("B"),
+        )
+        .await;
+        assert_eq!(chosen.0, serde_json::json!([]));
+        assert_eq!(
+            chosen.1,
+            Some(serde_json::json!({"__typename": "Mutation"}))
+        );
+    }
+
+    #[tokio::test]
+    async fn anonymous_callers_are_denied_per_field() {
+        let denied = outcome("{ product(id: 1) { id } __typename }", None).await;
+        assert_eq!(
+            denied.1,
+            Some(serde_json::json!({"product": null, "__typename": "Query"}))
+        );
+        assert_eq!(
+            denied.0,
+            serde_json::json!([{
+                "message": "Access denied",
+                "locations": [],
+                "path": ["product"],
+                "extensions": {"code": "FORBIDDEN", "classification": "FORBIDDEN"}
+            }])
+        );
+    }
+
+    #[tokio::test]
+    async fn over_complex_queries_are_aborted() {
+        let page = "products(limit: 101) { items { id name price description } }";
+        let (errors, data) = outcome(&format!("{{ a: {page} b: {page} }}"), None).await;
+        assert_eq!(data, None);
+        assert_eq!(
+            errors[0]["message"],
+            "maximum query complexity exceeded 1012 > 1000"
+        );
+        assert_eq!(
+            errors[0]["extensions"]["classification"],
+            "ExecutionAborted"
+        );
+    }
+
+    fn request(query: &str, operation_name: Option<&str>) -> GraphQlRequest {
+        GraphQlRequest {
+            query: query.to_owned(),
+            operation_name: operation_name.map(str::to_owned),
+            variables: Map::new(),
+        }
+    }
+
+    #[test]
+    fn summaries_name_known_root_fields() {
+        assert_eq!(summary_operation(&request("{", None)), "invalid");
+        assert_eq!(
+            summary_operation(&request(
+                "query A { cart { id } } query B { orders { total } }",
+                None
+            )),
+            "unresolved"
+        );
+        assert_eq!(
+            summary_operation(&request(
+                "{ products { total } product(id: 1) { id } products { total } secret }",
+                None
+            )),
+            "query product,products"
+        );
+        assert_eq!(
+            summary_operation(&request("mutation M { clearCart }", Some("M"))),
+            "mutation clearCart"
+        );
+        assert_eq!(summary_operation(&request("{ other }", None)), "query");
+    }
+
+    #[test]
+    fn summary_codes_are_upper_case_known_and_unique() {
+        let errors = vec![
+            serde_json::json!({"extensions": {"code": "forbidden"}}),
+            serde_json::json!({"extensions": {"classification": "ValidationError"}}),
+            serde_json::json!({"extensions": {"code": "SOMETHING"}}),
+            serde_json::json!({"extensions": {"code": "FORBIDDEN"}}),
+            serde_json::json!({}),
+        ];
+        assert_eq!(
+            summary_codes(&errors),
+            ["FORBIDDEN", "GRAPHQL_ERROR", "VALIDATIONERROR"]
+        );
+        assert_eq!(summary_codes(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn outcomes_distinguish_full_and_partial_failures() {
+        let outcome =
+            |errors: Vec<Value>, data: Option<Value>| summary_outcome(&Outcome { errors, data });
+        let failed = serde_json::json!({"path": ["product"]});
+        assert_eq!(outcome(vec![], None), "SUCCESS");
+        assert_eq!(outcome(vec![failed.clone()], None), "ERROR");
+        assert_eq!(
+            outcome(vec![failed.clone()], Some(serde_json::json!({}))),
+            "ERROR"
+        );
+        assert_eq!(
+            outcome(
+                vec![failed.clone()],
+                Some(serde_json::json!({"product": null}))
+            ),
+            "ERROR"
+        );
+        assert_eq!(
+            outcome(
+                vec![failed],
+                Some(serde_json::json!({"product": null, "__typename": "Query"}))
+            ),
+            "PARTIAL_ERROR"
+        );
+    }
+
+    /// The status a response ends with once the pipeline renders a pending error.
+    fn final_status(response: &Response) -> StatusCode {
+        response
+            .extensions()
+            .get::<crate::error::Pending>()
+            .map_or(response.status(), |pending| pending.0.render(PATH).status())
+    }
+
+    fn pending(response: &Response) -> Option<crate::error::ApiError> {
+        response
+            .extensions()
+            .get::<crate::error::Pending>()
+            .map(|pending| pending.0.clone())
+    }
+
+    async fn body_text(response: Response) -> String {
+        use http_body_util::BodyExt;
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn request_bodies_bind_query_name_and_variables() {
+        let bound =
+            bind(br#"{"query":"{ a }","operationName":"A","variables":{"x":1},"extensions":{}}"#)
+                .ok()
+                .unwrap();
+        assert_eq!(bound.query, "{ a }");
+        assert_eq!(bound.operation_name.as_deref(), Some("A"));
+        assert_eq!(bound.variables["x"], 1);
+        let null_variables = bind(br#"{"query":"q","variables":null}"#).ok().unwrap();
+        assert_eq!(null_variables.variables, Map::new());
+        let status = |bytes: &[u8]| final_status(&bind(bytes).err().unwrap());
+        assert_eq!(status(b"[]"), StatusCode::BAD_REQUEST);
+        assert_eq!(status(b"\xff"), StatusCode::BAD_REQUEST);
+        assert_eq!(status(b"{}"), StatusCode::BAD_REQUEST);
+        assert_eq!(status(br#"{"query":null}"#), StatusCode::BAD_REQUEST);
+        assert_eq!(status(b" null "), StatusCode::INTERNAL_SERVER_ERROR);
+        let wrong = bind(br#"{"query":"q","variables":[1]}"#).err().unwrap();
+        assert_eq!(
+            pending(&wrong),
+            Some(crate::body::mismatch("variables", "Invalid value"))
+        );
+        let wrong = bind(br#"{"query":5}"#).err().unwrap();
+        assert_eq!(
+            pending(&wrong),
+            Some(crate::body::mismatch("query", "Must be a string"))
+        );
+    }
+
+    fn headers(pairs: &[(header::HeaderName, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(name.clone(), HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    #[test]
+    fn only_json_content_is_taken() {
+        let check = |value: &'static str| {
+            check_content_type(&headers(&[(header::CONTENT_TYPE, value)]))
+                .err()
+                .map(|response| final_status(&response))
+        };
+        assert_eq!(check("application/json"), None);
+        assert_eq!(check("Application/JSON; charset=utf-8"), None);
+        assert_eq!(
+            check("text/plain"),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        assert_eq!(
+            check("application/graphql"),
+            Some(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        );
+        assert_eq!(check("json"), Some(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+        assert_eq!(check(" "), Some(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+        let missing = check_content_type(&HeaderMap::new()).err().unwrap();
+        assert_eq!(missing.headers()[header::ACCEPT], "application/json");
+    }
+
+    #[test]
+    fn negotiation_prefers_the_highest_quality_graphql_or_json() {
+        let accept = |value: &'static str| {
+            negotiate(&headers(&[(header::ACCEPT, value)])).map_err(|response| response.status())
+        };
+        assert_eq!(negotiate(&HeaderMap::new()).ok(), Some(false));
+        assert_eq!(accept(" "), Ok(false));
+        assert_eq!(accept("application/graphql-response+json"), Ok(true));
+        assert_eq!(accept("*/*"), Ok(false));
+        assert_eq!(
+            accept("application/json;q=0.5, application/graphql-response+json"),
+            Ok(true)
+        );
+        assert_eq!(
+            accept("application/graphql-response+json;q=0.1, application/*"),
+            Ok(false)
+        );
+        // Equal quality keeps the first.
+        assert_eq!(
+            accept("application/json, application/graphql-response+json"),
+            Ok(false)
+        );
+        assert_eq!(accept("text/html"), Err(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+        assert_eq!(accept("html"), Err(StatusCode::NOT_ACCEPTABLE));
+    }
+
+    #[tokio::test]
+    async fn other_methods_are_405_for_get_and_404_otherwise() {
+        let get = unmatched(&Method::GET);
+        assert_eq!(get.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(get.headers()[header::ALLOW], "POST");
+        assert_eq!(unmatched(&Method::PUT).status(), StatusCode::NOT_FOUND);
+        assert_eq!(unmatched(&Method::DELETE).status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn limited_status(body: Vec<u8>) -> (StatusCode, String) {
+        let request = Request::post(PATH)
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = limited(request, |_| async { StatusCode::OK.into_response() }).await;
+        let status = response.status();
+        (status, body_text(response).await)
+    }
+
+    #[tokio::test]
+    async fn batches_and_oversized_bodies_are_refused() {
+        assert_eq!(limited_status(b"{}".to_vec()).await.0, StatusCode::OK);
+        assert_eq!(
+            limited_status(b" \n\t[{}]".to_vec()).await,
+            (
+                StatusCode::BAD_REQUEST,
+                r#"{"errors":[{"message":"GraphQL HTTP batching is not supported"}]}"#.to_owned()
+            )
+        );
+        // A no-break space is not Java whitespace, so the body does not start with `[`.
+        assert_eq!(
+            limited_status("\u{a0}[".as_bytes().to_vec()).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            limited_status(vec![b' '; MAX_BYTES]).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            limited_status(vec![b' '; MAX_BYTES + 1]).await,
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"errors":[{"message":"GraphQL request exceeds 64 KiB"}]}"#.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn resolver_errors_keep_code_and_classification_only() {
+        use async_graphql::ErrorExtensions;
+        let error = schema::failure("NOT_FOUND", "NOT_FOUND", "Product not found")
+            .extend_with(|_, extensions| extensions.set("other", 1));
+        assert_eq!(
+            resolver_error(&["product".into(), "id".into()], &error),
+            serde_json::json!({
+                "message": "Product not found",
+                "locations": [],
+                "path": ["product", "id"],
+                "extensions": {"code": "NOT_FOUND", "classification": "NOT_FOUND"}
+            })
+        );
+        let plain = async_graphql::Error::new("x");
+        assert_eq!(
+            resolver_error(&[], &plain)["extensions"],
+            serde_json::json!({})
+        );
+        assert_eq!(transport_error().codes, ["TRANSPORT_ERROR"]);
+    }
+
+    async fn outcome_with(query: &str, variables: &str) -> (Value, Option<Value>) {
+        let request = GraphQlRequest {
+            query: query.to_owned(),
+            operation_name: None,
+            variables: serde_json::from_str(variables).unwrap(),
+        };
+        let outcome = run(&state(), Principal::Anonymous, request).await;
+        (Value::Array(outcome.errors), outcome.data)
+    }
+
+    #[tokio::test]
+    async fn validation_errors_use_graphql_java_texts() {
+        for (query, variables, messages, column) in [
+            (
+                "{ product { id } }",
+                "{}",
+                vec![
+                    "Validation error (MissingFieldArgument@[product]) : Missing field argument 'id'",
+                ],
+                3,
+            ),
+            (
+                "{ product(id: 1) }",
+                "{}",
+                vec![
+                    "Validation error (SubselectionRequired@[product]) : Subselection required for type 'Product' of field 'product'",
+                ],
+                3,
+            ),
+            (
+                "{ product(id: 1, foo: 2) { id } }",
+                "{}",
+                vec!["Validation error (UnknownArgument@[product]) : Unknown field argument 'foo'"],
+                18,
+            ),
+            (
+                r#"{ products(limit: "x") { total } }"#,
+                "{}",
+                vec![
+                    "Validation error (WrongType@[products]) : argument 'limit' with value 'StringValue{value='x'}' is not a valid 'Int' - Expected an AST type of 'IntValue' but it was a 'StringValue'",
+                ],
+                12,
+            ),
+            (
+                "{ products(limit: 3000000000) { total } }",
+                "{}",
+                vec![
+                    "Validation error (WrongType@[products]) : argument 'limit' with value 'IntValue{value=3000000000}' is not a valid 'Int' - Expected value to be in the integer range, but it was a '3000000000'",
+                ],
+                12,
+            ),
+            (
+                "query($n: Int!) { products(limit: $n) { total } }",
+                "{}",
+                vec![
+                    "Variable 'n' has an invalid value: Variable 'n' has coerced Null value for NonNull type 'Int!'",
+                ],
+                7,
+            ),
+            (
+                "query($n: Int!) { products(limit: $n) { total } }",
+                r#"{"n":"x"}"#,
+                vec![
+                    "Variable 'n' has an invalid value: Expected a value that can be converted to type 'Int' but it was a 'String'",
+                ],
+                7,
+            ),
+            (
+                "{ products { total } } fragment F on Nope { id }",
+                "{}",
+                vec![
+                    "Validation error (UnknownType) : Unknown type 'Nope'",
+                    "Fragment \"F\" is never used",
+                ],
+                38,
+            ),
+            (
+                "query A { __typename } query A { __typename }",
+                "{}",
+                vec![
+                    "Validation error (DuplicateOperationName) : There can be only one operation named 'A'",
+                ],
+                24,
+            ),
+            (
+                "{ orders(status: NOPE) { total } }",
+                "{}",
+                vec![
+                    "Validation error (WrongType@[orders]) : argument 'status' with value 'EnumValue{name='NOPE'}' is not a valid 'OrderStatus' - Literal value not in allowable values for enum 'OrderStatus' - 'EnumValue{name='NOPE'}'",
+                ],
+                10,
+            ),
+            (
+                "subscription { x }",
+                "{}",
+                vec![
+                    "Validation error (UnknownOperation): The 'Subscription' operation is not supported by the schema",
+                ],
+                1,
+            ),
+        ] {
+            let (errors, data) = outcome_with(query, variables).await;
+            assert_eq!(data, None, "{query}");
+            let texts: Vec<&str> = errors
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|error| error["message"].as_str().unwrap())
+                .collect();
+            assert_eq!(texts, messages, "{query}");
+            assert_eq!(errors[0]["locations"][0]["column"], column, "{query}");
+            assert_eq!(errors[0]["extensions"]["classification"], "ValidationError");
+        }
+    }
+
+    #[tokio::test]
+    async fn introspection_and_optional_variables_reach_execution() {
+        let (errors, data) = outcome_with(r#"{ __type(name: "Product") { name } }"#, "{}").await;
+        assert_eq!(errors, serde_json::json!([]));
+        assert_eq!(
+            data,
+            Some(serde_json::json!({"__type": {"name": "Product"}}))
+        );
+        let (errors, data) =
+            outcome_with("query($n: Int) { products(limit: $n) { total } }", "{}").await;
+        assert_eq!(errors[0]["message"], "Access denied");
+        assert_eq!(data, Some(serde_json::json!({"products": null})));
+    }
+}

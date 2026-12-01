@@ -225,4 +225,109 @@ mod tests {
         );
         assert_eq!(guard.check(&[Warehouse], Some(b"n")), Decision::Rejected);
     }
+
+    fn guard() -> ServiceTokenGuard {
+        ServiceTokenGuard::new(&ServiceTokens {
+            warehouse: "w-token".into(),
+            payment: "p-token".into(),
+            notification: "".into(),
+        })
+    }
+
+    fn token(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(TOKEN_HEADER, axum::http::HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn every_internal_route_names_its_callers() {
+        assert_eq!(
+            callers_for("/internal/v1/events"),
+            &[Warehouse, Payment, Notification]
+        );
+        assert_eq!(callers_for("/internal/v1/webhooks/export"), &[Notification]);
+        assert_eq!(callers_for("/internal/v1/inventory/levels"), &[Warehouse]);
+        assert_eq!(callers_for("/internal/v1/inventory/export"), &[Warehouse]);
+        assert_eq!(
+            callers_for("/internal/v1/orders/by-reservation/abc-1"),
+            &[Warehouse]
+        );
+        // The digit rule needs digits.
+        assert_eq!(callers_for("/internal/v1/orders/x/payment"), &[Warehouse]);
+        assert_eq!(callers_for("/internal/v1/orders/"), &[Warehouse]);
+        assert_eq!(callers_for("/internal/v1/events/"), &[Warehouse]);
+    }
+
+    #[test]
+    fn internal_paths_start_with_the_internal_segment() {
+        assert!(is_internal_path("/internal"));
+        assert!(is_internal_path("/internal/"));
+        assert!(is_internal_path("/internal/v1/events"));
+        assert!(!is_internal_path("/Internal/v1"));
+        assert!(!is_internal_path("/api/internal/x"));
+        assert!(!is_internal_path(""));
+    }
+
+    #[test]
+    fn mapping_paths_decode_and_resolve_dot_segments() {
+        assert_eq!(mapping_path("/"), "/");
+        assert_eq!(mapping_path("/a/b/../../.."), "/");
+        assert_eq!(mapping_path("/%69nternal/v1"), "/internal/v1");
+        assert_eq!(mapping_path("/internal/%2e%2e/api"), "/api");
+        assert_eq!(mapping_path("/a//b"), "/a//b");
+        assert_eq!(mapping_path("/a/%zz"), "/a/%zz");
+    }
+
+    #[test]
+    fn the_filter_answers_404_401_or_lets_through() {
+        let guard = guard();
+        let none = HeaderMap::new();
+        assert!(filter(&guard, "/api/v1/products", &none).is_none());
+        // A raw internal path that normalises elsewhere is not filtered.
+        assert!(filter(&guard, "/internal/../api/v1/products", &none).is_none());
+        assert_eq!(
+            filter(&guard, "/internal/v1/events", &none)
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            filter(&guard, "/internal/v1/events", &token("nope"))
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(filter(&guard, "/internal/v1/events", &token("p-token")).is_none());
+        assert!(filter(&guard, "/internal/v1/orders/1/payment", &token("w-token")).is_some());
+        // Only the notification service may export webhooks, and it has no token.
+        assert_eq!(
+            filter(&guard, "/internal/v1/webhooks/export", &token("w-token"))
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn tokens_are_compared_exactly() {
+        let guard = guard();
+        assert_eq!(
+            guard.check(&[Warehouse], Some(b"w-token ")),
+            Decision::Rejected
+        );
+        assert_eq!(
+            guard.check(&[Warehouse], Some(b"W-TOKEN")),
+            Decision::Rejected
+        );
+        assert_eq!(guard.check(&[], Some(b"w-token")), Decision::Disabled);
+        // A token with surrounding blanks is kept as configured.
+        let padded = ServiceTokenGuard::new(&ServiceTokens {
+            warehouse: " w ".into(),
+            payment: "".into(),
+            notification: "".into(),
+        });
+        assert_eq!(padded.check(&[Warehouse], Some(b" w ")), Decision::Accepted);
+        assert_eq!(padded.check(&[Warehouse], Some(b"w")), Decision::Rejected);
+    }
 }

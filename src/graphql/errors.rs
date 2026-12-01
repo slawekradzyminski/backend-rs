@@ -1050,3 +1050,50 @@ pub(crate) fn coerce_ids(operation: &OperationDefinition, variables: &mut Map<St
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_have_message_locations_and_classification() {
+        assert_eq!(
+            error(
+                "m",
+                Some(vec![Pos { line: 2, column: 5 }]),
+                "ValidationError"
+            ),
+            serde_json::json!({
+                "message": "m",
+                "locations": [{"line": 2, "column": 5}],
+                "extensions": {"classification": "ValidationError"}
+            })
+        );
+        assert_eq!(
+            error("m", None, "InvalidSyntax"),
+            serde_json::json!({"message": "m", "extensions": {"classification": "InvalidSyntax"}})
+        );
+        assert_eq!(
+            error("m", Some(vec![]), "X")["locations"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn offsets_become_lines_and_columns_in_characters() {
+        let query = "{\n  é x\n}";
+        assert_eq!(position(query, 0), Pos { line: 1, column: 1 });
+        assert_eq!(position(query, 2), Pos { line: 2, column: 1 });
+        // `é` is two bytes but one column.
+        assert_eq!(position(query, 6), Pos { line: 2, column: 4 });
+        assert_eq!(position(query, 1000), Pos { line: 3, column: 2 });
+    }
+
+    #[test]
+    fn text_is_taken_from_a_position_to_the_end() {
+        let query = "query {\n  products\n}";
+        assert_eq!(text_at(query, Pos { line: 2, column: 3 }), "products\n}");
+        assert_eq!(text_at(query, Pos { line: 1, column: 1 }), query);
+        assert_eq!(text_at(query, Pos { line: 9, column: 1 }), "");
+    }
+}

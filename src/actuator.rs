@@ -172,3 +172,96 @@ async fn health_path(axum::extract::Path(path): axum::extract::Path<String>) -> 
 async fn info() -> Response {
     actuator(StatusCode::OK, &Empty {})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routing::Rule;
+    use http_body_util::BodyExt;
+
+    fn table(exposure: &str) -> crate::routing::RouteTable {
+        let config = Config::from_vars(
+            [
+                ("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned()),
+                (
+                    "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE".to_owned(),
+                    exposure.to_owned(),
+                ),
+            ]
+            .into(),
+        )
+        .unwrap();
+        let mut routes = Routes::new();
+        super::routes(&config, &mut routes);
+        routes.build().1
+    }
+
+    async fn body(response: Response) -> String {
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn only_exposed_endpoints_are_mapped() {
+        let health_only = table("health");
+        assert!(health_only.allowed("/actuator/health").is_some());
+        assert!(health_only.allowed("/actuator/health/").is_some());
+        assert!(health_only.allowed("/actuator/health/liveness").is_some());
+        assert!(health_only.allowed("/actuator/info").is_none());
+        assert!(health_only.allowed("/actuator/prometheus").is_none());
+        // Unexposed public endpoints stay public, so anonymous callers get the 404.
+        assert_eq!(
+            health_only.access(&Method::GET, "/actuator/info").0,
+            Rule::PermitAll
+        );
+        assert_eq!(
+            health_only.access(&Method::GET, "/actuator/env").0,
+            Rule::Admin
+        );
+        assert_eq!(health_only.access(&Method::GET, "/actuator").0, Rule::Admin);
+        let everything = table("*");
+        assert!(everything.allowed("/actuator/info").is_some());
+        assert!(everything.allowed("/actuator/prometheus").is_some());
+        let nothing = table("info");
+        assert!(nothing.allowed("/actuator/health").is_none());
+        assert_eq!(
+            nothing.access(&Method::GET, "/actuator/health/liveness").0,
+            Rule::PermitAll
+        );
+    }
+
+    #[tokio::test]
+    async fn health_groups_are_up_and_other_paths_404() {
+        for group in ["liveness", "readiness"] {
+            let response = health_path(axum::extract::Path(group.to_owned())).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], ACTUATOR_JSON);
+            assert_eq!(body(response).await, r#"{"status":"UP"}"#);
+        }
+        for other in ["db", "LIVENESS", "liveness/x", ""] {
+            let response = health_path(axum::extract::Path(other.to_owned())).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{other}");
+            assert_eq!(body(response).await, "");
+        }
+    }
+
+    #[tokio::test]
+    async fn info_is_an_empty_object() {
+        let response = info().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], ACTUATOR_JSON);
+        assert_eq!(body(response).await, "{}");
+    }
+
+    #[test]
+    fn links_are_unique_and_templated_paths_have_variables() {
+        let mut names: Vec<&str> = LINKS.iter().map(|(_, name, _)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), LINKS.len());
+        for (_, name, path) in LINKS {
+            assert!(path.starts_with('/'), "{name}");
+            assert_eq!(path.contains('{'), name.contains('-'), "{name}");
+        }
+    }
+}

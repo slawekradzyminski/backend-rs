@@ -449,4 +449,78 @@ mod tests {
         let back = incoming(true, r#"["SEND\ndestination:/x\n\nhi\u0000"]"#);
         assert_eq!(back[0].body, "hi");
     }
+
+    #[test]
+    fn header_values_escape_and_unescape_symmetrically() {
+        for value in ["plain", "a:b", "line\nbreak\r", "back\\slash", "", "\\c"] {
+            assert_eq!(unescape(&escape(value)), value, "{value:?}");
+        }
+        assert_eq!(escape("a:b\\"), "a\\cb\\\\");
+        // Unknown escapes and a trailing backslash are kept.
+        assert_eq!(unescape("a\\tb"), "a\\tb");
+        assert_eq!(unescape("a\\"), "a\\");
+    }
+
+    #[test]
+    fn frames_tolerate_heartbeats_crlf_and_missing_bodies() {
+        assert_eq!(parse_frames(""), Vec::new());
+        assert_eq!(parse_frames("\n\n\0\r\n"), Vec::new());
+        let frames = parse_frames("\r\nSEND\r\ndestination:/x\r\n\r\nbody\0");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].command, "SEND");
+        assert_eq!(frames[0].header("DESTINATION"), Some("/x"));
+        assert_eq!(frames[0].body, "body");
+        let bare = parse_frames("DISCONNECT\nreceipt:77");
+        assert_eq!(bare[0].header("receipt"), Some("77"));
+        assert_eq!(bare[0].body, "");
+        // A header line without a colon is ignored; the first value of a repeated header wins.
+        let frame = &parse_frames("SEND\nnoise\nid:1\nid:2\n\n\0")[0];
+        assert_eq!(frame.headers.len(), 2);
+        assert_eq!(frame.header("id"), Some("1"));
+        assert_eq!(frame.header("missing"), None);
+    }
+
+    #[test]
+    fn rendered_frames_parse_back() {
+        let text = render(
+            "MESSAGE",
+            &[("destination", "/topic/t".into()), ("x", "a:b\nc".into())],
+            "{\"k\":1}",
+        );
+        assert!(text.ends_with("\n\n{\"k\":1}\0"));
+        let frame = &parse_frames(&text)[0];
+        assert_eq!(frame.command, "MESSAGE");
+        assert_eq!(frame.header("x"), Some("a:b\nc"));
+        assert_eq!(frame.body, "{\"k\":1}");
+    }
+
+    #[test]
+    fn receipts_answer_only_frames_that_ask() {
+        let asked = &parse_frames("SUBSCRIBE\nreceipt:r-1\n\n\0")[0];
+        assert_eq!(
+            receipt(asked),
+            vec!["RECEIPT\nreceipt-id:r-1\n\n\0".to_owned()]
+        );
+        let silent = &parse_frames("SUBSCRIBE\nid:1\n\n\0")[0];
+        assert_eq!(receipt(silent), Vec::<String>::new());
+    }
+
+    #[test]
+    fn transports_wrap_frames_for_sockjs_or_join_them() {
+        assert_eq!(transport(false, &[]), None);
+        assert_eq!(transport(true, &[]), None);
+        assert_eq!(
+            transport(false, &["A\0".into(), "B\0".into()]).as_deref(),
+            Some("A\0B\0")
+        );
+        assert_eq!(
+            transport(true, &["A\0".into(), "B\0".into()]).as_deref(),
+            Some("a[\"A\\u0000\",\"B\\u0000\"]")
+        );
+        // SockJS clients may send one JSON string instead of an array.
+        let frames = incoming(true, r#""SEND\ndestination:/x\n\nhi\u0000""#);
+        assert_eq!(frames[0].body, "hi");
+        assert_eq!(incoming(true, "not json"), Vec::new());
+        assert_eq!(incoming(false, "SEND\n\nx\0")[0].body, "x");
+    }
 }

@@ -560,4 +560,250 @@ mod tests {
             DomainError::Invalid("No customer email template GENERIC".into())
         );
     }
+
+    fn props(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn texts(template: &'static str, pairs: &[(&str, &str)]) -> (String, String) {
+        let email = render(&user(), template, &props(pairs)).unwrap();
+        (email.subject.unwrap(), email.message.unwrap())
+    }
+
+    #[test]
+    fn every_template_requires_its_properties() {
+        let full = props(&[
+            ("orderId", "1"),
+            ("carrier", "DHL"),
+            ("trackingNumber", "T"),
+            ("returnId", "2"),
+            ("status", "APPROVED"),
+            ("productId", "3"),
+            ("productName", "Mug"),
+            ("amount", "5.00"),
+            ("failureCode", "DECLINED"),
+            ("points", "10"),
+            ("balance", "20"),
+            ("code", "GC-1"),
+        ]);
+        for template in [
+            "ORDER_SHIPPED",
+            "ORDER_DELIVERED",
+            "RETURN_UPDATED",
+            "BACK_IN_STOCK",
+            "PAYMENT_RECEIVED",
+            "PAYMENT_FAILED",
+            "SHIPMENT_OUT_FOR_DELIVERY",
+            "SHIPMENT_DELIVERY_FAILED",
+            "LOYALTY_POINTS_EARNED",
+            "GIFT_CARD_ISSUED",
+        ] {
+            assert!(validate(template, &full).is_ok(), "{template}");
+            for name in required(template).unwrap() {
+                let without: Vec<(String, String)> =
+                    full.iter().filter(|(k, _)| k != name).cloned().collect();
+                assert_eq!(
+                    validate(template, &without).unwrap_err(),
+                    DomainError::Invalid(format!("properties.{name} is required for {template}")),
+                );
+                let blanked: Vec<(String, String)> = full
+                    .iter()
+                    .map(|(k, v)| (k.clone(), if k == name { " \t".into() } else { v.clone() }))
+                    .collect();
+                assert!(validate(template, &blanked).is_err(), "{template} {name}");
+            }
+        }
+        assert!(validate("order_shipped", &full).is_err());
+    }
+
+    #[test]
+    fn the_first_missing_property_is_reported() {
+        assert_eq!(
+            validate("RETURN_UPDATED", &[]).unwrap_err(),
+            DomainError::Invalid("properties.returnId is required for RETURN_UPDATED".into())
+        );
+    }
+
+    #[test]
+    fn shipping_texts_name_carrier_and_tracking() {
+        let shipping = [
+            ("orderId", "9"),
+            ("carrier", "UPS"),
+            ("trackingNumber", "1Z"),
+        ];
+        assert_eq!(
+            texts("ORDER_SHIPPED", &shipping),
+            (
+                "Order #9 has shipped".into(),
+                "Hi client,\n\nYour order #9 is on its way with UPS. Tracking number: 1Z.".into()
+            )
+        );
+        assert_eq!(
+            texts("SHIPMENT_OUT_FOR_DELIVERY", &shipping).0,
+            "Order #9 is out for delivery"
+        );
+        assert_eq!(
+            texts("SHIPMENT_DELIVERY_FAILED", &shipping).1,
+            "Hi client,\n\nUPS could not deliver your order #9. The courier will try again. Tracking number: 1Z."
+        );
+        assert_eq!(
+            texts("ORDER_DELIVERED", &[("orderId", "9")]).0,
+            "Order #9 was delivered"
+        );
+    }
+
+    #[test]
+    fn optional_parts_appear_only_with_text() {
+        let base = [("returnId", "4"), ("orderId", "9"), ("status", "REFUNDED")];
+        assert_eq!(
+            texts("RETURN_UPDATED", &base),
+            (
+                "Return #4 is REFUNDED".into(),
+                "Hi client,\n\nYour return #4 for order #9 is now REFUNDED.".into()
+            )
+        );
+        let mut extra = base.to_vec();
+        extra.extend([("refundAmount", "12.00"), ("note", "Thanks")]);
+        assert_eq!(
+            texts("RETURN_UPDATED", &extra).1,
+            "Hi client,\n\nYour return #4 for order #9 is now REFUNDED. Refund: 12.00. Note: Thanks"
+        );
+        let mut blank_extra = base.to_vec();
+        blank_extra.extend([("refundAmount", " "), ("note", "")]);
+        assert_eq!(
+            texts("RETURN_UPDATED", &blank_extra),
+            texts("RETURN_UPDATED", &base)
+        );
+        assert_eq!(
+            texts(
+                "LOYALTY_POINTS_EARNED",
+                &[("points", "5"), ("balance", "15")]
+            )
+            .1,
+            "Hi client,\n\nYou earned 5 loyalty points. Your balance is now 15 points."
+        );
+        assert_eq!(
+            texts(
+                "LOYALTY_POINTS_EARNED",
+                &[("points", "5"), ("balance", "15"), ("orderId", "3")]
+            )
+            .1,
+            "Hi client,\n\nYou earned 5 loyalty points for order #3. Your balance is now 15 points."
+        );
+    }
+
+    #[test]
+    fn payment_failures_prefer_the_message_over_the_code() {
+        assert_eq!(
+            texts(
+                "PAYMENT_FAILED",
+                &[("orderId", "1"), ("failureCode", "DECLINED")]
+            )
+            .1,
+            "Hi client,\n\nThe payment for order #1 failed: DECLINED. Your order is still waiting for payment, so you can try again with another card."
+        );
+        assert!(
+            texts(
+                "PAYMENT_FAILED",
+                &[
+                    ("orderId", "1"),
+                    ("failureCode", "X"),
+                    ("failureMessage", "Card expired")
+                ]
+            )
+            .1
+            .contains("failed: Card expired.")
+        );
+    }
+
+    #[test]
+    fn currencies_default_to_usd() {
+        assert!(
+            texts("GIFT_CARD_ISSUED", &[("code", "GC"), ("amount", "50.00")])
+                .1
+                .contains("worth 50.00 USD was issued")
+        );
+        assert!(
+            texts(
+                "GIFT_CARD_ISSUED",
+                &[("code", "GC"), ("amount", "50.00"), ("currency", "EUR")]
+            )
+            .1
+            .contains("worth 50.00 EUR was issued")
+        );
+        assert!(
+            texts(
+                "PAYMENT_RECEIVED",
+                &[("orderId", "1"), ("amount", "1"), ("currency", " ")]
+            )
+            .1
+            .contains("1 USD")
+        );
+        assert_eq!(
+            texts(
+                "BACK_IN_STOCK",
+                &[("productId", "1"), ("productName", "Mug")]
+            )
+            .0,
+            "Mug is back in stock"
+        );
+    }
+
+    #[test]
+    fn the_username_property_is_overwritten_in_place() {
+        let email = render(
+            &user(),
+            "ORDER_DELIVERED",
+            &props(&[("username", "mallory"), ("orderId", "1")]),
+        )
+        .unwrap();
+        assert_eq!(
+            email.properties,
+            vec![
+                ("username".to_owned(), Some("client".to_owned())),
+                ("orderId".to_owned(), Some("1".to_owned())),
+            ]
+        );
+        assert_eq!(email.to.as_deref(), Some("c@example.com"));
+        assert_eq!(email.template.as_deref(), Some("ORDER_DELIVERED"));
+    }
+
+    #[test]
+    fn recipient_names_join_trimmed_parts() {
+        let mut row = user();
+        row.first_name = None;
+        assert_eq!(recipient_name(&row), "client");
+        row.last_name = Some(" Smith ".into());
+        assert_eq!(recipient_name(&row), "Smith");
+        row.first_name = Some("Ann".into());
+        assert_eq!(recipient_name(&row), "Ann Smith");
+        row.first_name = Some("  ".into());
+        row.last_name = Some("\t".into());
+        assert_eq!(recipient_name(&row), "client");
+    }
+
+    #[test]
+    fn event_ids_are_stable_per_request() {
+        let request = Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        assert_eq!(event_id_for(request), event_id_for(request));
+        assert_ne!(event_id_for(request), event_id_for(Uuid::nil()));
+        assert_eq!(event_id_for(request).get_version_num(), 3);
+        let built = Request::new(
+            Some(request),
+            "u",
+            "ORDER_DELIVERED",
+            &[("orderId", "1".into())],
+        );
+        assert_eq!(built.properties, props(&[("orderId", "1")]));
+    }
+
+    #[test]
+    #[ignore = "possible bug: blank() uses Unicode whitespace, so a no-break space counts as \
+                blank, while Java's String.isBlank keeps it"]
+    fn a_no_break_space_is_not_blank() {
+        assert!(validate("ORDER_DELIVERED", &props(&[("orderId", "\u{00A0}")])).is_ok());
+    }
 }

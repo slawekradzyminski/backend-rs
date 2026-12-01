@@ -424,4 +424,89 @@ mod tests {
         assert_eq!(seen, Some(ids));
         assert!(current_ids().is_none());
     }
+
+    const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+    const SPAN: &str = "b7ad6b7169203331";
+
+    #[test]
+    fn traceparent_parsing_checks_every_part() {
+        let parsed = Traceparent::parse(Some(&format!("00-{TRACE}-{SPAN}-01"))).unwrap();
+        assert_eq!(parsed.trace_id, TRACE);
+        assert_eq!(parsed.span_id, SPAN);
+        assert!(parsed.sampled);
+        // Only the low bit of the flags is the sampled flag.
+        assert!(
+            Traceparent::parse(Some(&format!("00-{TRACE}-{SPAN}-03")))
+                .unwrap()
+                .sampled
+        );
+        assert!(
+            !Traceparent::parse(Some(&format!("00-{TRACE}-{SPAN}-02")))
+                .unwrap()
+                .sampled
+        );
+        for invalid in [
+            format!("00-{TRACE}-{SPAN}-1"),
+            format!("00-{TRACE}-{SPAN}-0g"),
+            format!("00-{TRACE}-{SPAN}-0A"),
+            format!("00-{TRACE}-{SPAN}-01-extra"),
+            format!("00-{TRACE}x-{SPAN}-01"),
+            format!("00-{TRACE}-{SPAN}0-01"),
+            format!("0-{TRACE}-{SPAN}-01"),
+            format!("ff-{TRACE}-{SPAN}-01"),
+            String::new(),
+            "---".to_owned(),
+        ] {
+            assert!(Traceparent::parse(Some(&invalid)).is_none(), "{invalid}");
+        }
+        assert!(Traceparent::parse(None).is_none());
+    }
+
+    #[test]
+    fn id_validators_check_length_and_alphabet() {
+        assert_eq!(valid_request_id(None), None);
+        assert_eq!(
+            valid_request_id(Some("a.b_c-D9")).as_deref(),
+            Some("a.b_c-D9")
+        );
+        for invalid in ["a b", "a/b", "a\nb", "ą", "a:b"] {
+            assert_eq!(valid_request_id(Some(invalid)), None, "{invalid}");
+        }
+        assert_eq!(valid_trace_id(Some(TRACE)).as_deref(), Some(TRACE));
+        assert_eq!(valid_trace_id(Some(&TRACE[1..])), None);
+        assert_eq!(valid_trace_id(Some(&TRACE.to_uppercase())), None);
+        assert_eq!(valid_trace_id(Some(ZERO_TRACE_ID)), None);
+        assert_eq!(valid_trace_id(None), None);
+        assert_eq!(valid_span_id(Some(SPAN)).as_deref(), Some(SPAN));
+        assert_eq!(valid_span_id(Some(ZERO_SPAN_ID)), None);
+        assert_eq!(valid_span_id(Some("b7ad6b716920333z")), None);
+        assert_eq!(valid_span_id(Some(TRACE)), None);
+    }
+
+    #[test]
+    fn missing_headers_generate_every_id() {
+        let ids = Ids::from_headers(None, None);
+        assert!(uuid::Uuid::parse_str(&ids.request_id).is_ok());
+        assert!(valid_trace_id(Some(&ids.trace_id)).is_some());
+        assert!(valid_span_id(Some(&ids.span_id)).is_some());
+        assert!(ids.sampled);
+        // An unsampled caller still yields sampled ids (the flag is not taken over).
+        let ids = Ids::from_headers(None, Some(&format!("00-{TRACE}-{SPAN}-00")));
+        assert_eq!(ids.trace_id, TRACE);
+        assert!(ids.sampled);
+    }
+
+    #[test]
+    fn an_unsampled_hop_writes_flags_zero() {
+        let ids = Ids {
+            request_id: "r".into(),
+            trace_id: TRACE.into(),
+            span_id: SPAN.into(),
+            sampled: false,
+        };
+        assert_eq!(ids.traceparent(), format!("00-{TRACE}-{SPAN}-00"));
+        let child = Traceparent::parse(Some(&ids.child_traceparent())).unwrap();
+        assert_eq!(child.trace_id, TRACE);
+        assert!(child.sampled);
+    }
 }

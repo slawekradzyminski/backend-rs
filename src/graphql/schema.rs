@@ -823,4 +823,173 @@ mod tests {
         assert_eq!(local_date_time(at), "2026-11-30T10:00:05.123456");
         assert!(build().is_ok());
     }
+
+    fn parts(error: &Error) -> (String, Value) {
+        let extensions = error
+            .extensions
+            .as_ref()
+            .and_then(|extensions| serde_json::to_value(extensions).ok())
+            .unwrap_or(Value::Null);
+        (error.message.clone(), extensions)
+    }
+
+    #[test]
+    fn rest_errors_map_to_graphql_classifications() {
+        let classified = |status: StatusCode, message: &str| {
+            parts(&from_api(ApiError::Custom(status, message.to_owned())))
+        };
+        assert_eq!(
+            classified(StatusCode::BAD_REQUEST, "Bad"),
+            (
+                "Bad".to_owned(),
+                serde_json::json!({"code": "BAD_REQUEST", "classification": "BAD_REQUEST"})
+            )
+        );
+        assert_eq!(
+            classified(StatusCode::FORBIDDEN, "nope"),
+            (
+                "Access denied".to_owned(),
+                serde_json::json!({"code": "FORBIDDEN", "classification": "FORBIDDEN"})
+            )
+        );
+        assert_eq!(
+            classified(StatusCode::NOT_FOUND, "Order not found").1["code"],
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            classified(StatusCode::CONFLICT, "Busy"),
+            (
+                "Busy".to_owned(),
+                serde_json::json!({"code": "CONFLICT", "classification": "BAD_REQUEST"})
+            )
+        );
+        assert_eq!(
+            classified(StatusCode::SERVICE_UNAVAILABLE, "Down").1,
+            serde_json::json!({"code": "UNAVAILABLE", "classification": "INTERNAL_ERROR"})
+        );
+        let internal = classified(StatusCode::UNAUTHORIZED, "x");
+        assert!(
+            internal.0.starts_with("INTERNAL_ERROR for "),
+            "{}",
+            internal.0
+        );
+        assert_eq!(
+            internal.1,
+            serde_json::json!({"classification": "INTERNAL_ERROR"})
+        );
+        for invalid in [
+            ApiError::Validation(vec![]),
+            ApiError::Argument("x".into()),
+            ApiError::Unreadable("a".into(), "b".into()),
+        ] {
+            assert_eq!(
+                parts(&from_api(invalid)).0,
+                "Invalid query arguments or mutation input"
+            );
+        }
+        assert_eq!(
+            parts(&from_api(ApiError::Conflict)),
+            (
+                "Operation conflicts with existing data".to_owned(),
+                serde_json::json!({"code": "CONFLICT", "classification": "BAD_REQUEST"})
+            )
+        );
+        assert!(
+            parts(&from_api(ApiError::Internal))
+                .0
+                .starts_with("INTERNAL_ERROR for ")
+        );
+    }
+
+    #[test]
+    fn domain_errors_go_through_the_rest_mapping() {
+        assert_eq!(
+            parts(&from_domain(DomainError::ProductNotFound)),
+            (
+                "Product not found".to_owned(),
+                serde_json::json!({"code": "NOT_FOUND", "classification": "NOT_FOUND"})
+            )
+        );
+        assert_eq!(
+            parts(&from_domain(DomainError::IllegalArgument("x".into()))).0,
+            "Invalid query arguments or mutation input"
+        );
+        assert_eq!(
+            parts(&from_domain(DomainError::Invalid("Cart is empty".into()))).0,
+            "Cart is empty"
+        );
+        assert_eq!(
+            parts(&from_domain(DomainError::Forbidden("x".into()))).0,
+            "Access denied"
+        );
+        assert!(
+            parts(&from_domain(DomainError::RateLimited("slow".into())))
+                .0
+                .starts_with("INTERNAL_ERROR for ")
+        );
+        assert!(domain::<()>(Err(DomainError::DataIntegrity)).is_err());
+        assert_eq!(api(Ok::<i32, ApiError>(1)).unwrap(), 1);
+    }
+
+    #[test]
+    fn money_keeps_at_least_two_decimals() {
+        let text = |value: &str| money(value.parse().unwrap());
+        assert_eq!(text("0"), "0");
+        assert_eq!(text("-0.000"), "0");
+        assert_eq!(text("5"), "5.00");
+        assert_eq!(text("-1.5"), "-1.50");
+        assert_eq!(text("1.005"), "1.005");
+        assert_eq!(text("100.00"), "100.00");
+    }
+
+    #[test]
+    fn local_date_times_print_like_java() {
+        let at = |text: &str| {
+            local_date_time(NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f").unwrap())
+        };
+        assert_eq!(at("2026-11-30T10:00:01"), "2026-11-30T10:00:01");
+        assert_eq!(at("2026-11-30T10:00:00.5"), "2026-11-30T10:00:00.500");
+        assert_eq!(
+            at("2026-11-30T10:00:00.000001"),
+            "2026-11-30T10:00:00.000001"
+        );
+        assert_eq!(
+            at("2026-11-30T10:00:00.000000001"),
+            "2026-11-30T10:00:00.000000001"
+        );
+        assert_eq!(at("2026-11-30T00:00:00"), "2026-11-30T00:00");
+    }
+
+    #[test]
+    fn pages_are_bounded() {
+        assert!(validate_page(0, 1).is_ok());
+        assert!(validate_page(7, 100).is_ok());
+        assert!(validate_page(-1, 20).is_err());
+        assert!(validate_page(0, 0).is_err());
+        assert!(validate_page(0, 101).is_err());
+    }
+
+    #[test]
+    fn ids_convert_like_spring() {
+        assert_eq!(spring_long("42"), Some(42));
+        assert_eq!(spring_long(" 4 2 "), Some(42));
+        assert_eq!(spring_long("+7"), Some(7));
+        assert_eq!(spring_long("-7"), Some(-7));
+        assert_eq!(spring_long("0x1F"), Some(31));
+        assert_eq!(spring_long("#10"), Some(16));
+        assert_eq!(spring_long(""), Some(0));
+        assert_eq!(spring_long("   "), Some(0));
+        assert_eq!(spring_long("abc"), None);
+        assert_eq!(spring_long("1.0"), None);
+        assert_eq!(spring_long("9223372036854775808"), None);
+    }
+
+    #[test]
+    #[ignore = "possible bug: spring_long accepts a second sign (`--5` is 5, `0x+1` is 1) and \
+                refuses Long.MIN_VALUE, unlike NumberUtils.parseNumber"]
+    fn ids_refuse_misplaced_signs_and_take_the_minimum() {
+        assert_eq!(spring_long("--5"), None);
+        assert_eq!(spring_long("0x+1"), None);
+        assert_eq!(spring_long("-9223372036854775808"), Some(i64::MIN));
+    }
 }

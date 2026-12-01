@@ -39,3 +39,18 @@ pub fn init(config: &TracingConfig) -> Option<SdkTracerProvider> {
     tracing::info!("Tracing on: exporting spans to {}", config.endpoint);
     Some(provider)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_tracing_installs_nothing() {
+        let config = crate::config::Config::from_vars(
+            [("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into(),
+        )
+        .unwrap();
+        assert!(!config.tracing.enabled);
+        assert!(init(&config.tracing).is_none());
+    }
+}

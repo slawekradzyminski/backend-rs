@@ -238,3 +238,92 @@ impl Extension for LimitsExtension {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn measure(query: &str, name: Option<&str>, variables: &Value) -> Option<(usize, i64)> {
+        let document = async_graphql::parser::parse_query(query).unwrap();
+        let variables = variables.as_object().cloned().unwrap_or_default();
+        select(&document, name).map(|operation| analyse(&document, operation, &variables))
+    }
+
+    #[test]
+    fn depth_counts_nested_fields() {
+        assert_eq!(measure("{ __typename }", None, &Value::Null), Some((1, 1)));
+        assert_eq!(
+            measure("{ cart { items { product { id } } } }", None, &Value::Null).map(|m| m.0),
+            Some(4)
+        );
+        let deep = format!("{{ {} x {} }}", "a { ".repeat(25), "} ".repeat(25));
+        assert_eq!(measure(&deep, None, &Value::Null).map(|m| m.0), Some(26));
+    }
+
+    #[test]
+    fn paged_fields_multiply_their_children() {
+        // Default page size 20: 1 + 20 * (1 + 1).
+        assert_eq!(
+            measure("{ orders { items { id } } }", None, &Value::Null).map(|m| m.1),
+            Some(41)
+        );
+        assert_eq!(
+            measure(
+                "{ products(limit: 5) { items { id name } } }",
+                None,
+                &Value::Null
+            )
+            .map(|m| m.1),
+            Some(1 + 5 * 3)
+        );
+        // The multiplier is clamped to 1..=101.
+        assert_eq!(
+            measure("{ carts(size: 0) { total } }", None, &Value::Null).map(|m| m.1),
+            Some(2)
+        );
+        assert_eq!(
+            measure("{ inventory(size: 5000) { total } }", None, &Value::Null).map(|m| m.1),
+            Some(1 + 101)
+        );
+        // `size` is not the argument of `products`.
+        assert_eq!(
+            measure("{ products(size: 1) { total } }", None, &Value::Null).map(|m| m.1),
+            Some(21)
+        );
+    }
+
+    #[test]
+    fn variables_and_their_defaults_set_the_multiplier() {
+        let query = "query Q($n: Int = 3) { orders(size: $n) { total } }";
+        assert_eq!(measure(query, None, &Value::Null).map(|m| m.1), Some(4));
+        assert_eq!(
+            measure(query, None, &serde_json::json!({"n": 50})).map(|m| m.1),
+            Some(51)
+        );
+        assert_eq!(
+            measure(
+                "query Q($n: Int) { orders(size: $n) { total } }",
+                None,
+                &Value::Null
+            )
+            .map(|m| m.1),
+            Some(21)
+        );
+    }
+
+    #[test]
+    fn fragments_are_expanded_and_shared_nodes_counted_once() {
+        let query = "query { cart { ...F ...F ... on Cart { total } } } fragment F on Cart { id }";
+        assert_eq!(measure(query, None, &Value::Null), Some((2, 3)));
+    }
+
+    #[test]
+    fn operations_are_selected_by_name() {
+        let two = "query A { a } query B { b c }";
+        assert_eq!(measure(two, None, &Value::Null), None);
+        assert_eq!(measure(two, Some("B"), &Value::Null), Some((1, 2)));
+        assert_eq!(measure(two, Some("C"), &Value::Null), None);
+        assert_eq!(measure("query A { a }", None, &Value::Null), Some((1, 1)));
+        assert_eq!(measure("{ a }", Some("A"), &Value::Null), None);
+    }
+}

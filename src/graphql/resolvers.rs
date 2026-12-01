@@ -480,4 +480,26 @@ mod tests {
         assert!(java_uuid("123e4567e89b12d3a456426614174000").is_none());
         assert!(java_uuid("{123e4567-e89b-12d3-a456-426614174000}").is_none());
     }
+
+    #[test]
+    fn uuids_take_whitespace_and_short_groups_but_not_long_ones() {
+        assert_eq!(
+            java_uuid(" 123e4567-e89b-12d3-a456-426614174000\n").map(|u| u.to_string()),
+            Some("123e4567-e89b-12d3-a456-426614174000".into())
+        );
+        assert!(java_uuid("1-2-3-4").is_none());
+        assert!(java_uuid("1-2-3-4-5-6").is_none());
+        assert!(java_uuid("1--3-4-5").is_none());
+        assert!(java_uuid("g-2-3-4-5").is_none());
+        assert!(java_uuid(&format!("{}-2-3-4-5", "1".repeat(32))).is_none());
+        assert!(java_uuid("").is_none());
+    }
+
+    #[test]
+    fn blanks_and_whitespace_follow_their_java_helpers() {
+        assert!(super::java_blank(""));
+        assert!(super::java_blank(" \t\n"));
+        assert!(!super::java_blank(" x "));
+        assert_eq!(super::without_whitespace(" a b\tc\n"), "abc");
+    }
 }
