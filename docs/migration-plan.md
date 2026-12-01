@@ -23,9 +23,8 @@ while the Java image is still in use.
 | A5 | **Production, aitesters first** (`aitesters` profile, lower traffic), then awesome (`docker,server`) through the Ansible backend-upgrade playbook | Schema and Flyway history are shared, hand-over is tested both ways (slice 1), and JWT, refresh-token and MFA secrets are compatible, so rollback is an image swap; watch errors, latency and memory for a few days per site |
 | A6 | **Retire Java:** archive `test-secure-backend`, `warehouse-service`, `payment-service`, `notification-service` and `ollama-mock` on GitHub (read-only, reversible); keep their Docker Hub images (old releases pin them by digest); update the README, docs-site and course references (`COMPAT_BACKEND_IMAGE`, the e2e suite's README) | No live compose file or doc points at a Java image |
 
-Open decisions for A4 and A6:
-- **Image names:** keep the `-rs` image names, or publish the Rust images under the old names
-  (`slawekradzyminski/backend`, …) after A6?
+Decisions for A4 and A6:
+- **Image names:** the Rust images keep their `-rs` names (decided 2026-12-01).
 - **Course behaviour:** the Java repos documented the course's intentional bugs. Their
   description moves to the Rust repos (backend-rs already keeps the stale-JWT 500).
 
