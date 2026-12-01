@@ -1,0 +1,6 @@
+# Swaps the Java backend for backend-rs in an awesome-localstack Compose stack:
+#   docker compose -f lightweight-docker-compose.yml -f <this file> up -d --wait
+# BACKEND_RS_IMAGE overrides the image (for example backend-rs:local for a local build).
+services:
+  backend:
+    image: ${BACKEND_RS_IMAGE:-slawekradzyminski/backend-rs:1.0.0}
