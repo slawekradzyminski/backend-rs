@@ -68,7 +68,15 @@ jobs:
         env:
           RUST_BINARY: target/debug/backend-rs
           PROFILES: ${{ matrix.profiles }}
+          PARITY_DUMP: parity-dump
         run: python3 scripts/parity/run.py --golden --seed
+      - name: Keep the differing answers
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: golden-diff-${{ strategy.job-index }}
+          path: parity-dump
+          retention-days: 7
 
   image:
     runs-on: ubuntu-latest
