@@ -35,7 +35,7 @@ cargo run --release
 ```
 
 The binary listens on `server.port` (4001 with every profile) and ignores command arguments
-(older Compose files pass `-Xmx384m`). The image (`docker build -t backend-rs:local .`) runs as
+(the image sets no CMD; older Compose files may still pass JVM options such as `-Xmx512m`). The image (`docker build -t backend-rs:local .`) runs as
 uid 10001 in `/app`, writes `logs/application.log` and carries bash for the Compose `/dev/tcp`
 healthcheck.
 
