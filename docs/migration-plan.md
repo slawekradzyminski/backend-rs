@@ -1,54 +1,61 @@
-# Plan: awesome-localstack on Rust, Java retired, Rust as the test baseline
+# Plan: awesome-localstack on Rust, Java retired
 
-Status 2026-12-01: the four sidecars run on Rust in production since 2026-11-30. backend-rs
-passes the parity harness against Java 3.25.2, the e2e suite (827/827), the course gate
-(l20 190/190), the Java smoke script and the broker check (`PORTING.md` §10).
+Status 2026-12-01: the four sidecars have run on Rust in production since 2026-11-30.
+backend-rs 1.0.0 is published, and it passes:
+- the e2e suite (827/827);
+- the course gate (l20 190/190);
+- the Java smoke script;
+- the broker check (`PORTING.md` §10).
 
-Two tracks:
-- **A, migration:** awesome-localstack moves to the Rust backend, then the Java repos retire.
-- **B, test parity:** the Rust repos get test suites of their own, so Rust becomes the baseline
-  and Java stops being the reference.
+Direction (decided 2026-12-01): ship first, then clean up. The Rust repos are the products
+now. They grow their own tests as they change, not by mapping Java's test classes.
 
-Track B's first step must land before track A archives anything. It freezes Java's answers
-while the Java image is still in use.
-
-## Track A: migration
+## 1. Deploy backend-rs
 
 | Step | What | Done when |
 | --- | --- | --- |
-| A1 | **Release backend-rs 1.0.0** (Docker Hub, multi-arch) | The image is pullable by digest |
-| A2 | **Local trial:** the lightweight stack with `deploy/awesome-localstack.override.yml`; then the full stack (`docker-compose.yml`: broker, monitoring, tracing), the compatibility compose (course gate) and the gRPC and chaos overlays | Every profile comes up healthy; e2e, the course gate and `verify-event-broker.sh` pass on each; dashboards checked |
-| A3 | **Dashboards and alerts:** Grafana panels built on JVM meters (heap, GC, threads) go empty on Rust; replace them with `process_*` meters and the HTTP, Hikari-equivalent and outbox meters backend-rs publishes; review Prometheus alert rules that use JVM metrics | No empty panel and no dead alert rule |
-| A4 | **awesome-localstack PR:** pin `slawekradzyminski/backend-rs:1.0.0@sha256:…` in every compose file; adapt the contract scripts that assume Java (the Java security check, the backend upgrade script, release-image checks); docs-site pages that describe the backend's runtime | The repo's CI (compose profile runs and contract scripts) passes; keep a one-line override back to the Java image for rollback |
-| A5 | **Production, aitesters first** (`aitesters` profile, lower traffic), then awesome (`docker,server`) through the Ansible backend-upgrade playbook | Schema and Flyway history are shared, hand-over is tested both ways (slice 1), and JWT, refresh-token and MFA secrets are compatible, so rollback is an image swap; watch errors, latency and memory for a few days per site |
-| A6 | **Retire Java:** archive `test-secure-backend`, `warehouse-service`, `payment-service`, `notification-service` and `ollama-mock` on GitHub (read-only, reversible); keep their Docker Hub images (old releases pin them by digest); update the README, docs-site and course references (`COMPAT_BACKEND_IMAGE`, the e2e suite's README) | No live compose file or doc points at a Java image |
+| 1.1 | **awesome-localstack PR:** pin `slawekradzyminski/backend-rs:1.0.0@sha256:…` in every compose file, the same way #123 swapped the sidecars. Scope: <ul><li>no `-Xmx` or `JAVA_TOOL_OPTIONS` and no JVM blocklist mounts;</li><li>release-train reads `Cargo.toml` from backend-rs;</li><li>verify-release-images, verify-java-security and the verify role know the Rust backend;</li><li>docs pages that describe the backend's runtime</li></ul> | The repo's CI passes; e2e and l20 pass on the PR's stack |
+| 1.2 | **Production, both sites**, through the backend-upgrade playbook | Smoke on both hosts, verify playbook green, no alerts for a day |
 
-Decisions for A4 and A6:
-- **Image names:** the Rust images keep their `-rs` names (decided 2026-12-01).
-- **Course behaviour:** the Java repos documented the course's intentional bugs. Their
-  description moves to the Rust repos (backend-rs already keeps the stale-JWT 500).
+Rollback is an image swap. The schema and Flyway history are shared, and the hand-over is tested
+both ways. JWT, refresh-token and MFA secrets are compatible.
 
-## Track B: test parity (Rust becomes the baseline)
+## 2. Clean up
 
-Today the Rust repos lean on Java as the oracle:
+- **Retire Java:** archive these repos on GitHub (read-only, reversible):
+  - `test-secure-backend`
+  - `warehouse-service`
+  - `payment-service`
+  - `notification-service`
+  - `ollama-mock`
 
-| Repo | Java tests | Rust tests | Main safety net today |
-| --- | --- | --- | --- |
-| backend | 1,719 (service 609, endpoints 526, traffic 106, config 72, security 68, internal 65, …) | 161 | parity harness: 1,825 cases, about 5,070 checks over seven profiles, against the Java image |
-| warehouse | 459 (endpoints 125, fulfilment 73, stock 61, tracking 30, …) | 99 | parity tooling against the Java image |
-| payment | 295 (endpoints 103, events 41, notification 32, …) | 181 | parity tooling against the Java image |
-| notification | 260 (webhook 109, email 41, events 31, …) | 128 | parity tooling against the Java image |
-| ollama-mock | 73 | 121 | its own tests |
+  Keep their Docker Hub images, because old releases pin them by digest.
+- **awesome-localstack:** remove what only existed for Java:
+  - JVM checks in the contract scripts and the verify role;
+  - JVM Grafana panels and alert rules;
+  - the `consumer` leftovers.
 
-No Rust repo measures coverage yet.
+  Update the README, docs-site, the course compatibility notes (`COMPAT_BACKEND_IMAGE`) and
+  the e2e suite's README.
+- **Rust repos:** docs describe each repo as a product of its own. The Java history goes to one
+  "Origin" paragraph and `PORTING.md`. The parity harness moves to an optional tool and stops
+  being described as the reference.
+- **Course behaviour:** the intentional course bugs were documented in the Java repos. That
+  description moves to the Rust repos.
 
-| Step | What | Done when |
-| --- | --- | --- |
-| B1 (**done for backend-rs, 2026-12-01**) | **Freeze the oracle into golden tests** (before A6). `scripts/parity/run.py --record` stores each parity case's accepted answer (status, headers that matter, body by value, db rows, ledger calls, gRPC results; answers over 64 KiB as a SHA-256) in `tests/golden/<profile>.json`; `--golden` replays them against Rust alone. CI's `golden` job runs it on every change. A behaviour change is a reviewed diff of `tests/golden/`. Next: the same for each sidecar's parity tooling | Every parity case runs in CI with no Java image; backend done, then warehouse, notification, payment |
-| B2 | **Behaviour unit tests where the logic lives**, ported from the Java test classes by behaviour, not by structure. Pure logic first: money, tax, coupons, loyalty and gift-card arithmetic; validation and Jackson-compatible errors; JWT, refresh families, TOTP and secret encryption; the traffic sanitizer; rate limiting; outbox and relay retries; webhook signing and retries; the stock dispatcher; GraphQL limits; the firewall | A generated matrix maps each Java test class to a Rust test, a golden case, or "not applicable" (Spring plumbing), with no unmapped rows |
-| B3 | **Coverage** with `cargo-llvm-cov` in CI, reported per module | A floor per repo, raised as B2 lands |
-| B4 | **Switch the reference:** the parity harness becomes an optional tool; CI gates on golden tests, unit tests and coverage; a behaviour change is a reviewed golden diff, not a diff against Java | `PORTING.md` and each AGENTS.md describe Rust as the baseline |
+## 3. Tests: Rust as the baseline
 
-Order and rough size:
-- **B1 for the sidecars:** half a day each.
-- **B2 per repo:** warehouse (largest gap) first, then backend, notification and payment.
+- **What gates each repo:**
+  - its own unit and integration tests;
+  - the e2e suite (awesome-localstack-e2e-tests);
+  - the course gate.
+- **Unit tests:** add them where the code changes, focused on the logic, not on Spring plumbing.
+  There is no mapping from Java test classes and no coverage target.
+- **No mutation testing.**
+- **Behaviour snapshots:**
+  - backend-rs keeps its golden replay (`scripts/parity/run.py --golden`, `tests/golden/`) while it is cheap. Re-record it when behaviour changes on purpose. Drop it once the unit tests cover the same ground.
+  - The sidecars get no golden tests.
+- **Java parity comparisons stop** once Java is archived. The harness's Java mode stays in the
+  history.
+
+The Rust images keep their `-rs` names (decided 2026-12-01).
