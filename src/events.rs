@@ -651,4 +651,164 @@ mod tests {
             "2026-11-14T10:30:00.000Z"
         );
     }
+
+    #[test]
+    fn wire_names_are_unique_and_round_trip() {
+        let mut names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.wire_name()).collect();
+        for kind in Kind::ALL {
+            assert_eq!(Kind::from_wire_name(kind.wire_name()), Some(kind));
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Kind::ALL.len());
+        assert_eq!(Kind::from_wire_name("ORDER.PAID"), None);
+        assert_eq!(Kind::from_wire_name(" order.paid"), None);
+        assert_eq!(Kind::from_wire_name(""), None);
+    }
+
+    #[test]
+    fn service_events_are_not_offered_to_webhooks() {
+        let offered: Vec<&str> = Kind::ALL
+            .into_iter()
+            .filter(|kind| kind.offered_to_webhooks())
+            .map(Kind::wire_name)
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                "order.created",
+                "order.paid",
+                "order.cancelled",
+                "shipment.shipped",
+                "shipment.delivered",
+                "refund.booked",
+                "payment.failed",
+                "order.reservation-expired",
+            ]
+        );
+    }
+
+    #[test]
+    fn statuses_map_to_the_event_that_announces_them() {
+        assert_eq!(Kind::reaching("PAID"), Some(Kind::OrderPaid));
+        assert_eq!(Kind::reaching("SHIPPED"), Some(Kind::OrderShipped));
+        assert_eq!(Kind::reaching("DELIVERED"), Some(Kind::OrderDelivered));
+        assert_eq!(Kind::reaching("CANCELLED"), Some(Kind::OrderCancelled));
+        for other in ["PENDING", "paid", "", "REFUNDED"] {
+            assert_eq!(Kind::reaching(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn order_events_put_the_order_facts_first() {
+        let facts = OrderFacts {
+            id: 42,
+            username: "client".into(),
+            status: "PAID".into(),
+            total_amount: "19.90".parse().unwrap(),
+        };
+        let event = Event::order(
+            Kind::OrderPaid,
+            &facts,
+            [("paymentId", Value::String("p-1".into()))],
+        );
+        let keys: Vec<&str> = event.data.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["orderId", "status", "totalAmount", "paymentId"]);
+        assert_eq!(event.username.as_deref(), Some("client"));
+        assert_eq!(event.order_id, Some(42));
+        assert_eq!(
+            event.payload(),
+            r#"{"orderId":42,"paymentId":"p-1","status":"PAID","totalAmount":19.90}"#
+        );
+    }
+
+    #[test]
+    fn uuid_fields_are_read_from_strings_only() {
+        let id = Uuid::new_v4();
+        let mut data = Map::new();
+        data.insert("refundId".into(), Value::String(id.to_string()));
+        data.insert("bad".into(), Value::String("nope".into()));
+        data.insert("number".into(), Value::from(1));
+        let event = Event::with_id(Uuid::nil(), Kind::RefundBooked, None, None, data);
+        assert_eq!(event.id, Uuid::nil());
+        assert_eq!(event.uuid("refundId"), Some(id));
+        assert_eq!(event.uuid("bad"), None);
+        assert_eq!(event.uuid("number"), None);
+        assert_eq!(event.uuid("missing"), None);
+    }
+
+    #[test]
+    fn decimals_keep_scale_and_sign() {
+        let text = |value: &str| decimal(value.parse().unwrap()).to_string();
+        assert_eq!(text("0"), "0");
+        assert_eq!(text("0.00"), "0.00");
+        assert_eq!(text("-5.10"), "-5.10");
+        assert_eq!(text("1234567.891"), "1234567.891");
+    }
+
+    #[test]
+    fn instants_are_cut_to_milliseconds() {
+        let instant: DateTime<Utc> = "2026-11-14T10:30:00.123456Z".parse().unwrap();
+        let cut = truncate_millis(instant);
+        assert_eq!(utc_millis(cut), "2026-11-14T10:30:00.123Z");
+        assert_eq!(crate::json::format_instant(cut), "2026-11-14T10:30:00.123Z");
+        assert_eq!(truncate_millis(cut), cut);
+        assert_eq!(
+            utc_millis("2026-11-14T10:30:00.999999Z".parse().unwrap()),
+            "2026-11-14T10:30:00.999Z"
+        );
+    }
+
+    #[test]
+    #[ignore = "possible bug: truncate_millis drops only whole microseconds, so a clock with \
+                nanoseconds (Linux) keeps them and webhook createdAt prints 9 fraction digits"]
+    fn nanoseconds_are_cut_too() {
+        let instant: DateTime<Utc> = "2026-11-14T10:30:00.123456789Z".parse().unwrap();
+        assert_eq!(
+            crate::json::format_instant(truncate_millis(instant)),
+            "2026-11-14T10:30:00.123Z"
+        );
+    }
+
+    #[test]
+    fn feed_parameters_trim_like_java_and_refuse_overflow() {
+        assert_eq!(parse_after(Some("+5")).unwrap(), 5);
+        assert_eq!(parse_after(Some("0")).unwrap(), 0);
+        assert_eq!(parse_after(Some("9223372036854775807")).unwrap(), i64::MAX);
+        assert_eq!(
+            parse_after(Some("9223372036854775808")).unwrap_err(),
+            bad_request("after must be a non-negative integer")
+        );
+        for bad in ["", " ", "1.0", "0x1", "1 2", "--1"] {
+            assert!(parse_after(Some(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(parse_limit(None).unwrap(), DEFAULT_LIMIT);
+        assert_eq!(parse_limit(Some("\t1\n")).unwrap(), 1);
+        assert_eq!(
+            parse_limit(Some("2147483648")).unwrap_err(),
+            bad_request("limit must be between 1 and 200")
+        );
+        assert!(parse_limit(Some("-1")).is_err());
+        assert!(parse_limit(Some("")).is_err());
+    }
+
+    #[test]
+    fn event_types_are_trimmed_deduplicated_and_kept_in_order() {
+        assert!(parse_types(None).unwrap().is_empty());
+        assert!(parse_types(Some("")).unwrap().is_empty());
+        assert_eq!(
+            parse_types(Some(" shipment.shipped ,order.created,shipment.shipped")).unwrap(),
+            vec!["shipment.shipped".to_owned(), "order.created".to_owned()]
+        );
+        // Service events are valid feed filters.
+        assert_eq!(
+            parse_types(Some("stock.restore-requested")).unwrap(),
+            vec!["stock.restore-requested".to_owned()]
+        );
+        assert_eq!(
+            parse_types(Some("order.paid,Order.Paid")).unwrap_err(),
+            bad_request("Unknown event type 'Order.Paid'")
+        );
+        assert!(parse_types(Some(",")).is_err());
+    }
 }

@@ -194,4 +194,46 @@ mod tests {
             "{\n  \"a\" : \"x\",\n  \"codes\" : [ ],\n  \"list\" : [ \"A\", \"B\" ],\n  \"nested\" : { }\n}"
         );
     }
+
+    #[test]
+    fn local_date_times_trim_trailing_fraction_zeros() {
+        let at = |text: &str| format_local_date_time(text.parse().unwrap());
+        assert_eq!(at("2026-11-10T12:00:00"), "2026-11-10T12:00:00");
+        assert_eq!(at("2026-11-10T12:00:00.5"), "2026-11-10T12:00:00.5");
+        assert_eq!(at("2026-11-10T12:00:00.120"), "2026-11-10T12:00:00.12");
+        assert_eq!(
+            at("2026-11-10T12:00:00.000000001"),
+            "2026-11-10T12:00:00.000000001"
+        );
+        assert_eq!(at("0999-01-01T00:00:00"), "0999-01-01T00:00:00");
+    }
+
+    #[test]
+    fn instants_and_dates_use_their_fraction_rules() {
+        let instant: DateTime<Utc> = "2026-11-29T18:29:32.1Z".parse().unwrap();
+        assert_eq!(format_instant(instant), "2026-11-29T18:29:32.100Z");
+        assert_eq!(format_date(instant), "2026-11-29T18:29:32.100Z");
+        let micros: DateTime<Utc> = "2026-11-29T18:29:32.000001Z".parse().unwrap();
+        assert_eq!(format_instant(micros), "2026-11-29T18:29:32.000001Z");
+        assert_eq!(format_date(micros), "2026-11-29T18:29:32.000Z");
+    }
+
+    #[test]
+    fn hash_codes_wrap_and_count_utf16_units() {
+        assert_eq!(java_hash_code(""), 0);
+        assert_eq!(java_hash_code("a"), 97);
+        // Known JDK values: overflow wraps, and an emoji hashes as two surrogates.
+        assert_eq!(java_hash_code("polygenelubricants"), i32::MIN);
+        assert_eq!(java_hash_code("\u{1F600}"), 31 * 0xD83D + 0xDE00);
+    }
+
+    #[test]
+    fn pretty_output_nests_objects_and_escapes_keys() {
+        let value = serde_json::json!({"a": {"b": [ {}, []], "c\"d": null}});
+        assert_eq!(
+            to_jackson_pretty(&value),
+            "{\n  \"a\" : {\n    \"b\" : [ { }, [ ] ],\n    \"c\\\"d\" : null\n  }\n}"
+        );
+        assert_eq!(to_jackson_pretty(&serde_json::json!("x")), "\"x\"");
+    }
 }

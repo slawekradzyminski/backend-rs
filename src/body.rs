@@ -691,4 +691,297 @@ mod tests {
         assert!(local_date_time(&json!("2026-12-01"), "d").is_err());
         assert!(local_date_time(&json!(5), "d").is_err());
     }
+
+    fn content_type(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn json_content_types_are_accepted_case_insensitively_with_parameters() {
+        for accepted in [
+            "application/json",
+            "Application/JSON; charset=UTF-8",
+            "application/problem+json",
+            "application/merge-patch+json;x=1",
+        ] {
+            assert!(
+                read_object(&content_type(accepted), b"{}").is_ok(),
+                "{accepted}"
+            );
+        }
+        assert_eq!(
+            error(&content_type("application/xml"), "{}"),
+            unsupported("application/xml")
+        );
+        assert_eq!(error(&content_type("json"), "{}"), unsupported("(none)"));
+        assert_eq!(
+            error(&content_type("*/json"), "{}"),
+            ApiError::Argument("Content-Type cannot contain wildcard type '*'".into())
+        );
+        assert_eq!(
+            error(&content_type("application/*"), "{}"),
+            ApiError::Argument("Content-Type cannot contain wildcard subtype '*'".into())
+        );
+        // An empty JSON body is missing, before the body is parsed.
+        assert_eq!(error(&json_headers(), ""), missing());
+    }
+
+    #[test]
+    fn media_types_need_two_tokens() {
+        assert!(parses_as_media_type("text/plain"));
+        assert!(parses_as_media_type(" text/plain ; q=1"));
+        assert!(parses_as_media_type("*/*"));
+        for invalid in [
+            "",
+            "text",
+            "text/",
+            "/plain",
+            "te xt/plain",
+            "text/pl@in",
+            "a/b/c",
+        ] {
+            assert!(!parses_as_media_type(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped() {
+        let object = read_object(&json_headers(), b"\xEF\xBB\xBF{\"a\":1}").unwrap();
+        assert_eq!(object.fields[0].0, "a");
+        assert_eq!(
+            read_root(&json_headers(), b"\xEF\xBB\xBF\"PAID\"").unwrap(),
+            serde_json::json!("PAID")
+        );
+    }
+
+    #[test]
+    fn scalar_roots_accept_any_json_value_but_null() {
+        let headers = json_headers();
+        assert_eq!(
+            read_root(&headers, b"\"SHIPPED\"").unwrap(),
+            serde_json::json!("SHIPPED")
+        );
+        assert_eq!(read_root(&headers, b"[1]").unwrap(), serde_json::json!([1]));
+        assert_eq!(read_root(&headers, b"null").unwrap_err(), missing());
+        assert_eq!(read_root(&headers, b"").unwrap_err(), missing());
+        assert_eq!(read_root(&headers, b"nope").unwrap_err(), malformed());
+        assert_eq!(
+            read_root(&headers, br#""a\udc00""#).unwrap(),
+            serde_json::json!("a?")
+        );
+    }
+
+    #[test]
+    fn lone_surrogates_become_question_marks() {
+        let fixed = |body: &str| {
+            replace_lone_surrogates(body.as_bytes()).map(|out| String::from_utf8(out).unwrap())
+        };
+        assert_eq!(fixed(r#""ok""#), None);
+        assert_eq!(fixed(r#""😀""#), None);
+        assert_eq!(fixed(r#""\udc00""#).as_deref(), Some(r#""?""#));
+        assert_eq!(fixed(r#""\ud800A""#).as_deref(), Some(r#""?A""#));
+        assert_eq!(fixed(r#""\ud800\ud800""#).as_deref(), Some(r#""??""#));
+        // An escaped backslash is not the start of an escape.
+        assert_eq!(fixed(r#""\\ud800""#), None);
+        assert_eq!(fixed(r#""\ud8""#), None);
+    }
+
+    #[test]
+    fn integers_bind_within_the_int_range() {
+        use serde_json::json;
+        assert_eq!(integer(&json!(null), "q").unwrap(), None);
+        assert_eq!(integer(&json!(""), "q").unwrap(), None);
+        assert_eq!(integer(&json!(7), "q").unwrap(), Some(7));
+        assert_eq!(integer(&json!(i32::MIN), "q").unwrap(), Some(i32::MIN));
+        assert_eq!(
+            integer(&json!(2_147_483_648_i64), "q").unwrap_err(),
+            malformed()
+        );
+        let whole = mismatch("q", "Must be a whole number");
+        assert_eq!(integer(&json!(1.0), "q").unwrap_err(), whole);
+        assert_eq!(integer(&json!("7"), "q").unwrap_err(), whole);
+        assert_eq!(integer(&json!(true), "q").unwrap_err(), whole);
+        assert_eq!(integer(&json!([1]), "q").unwrap_err(), whole);
+        let object = read_object(&json_headers(), br#"{"z":-0,"e":1e2}"#).unwrap();
+        assert_eq!(integer(&object.fields[0].1, "z").unwrap(), Some(0));
+        assert!(integer(&object.fields[1].1, "e").is_err());
+        assert_eq!(
+            long(&json!(99_999_999_999_999_999_999_u128), "p").unwrap_err(),
+            malformed()
+        );
+    }
+
+    #[test]
+    fn date_times_take_seconds_fractions_and_a_trailing_zone() {
+        use serde_json::json;
+        let parse = |text: &str| local_date_time(&json!(text), "d");
+        assert_eq!(
+            parse("2026-12-01T10:00:30Z").unwrap().unwrap().to_string(),
+            "2026-12-01 10:00:30"
+        );
+        assert_eq!(
+            parse("2026-12-01T10:00:30.123456789")
+                .unwrap()
+                .unwrap()
+                .to_string(),
+            "2026-12-01 10:00:30.123456789"
+        );
+        assert_eq!(parse("").unwrap(), None);
+        assert_eq!(local_date_time(&json!(null), "d").unwrap(), None);
+        let invalid = mismatch("d", "Must be a valid ISO-8601 date-time");
+        for bad in [
+            "2026-12-01Z",
+            "2026-12-01 10:00",
+            "2026-13-01T10:00",
+            "2026-02-30T10:00",
+            "2026-12-01T24:00",
+            "2026-12-01T10:00+01:00",
+            "x",
+        ] {
+            assert_eq!(parse(bad).unwrap_err(), invalid, "{bad}");
+        }
+    }
+
+    #[test]
+    fn decimals_bind_from_numbers_and_trimmed_strings() {
+        use serde_json::json;
+        let text = |value: &Value| {
+            decimal(value, "price").map(|parsed| parsed.map(|decimal| decimal.to_string()))
+        };
+        assert_eq!(text(&json!(null)).unwrap(), None);
+        assert_eq!(text(&json!("   ")).unwrap(), None);
+        assert_eq!(text(&json!(" 12.50 ")).unwrap().as_deref(), Some("12.50"));
+        let object = read_object(&json_headers(), br#"{"p":1.50}"#).unwrap();
+        assert_eq!(text(&object.fields[0].1).unwrap().as_deref(), Some("1.50"));
+        let invalid = mismatch("price", "Must be a number");
+        assert_eq!(text(&json!("abc")).unwrap_err(), invalid);
+        assert_eq!(text(&json!(true)).unwrap_err(), invalid);
+        assert_eq!(text(&json!({})).unwrap_err(), invalid);
+    }
+
+    #[test]
+    fn booleans_take_jacksons_coercions() {
+        use serde_json::json;
+        let parse = |value: Value| boolean(&value, "b");
+        assert_eq!(parse(json!(true)).unwrap(), Some(true));
+        assert_eq!(parse(json!(0)).unwrap(), Some(false));
+        assert_eq!(parse(json!(2)).unwrap(), Some(true));
+        assert_eq!(parse(json!(-1)).unwrap(), Some(true));
+        assert_eq!(parse(json!("True")).unwrap(), Some(true));
+        assert_eq!(parse(json!(" FALSE ")).unwrap(), Some(false));
+        assert_eq!(parse(json!("")).unwrap(), None);
+        assert_eq!(parse(json!(null)).unwrap(), None);
+        let invalid = mismatch("b", "Must be true or false");
+        for bad in [
+            json!("tRue"),
+            json!("yes"),
+            json!(1.5),
+            json!([]),
+            json!("1"),
+        ] {
+            assert_eq!(parse(bad.clone()).unwrap_err(), invalid, "{bad}");
+        }
+        let object = read_object(&json_headers(), br#"{"z":-0}"#).unwrap();
+        assert_eq!(boolean(&object.fields[0].1, "z").unwrap(), Some(false));
+    }
+
+    #[test]
+    fn uuids_take_the_canonical_and_base64_forms() {
+        use serde_json::json;
+        let id = uuid::Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap();
+        assert_eq!(
+            parse_jackson_uuid("123E4567-E89B-12D3-A456-426614174000"),
+            Some(id)
+        );
+        assert_eq!(parse_jackson_uuid("Ej5FZ+ibEtOkVkJmFBdAAA=="), Some(id));
+        for bad in [
+            "123e4567e89b12d3a456426614174000",
+            "123e4567-e89b-12d3-a456-42661417400g",
+            "123e4567-e89b-12d3-a456_426614174000",
+            "{123e4567-e89b-12d3-a456-426614174000}",
+            "Ej5FZ+ibEtOkVkJmFBdAA===",
+            "",
+        ] {
+            assert_eq!(parse_jackson_uuid(bad), None, "{bad}");
+        }
+        assert_eq!(uuid(&json!(""), "id").unwrap(), None);
+        assert_eq!(
+            uuid(&json!(5), "id").unwrap_err(),
+            mismatch("id", "Must be a valid UUID")
+        );
+        assert_eq!(
+            uuid(&json!("123e4567-e89b-12d3-a456-426614174000"), "id").unwrap(),
+            Some(id)
+        );
+    }
+
+    #[test]
+    fn enumerations_take_names_and_ordinals() {
+        use serde_json::json;
+        let constants = ["CARD", "BLIK"];
+        let parse = |value: Value| enumeration(&value, "method", &constants);
+        assert_eq!(parse(json!("BLIK")).unwrap(), Some("BLIK"));
+        assert_eq!(parse(json!(0)).unwrap(), Some("CARD"));
+        assert_eq!(parse(json!("1")).unwrap(), Some("BLIK"));
+        assert_eq!(parse(json!(null)).unwrap(), None);
+        let invalid = mismatch("method", "Must be one of: CARD, BLIK");
+        for bad in [
+            json!(""),
+            json!("card"),
+            json!(" CARD"),
+            json!(2),
+            json!(-1),
+            json!(0.0),
+            json!("2"),
+            json!(false),
+        ] {
+            assert_eq!(parse(bad.clone()).unwrap_err(), invalid, "{bad}");
+        }
+    }
+
+    #[test]
+    fn negotiation_prefers_specific_types_and_respects_quality() {
+        let accept = |values: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(header::ACCEPT, HeaderValue::from_static(value));
+            }
+            negotiate_json(&headers)
+        };
+        assert_eq!(accept(&[]).as_deref(), Some("application/json"));
+        assert_eq!(accept(&[""]).as_deref(), Some("application/json"));
+        assert_eq!(accept(&["*/*"]).as_deref(), Some("application/json"));
+        assert_eq!(
+            accept(&["application/*"]).as_deref(),
+            Some("application/json")
+        );
+        assert_eq!(
+            accept(&["*/*, application/problem+json"]).as_deref(),
+            Some("application/problem+json")
+        );
+        assert_eq!(
+            accept(&["Application/JSON;charset=UTF-8"]).as_deref(),
+            Some("application/json;charset=UTF-8")
+        );
+        assert_eq!(
+            accept(&["application/json;q=0.5, application/vnd.a+json"]).as_deref(),
+            Some("application/vnd.a+json")
+        );
+        assert_eq!(accept(&["application/json;q=0"]), None);
+        assert_eq!(accept(&["text/html", "application/xml"]), None);
+        assert_eq!(
+            accept(&["text/html", "application/json"]).as_deref(),
+            Some("application/json")
+        );
+        assert_eq!(accept(&["garbage"]), None);
+        assert_eq!(
+            not_acceptable(),
+            ApiError::Custom(
+                StatusCode::NOT_ACCEPTABLE,
+                "The requested response media type is not available".into()
+            )
+        );
+    }
 }
