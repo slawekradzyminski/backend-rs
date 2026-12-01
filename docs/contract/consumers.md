@@ -767,8 +767,8 @@ Backend-bound locations (both app gateways):
 - Swagger UI config (`application.yml` springdoc): `urls` = OpenAPI JSON `/v3/api-docs`,
   OpenAPI YAML `/v3/api-docs.yaml`, "Warehouse service" `/warehouse/v3/api-docs`, "Payment
   service" `/payment/v3/api-docs`; primary "OpenAPI JSON"; `oauth2-redirect-url` from
-  `SWAGGER_UI_OAUTH2_REDIRECT_URL`. Docs say the dropdown also lists notification-service;
-  check the 3.25.2 `swagger-config` output before copying.
+  `SWAGGER_UI_OAUTH2_REDIRECT_URL`. 3.25.2 does not list notification-service; Rust adds
+  "Notification service" `/notification/v3/api-docs` (PORTING.md section 9).
 - gRPC is **not** behind nginx: native listener `9091` published on loopback only
   (`127.0.0.1:9091` awesome, `9092` aitesters, `14991` gate preview), reflection off in prod.
 

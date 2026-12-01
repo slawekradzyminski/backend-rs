@@ -16655,6 +16655,10 @@
       {
        "name": "Warehouse service",
        "url": "/warehouse/v3/api-docs"
+      },
+      {
+       "name": "Notification service",
+       "url": "/notification/v3/api-docs"
       }
      ],
      "urls.primaryName": "OpenAPI JSON",
