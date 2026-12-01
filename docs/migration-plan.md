@@ -38,8 +38,7 @@ both ways. JWT, refresh-token and MFA secrets are compatible.
   Update the README, docs-site, the course compatibility notes (`COMPAT_BACKEND_IMAGE`) and
   the e2e suite's README.
 - **Rust repos:** docs describe each repo as a product of its own. The Java history goes to one
-  "Origin" paragraph and `PORTING.md`. The parity harness moves to an optional tool and stops
-  being described as the reference.
+  "Origin" paragraph and `PORTING.md`. The parity harness is removed (1 December 2026).
 - **Course behaviour:** the intentional course bugs were documented in the Java repos. That
   description moves to the Rust repos.
 
@@ -53,9 +52,12 @@ both ways. JWT, refresh-token and MFA secrets are compatible.
   There is no mapping from Java test classes and no coverage target.
 - **No mutation testing.**
 - **Behaviour snapshots:**
-  - backend-rs keeps its golden replay (`scripts/parity/run.py --golden`, `tests/golden/`) while it is cheap. Re-record it when behaviour changes on purpose. Drop it once the unit tests cover the same ground.
+  - None. backend-rs's golden replay (`scripts/parity`, `tests/golden`) was removed on
+    1 December 2026: it pinned the Java answers byte for byte, flaked on ordering ties and slowed
+    CI. Its scenarios that nothing else covered (rate limits, the email retry job, the `server`
+    profile) became integration tests (`tests/rate_limits.rs`, `tests/email_retry.rs`,
+    `tests/auth.rs`).
   - The sidecars get no golden tests.
-- **Java parity comparisons stop** once Java is archived. The harness's Java mode stays in the
-  history.
+- **Java parity comparisons stopped** with the harness's removal; it stays in the git history.
 
 The Rust images keep their `-rs` names (decided 2026-12-01).

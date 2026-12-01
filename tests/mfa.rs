@@ -1,7 +1,6 @@
-//! Slice 3 end to end, in process: TOTP enrolment, the sign-in challenge with a recovery code,
+//! MFA and password reset end to end, in process: TOTP enrolment, the sign-in challenge with a recovery code,
 //! failed attempts committed before the 401, replay protection, disabling, and password reset
-//! with its email events. The parity harness (`scripts/parity/cases/20-mfa-reset-email.json`)
-//! checks the same paths byte for byte against the Java image.
+//! with its email events.
 
 mod common;
 

@@ -1,5 +1,8 @@
 # Java vs Rust: the five services compared
 
+> A snapshot taken at the swap. Since then the parity harness is gone
+> and every Rust repo has its own unit and integration suite (backend-rs: about 580 unit tests).
+
 Measured 2026-12-01 on one MacBook (arm64, Docker Desktop), one stack at a time on an otherwise
 idle machine. Java means the releases in production before the Rust swap; Rust means the ports.
 

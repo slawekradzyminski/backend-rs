@@ -28,16 +28,16 @@ writes `logs/application.log` and carries bash for the Compose `/dev/tcp` health
 ```bash
 cargo fmt --all
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked                          # starts a disposable postgres:16 in Docker
-python3 scripts/parity/run.py --golden  # every parity case against tests/golden (no Java)
-python3 scripts/parity/run.py                # side by side with the Java 3.25.2 image
+cargo test --locked     # starts a disposable Postgres in Docker
 ```
 
 ## CI and releases
 
-- `.github/workflows/ci.yml` (pull requests and `master`), three parallel jobs: fmt, clippy with
-  `-D warnings` and tests against a disposable Postgres; the golden replay of every parity case;
-  the runtime image build with `scripts/smoke/native-smoke.sh`, the Java image's smoke test.
+- `.github/workflows/ci.yml` (pull requests and `master`), two parallel jobs: fmt, clippy with
+  `-D warnings` and tests against a disposable Postgres; the runtime image build with
+  `scripts/smoke/native-smoke.sh`.
+- Behaviour that other components observe is also checked outside this repository: the
+  awesome-localstack e2e suite and the course gate run against every release.
 - `.github/workflows/publish-image.yml` (a `vX.Y.Z` tag that matches `Cargo.toml` on
   `master`): the same checks, then a multi-arch (amd64, arm64) image pushed to Docker Hub as
   `slawekradzyminski/backend-rs:<version>` and `latest`. It needs the `DOCKERHUB_USERNAME`

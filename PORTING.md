@@ -1,5 +1,9 @@
 # Porting test-secure-backend to Rust
 
+> Historical record. The parity harness and golden replay described below
+> (`scripts/parity`, `tests/golden`) were removed on 1 December 2026; they are in the git
+> history. The repository's own tests are the baseline now.
+
 `backend-rs` is a Rust port of `test-secure-backend` (Java 25, Spring Boot 4.1.2, GraalVM
 native). It reproduces what the backend's consumers observe on the wire: the frontend,
 the AI Testers API course, the e2e reference suite, and the warehouse, payment and

@@ -1,8 +1,7 @@
 //! Slice 4 end to end, in process, against a small in-process stand-in for warehouse-service's
 //! stock ledger: product creation with its `INITIAL_STOCK` command sent before the response, the
 //! version as `ETag` (304, If-Match 412), a stock change through the ledger, admin adjustments,
-//! the empty-body 404 of a delete, search errors, and the wishlist's 201/200. The parity harness
-//! (`scripts/parity/cases/30-catalog.json`) compares the same paths with the Java image.
+//! the empty-body 404 of a delete, search errors, and the wishlist's 201/200.
 
 mod common;
 

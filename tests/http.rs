@@ -1,6 +1,5 @@
 //! The request pipeline end to end (in process): health against a real database, the security
 //! headers, correlation, the firewall, routing errors and the profile-dependent JSON style.
-//! The parity harness (`scripts/parity/run.py`) checks the same cases against the Java image.
 
 mod common;
 
