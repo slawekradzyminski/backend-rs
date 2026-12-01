@@ -319,9 +319,25 @@ async fn api_docs_yaml(State(state): State<AppState>, headers: HeaderMap) -> Res
     )
 }
 
-async fn swagger_config() -> Response {
-    let value: Value = serde_json::from_str(SWAGGER_CONFIG).unwrap_or(Value::Object(Map::new()));
-    respond("application/json", crate::json::to_string(&value))
+async fn swagger_config(State(state): State<AppState>) -> Response {
+    respond(
+        "application/json",
+        swagger_config_json(&state.config.swagger_oauth2_redirect_url),
+    )
+}
+
+/// The Swagger UI configuration with this deployment's `oauth2RedirectUrl`
+/// (`SWAGGER_UI_OAUTH2_REDIRECT_URL`).
+fn swagger_config_json(oauth2_redirect_url: &str) -> String {
+    let mut value: Value =
+        serde_json::from_str(SWAGGER_CONFIG).unwrap_or(Value::Object(Map::new()));
+    if let Value::Object(map) = &mut value {
+        map.insert(
+            "oauth2RedirectUrl".into(),
+            Value::String(oauth2_redirect_url.to_owned()),
+        );
+    }
+    crate::json::to_string(&value)
 }
 
 /// The Swagger UI files the image serves under `/swagger-ui/`.
@@ -651,8 +667,14 @@ mod tests {
             response.headers()[header::LOCATION],
             "/swagger-ui/index.html"
         );
-        let config = swagger_config().await;
-        assert_eq!(config.headers()[header::CONTENT_TYPE], "application/json");
+    }
+
+    #[test]
+    fn the_swagger_config_carries_the_configured_oauth2_redirect_url() {
+        let url = "https://awesome.byst.re/swagger-ui/oauth2-redirect.html";
+        let config: Value = serde_json::from_str(&swagger_config_json(url)).unwrap();
+        assert_eq!(config["oauth2RedirectUrl"], url);
+        assert_eq!(config["configUrl"], "/v3/api-docs/swagger-config");
     }
 
     #[test]
