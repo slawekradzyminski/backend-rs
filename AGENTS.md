@@ -27,8 +27,8 @@ cargo test --locked
 - Integration tests start a disposable `postgres:16.14-bookworm` container (pinned by digest) through `docker` (or use
   `TEST_DATABASE_URL`). Without Docker they are skipped with a message.
 - Silence a lint with `#[expect(lint, reason = "...")]`; `#[allow]` only for generated code.
-- When the Dockerfile, migrations or runtime config change, also build the image and run the
-  Java repo's `scripts/native-smoke.sh` against it (see `PORTING.md` section 10).
+- When the Dockerfile, migrations or runtime config change, also build the image and run
+  `scripts/smoke/native-smoke.sh <image>` (the Java repo's v3.25.2 smoke test; CI runs it too).
 
 ## Reading the Java original
 

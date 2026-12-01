@@ -33,7 +33,5 @@ jobs:
         run: cargo test --locked
       - name: Build runtime image
         run: docker build --tag backend-rs:ci .
-      # TODO(slice 14): enable once the Rust image passes the Java repo's smoke script
-      # (test-secure-backend scripts/native-smoke.sh, copied into scripts/ by then).
-      # - name: Smoke the image
-      #   run: ./scripts/native-smoke.sh backend-rs:ci
+      - name: Smoke the image (the Java image's contract, test-secure-backend v3.25.2)
+        run: ./scripts/smoke/native-smoke.sh backend-rs:ci

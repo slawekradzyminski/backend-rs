@@ -2,10 +2,12 @@
 
 A Rust port of the Awesome Testing backend (`test-secure-backend`, Java 25 / Spring Boot 4.1,
 tag `v3.25.2`). It aims to be a drop-in replacement for the `slawekradzyminski/backend` image:
-same paths, status codes, headers, JSON bytes, database schema and Flyway history.
+same paths, status codes, headers, JSON values, database schema and Flyway history
+(deliberate differences, such as compact JSON in every profile, are listed in `PORTING.md` §9).
 
 - `PORTING.md`: index, slice plan and verification results.
 - `docs/contract/`: the observable contract of the Java backend.
+- `docs/java-vs-rust.md`: size, image, memory, CPU and latency against the Java services.
 - `AGENTS.md`: conventions and the checks to run.
 
 ## Run
@@ -29,3 +31,13 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked                          # starts a disposable postgres:16 in Docker
 python3 scripts/parity/run.py                # side by side with the Java 3.25.2 image
 ```
+
+## CI and releases
+
+- `.github/workflows/ci.yml` (pull requests and `master`): fmt, clippy with `-D warnings`,
+  tests against a disposable Postgres, the runtime image build and
+  `scripts/smoke/native-smoke.sh`, the Java image's smoke test, run against it.
+- `.github/workflows/publish-image.yml` (a `vX.Y.Z` tag that matches `Cargo.toml` on
+  `master`): the same checks, then a multi-arch (amd64, arm64) image pushed to Docker Hub as
+  `slawekradzyminski/backend-rs:<version>` and `latest`. It needs the `DOCKERHUB_USERNAME`
+  and `DOCKERHUB_TOKEN` repository secrets.
