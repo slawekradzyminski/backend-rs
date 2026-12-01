@@ -1,10 +1,16 @@
 name: CI
 
+# Two parallel jobs: the Rust checks (fmt, clippy, tests) and the runtime image (built with a
+# BuildKit cache shared with publish-image.yml, then held to the Java image's smoke test).
+
 on:
   pull_request:
   workflow_call:
   push:
     branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
 
 permissions:
   contents: read
@@ -15,9 +21,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI builds once from scratch: incremental artefacts only cost cache space.
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  verify:
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -25,13 +33,31 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install  # reads rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Pull requests read the cache master writes; only master saves it.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test (unit and integration, Postgres in Docker)
         run: cargo test --locked
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-buildx-action@v4.4.1
       - name: Build runtime image
-        run: docker build --tag backend-rs:ci .
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: backend-rs:ci
+          load: true
+          # Same scope as publish-image.yml's amd64 build, so a release reuses these layers.
+          cache-from: type=gha,scope=linux/amd64
+          cache-to: ${{ github.event_name == 'pull_request' && '' || 'type=gha,mode=max,scope=linux/amd64' }}
       - name: Smoke the image (the Java image's contract, test-secure-backend v3.25.2)
         run: ./scripts/smoke/native-smoke.sh backend-rs:ci

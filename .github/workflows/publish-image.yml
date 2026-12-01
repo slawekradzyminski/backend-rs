@@ -1,8 +1,9 @@
 name: Publish container image
 
-# On a vX.Y.Z tag: run the full CI (checks, tests, container contract), build the
-# image natively on amd64 and arm64 runners, and publish one multi-arch manifest
-# to Docker Hub as <version> (and latest for plain releases).
+# On a vX.Y.Z tag: make sure CI passed for the commit (reusing a successful CI run on master,
+# else running it), build the image natively on amd64 and arm64 runners (the amd64 build
+# reuses CI's BuildKit cache), and publish one multi-arch manifest to Docker Hub as <version>
+# (and latest for plain releases).
 
 on:
   push:
@@ -11,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # the CI-run lookup
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -24,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       value: ${{ steps.version.outputs.value }}
+      verified: ${{ steps.verified.outputs.value }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -45,6 +48,15 @@ jobs:
             *) echo "Tag $REF_NAME does not match Cargo.toml version $CARGO_VERSION" >&2; exit 1 ;;
           esac
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Find a successful CI run of this commit
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=success&per_page=1" --jq '.total_count')
+          if [ "${runs:-0}" -gt 0 ]; then echo "value=true" >> "$GITHUB_OUTPUT"; else echo "value=false" >> "$GITHUB_OUTPUT"; fi
+          echo "CI already passed for ${SHA}: $([ "${runs:-0}" -gt 0 ] && echo yes || echo no)"
       - name: Validate publishing credentials
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -57,10 +69,15 @@ jobs:
 
   verify:
     needs: version
+    if: needs.version.outputs.verified != 'true'
     uses: ./.github/workflows/ci.yml
 
   build:
     needs: [version, verify]
+    # Runs when CI passed here or had already passed for the commit (verify skipped).
+    if: >-
+      !cancelled() && needs.version.result == 'success'
+      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     strategy:
       matrix:
         include:
@@ -103,6 +120,7 @@ jobs:
 
   manifest:
     needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8.0.2
