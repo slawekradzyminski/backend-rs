@@ -340,6 +340,8 @@ pub struct ServiceTokens {
     pub notification: Secret,
     /// llm-service (`LLM_SERVICE_TOKEN`): `/internal/v1/llm/**` and the traffic records.
     pub llm: Secret,
+    /// delivery-service (`DELIVERY_SERVICE_TOKEN`): the JWK set, the event feed and order details.
+    pub delivery: Secret,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -794,6 +796,7 @@ impl Config {
                 payment: p.string("PAYMENT_SERVICE_TOKEN", "")?.into(),
                 notification: p.string("NOTIFICATION_SERVICE_TOKEN", "")?.into(),
                 llm: p.string("LLM_SERVICE_TOKEN", "")?.into(),
+                delivery: p.string("DELIVERY_SERVICE_TOKEN", "")?.into(),
             },
             payment_webhook_secret: p.string("PAYMENT_WEBHOOK_SECRET", "")?.into(),
             events: EventsConfig {

@@ -91,8 +91,10 @@ a product a cart references is `409 Product is referenced by existing data`.
 - **Traffic capture** stores header names in their conventional spelling and the compact JSON
   the client received; the live feed offers the SockJS WebSocket transport (and the raw
   WebSocket), which every supported browser uses.
-- **Swagger UI** lists the backend, payment, warehouse and notification
+- **Swagger UI** lists the backend, payment, warehouse, notification and delivery
   service documents.
+- **delivery-service** (`DELIVERY_SERVICE_TOKEN`; blank turns it off) reads the JWK set, the
+  event feed and `GET /internal/v1/orders/{id}`; it cannot call the other internal endpoints.
 - **llm-service** (`LLM_SERVICE_TOKEN`; blank turns it off) serves `/api/v1/ollama/*` behind
   the gateway and reads through `/internal/v1/llm/*`: token introspection (this backend's
   `JwtTokenFilter` decision, so revocation and the deleted-user 500 stay exact), the effective

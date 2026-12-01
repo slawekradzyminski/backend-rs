@@ -650,6 +650,7 @@ mod tests {
                 ("Payment service", "/payment/v3/api-docs"),
                 ("Warehouse service", "/warehouse/v3/api-docs"),
                 ("Notification service", "/notification/v3/api-docs"),
+                ("Delivery service", "/delivery/v3/api-docs"),
             ]
         );
         assert_eq!(config["urls.primaryName"], "Backend");

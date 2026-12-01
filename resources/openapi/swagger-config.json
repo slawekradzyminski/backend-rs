@@ -13,6 +13,9 @@
   }, {
     "url" : "/notification/v3/api-docs",
     "name" : "Notification service"
+  }, {
+    "url" : "/delivery/v3/api-docs",
+    "name" : "Delivery service"
   } ],
   "urls.primaryName" : "Backend",
   "validatorUrl" : ""
