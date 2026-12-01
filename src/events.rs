@@ -794,8 +794,8 @@ mod tests {
 
     #[test]
     fn event_types_are_trimmed_deduplicated_and_kept_in_order() {
-        assert!(parse_types(None).unwrap().is_empty());
-        assert!(parse_types(Some("")).unwrap().is_empty());
+        assert_eq!(parse_types(None).unwrap(), Vec::<String>::new());
+        assert_eq!(parse_types(Some("")).unwrap(), Vec::<String>::new());
         assert_eq!(
             parse_types(Some(" shipment.shipped ,order.created,shipment.shipped")).unwrap(),
             vec!["shipment.shipped".to_owned(), "order.created".to_owned()]

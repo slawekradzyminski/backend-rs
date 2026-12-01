@@ -418,10 +418,9 @@ mod tests {
         assert_eq!(q.values("flag"), vec![""]);
         assert_eq!(q.string("x").as_deref(), Some("1=2"));
         assert_eq!(q.string("nothing"), None);
-        assert!(
-            Query::of(&"/x".parse::<Uri>().unwrap())
-                .values("a")
-                .is_empty()
+        assert_eq!(
+            Query::of(&"/x".parse::<Uri>().unwrap()).values("a"),
+            Vec::<&str>::new()
         );
         // An undecodable value is kept as sent.
         assert_eq!(query("bad=%zz").string("bad").as_deref(), Some("%zz"));

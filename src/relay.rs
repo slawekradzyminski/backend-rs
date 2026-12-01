@@ -432,3 +432,77 @@ impl Relay {
 pub(crate) fn start(state: &AppState) {
     state.relay.start();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relay() -> Relay {
+        let config =
+            Config::from_vars([("SPRING_PROFILES_ACTIVE".to_owned(), "local".to_owned())].into())
+                .unwrap();
+        let pool = PgPool::connect_lazy("postgres://user:pass@127.0.0.1:1/none").unwrap();
+        Relay::new(&config, pool)
+    }
+
+    fn pending(trace_id: Option<&str>, span_id: Option<&str>) -> Pending {
+        Pending {
+            sequence: 1,
+            event_id: uuid::Uuid::nil(),
+            kind: "order.paid".into(),
+            order_id: Some(1),
+            request_id: None,
+            trace_id: trace_id.map(str::to_owned),
+            span_id: span_id.map(str::to_owned),
+            recorded_at: Utc::now(),
+            body: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn stored_traceparents_need_both_ids_at_full_length() {
+        let trace = "0af7651916cd43dd8448eb211c80319c";
+        let span = "b7ad6b7169203331";
+        assert_eq!(
+            Relay::stored_traceparent(&pending(Some(trace), Some(span))).as_deref(),
+            Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+        );
+        assert_eq!(Relay::stored_traceparent(&pending(Some(trace), None)), None);
+        assert_eq!(Relay::stored_traceparent(&pending(None, Some(span))), None);
+        assert_eq!(
+            Relay::stored_traceparent(&pending(Some(&trace[1..]), Some(span))),
+            None
+        );
+        assert_eq!(
+            Relay::stored_traceparent(&pending(Some(trace), Some("abc"))),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failures_back_off_exponentially_up_to_thirty_seconds() {
+        let relay = relay();
+        let mut delays = Vec::new();
+        for _ in 0..7 {
+            relay.fail("broker", "refused").await;
+            delays.push(relay.backoff.lock().await.delay.as_secs());
+        }
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+        assert_eq!(relay.failures.load(Ordering::Relaxed), 7);
+        assert!(relay.backoff.lock().await.failing);
+        relay.recover().await;
+        let backoff = relay.backoff.lock().await;
+        assert!(!backoff.failing);
+        assert!(backoff.delay.is_zero());
+        assert!(backoff.next_attempt.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_during_the_backoff_does_nothing() {
+        let relay = relay();
+        relay.fail("database", "down").await;
+        // Within the one-second backoff the relay neither loads nor counts another failure.
+        assert_eq!(relay.relay().await, 0);
+        assert_eq!(relay.failures.load(Ordering::Relaxed), 1);
+    }
+}

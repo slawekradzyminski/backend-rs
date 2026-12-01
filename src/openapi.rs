@@ -529,4 +529,129 @@ mod tests {
             assert_eq!(json_document(variant), json, "{name}.json");
         }
     }
+
+    #[test]
+    fn the_yaml_helpers_find_blocks_by_indentation() {
+        let lines: Vec<String> = [
+            "paths:",
+            "  /a:",
+            "    get:",
+            "      parameters:",
+            "        - name: X",
+            "          required: false",
+            "        - name: Y",
+            "          required: false",
+            "",
+            "  /b:",
+            "    post: {}",
+            "components:",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+        assert_eq!(indent("    x"), 4);
+        assert_eq!(indent("x"), 0);
+        assert_eq!(block_end(&lines, 1), 9);
+        assert_eq!(block_end(&lines, 0), 11);
+        assert_eq!(path_blocks(&lines, |name| name == "/a"), vec![(1, 9)]);
+        assert_eq!(path_blocks(&lines, |name| name.starts_with('/')).len(), 2);
+        let mut edited = lines.clone();
+        set_required(&mut edited, (1, 9), "X", true);
+        assert_eq!(edited[5], "          required: true");
+        assert_eq!(edited[7], "          required: false");
+    }
+
+    #[test]
+    fn the_json_document_keeps_the_server_placeholder() {
+        let text = serde_json::to_string(&json_document(ALL)).unwrap();
+        assert_eq!(text.matches(SERVER_PLACEHOLDER).count(), 1);
+        assert_eq!(yaml_document(ALL).matches(SERVER_PLACEHOLDER).count(), 1);
+    }
+
+    #[test]
+    fn the_outbox_key_variant_requires_the_header() {
+        let document = json_document(Variant {
+            outbox_key: true,
+            ..ALL
+        });
+        for operation in document["paths"][OUTBOX_PATH].as_object().unwrap().values() {
+            let security = &operation["security"];
+            assert_eq!(
+                security,
+                &serde_json::json!([{"bearerAuth": [], "localOutboxKey": []}])
+            );
+            if let Some(parameters) = operation["parameters"].as_array() {
+                for parameter in parameters {
+                    if parameter["name"] == OUTBOX_KEY_HEADER {
+                        assert_eq!(parameter["required"], true);
+                    }
+                }
+            }
+        }
+        // Without the outbox there is nothing to protect.
+        let without = json_document(Variant {
+            outbox: false,
+            outbox_key: true,
+            ..ALL
+        });
+        assert!(without["paths"].get(OUTBOX_PATH).is_none());
+    }
+
+    #[test]
+    fn swagger_assets_are_known_by_name() {
+        let (bytes, content_type, dated) = asset("index.html").unwrap();
+        assert_ne!(bytes.len(), 0);
+        assert_eq!(content_type, "text/html");
+        assert!(!dated);
+        assert_eq!(asset("swagger-ui.css").unwrap().1, "text/css");
+        assert!(asset("swagger-ui.css").unwrap().2);
+        assert_eq!(asset("favicon-16x16.png").unwrap().1, "image/png");
+        assert!(asset("missing.js").is_none());
+        assert!(asset("../index.html").is_none());
+        assert!(asset("INDEX.HTML").is_none());
+    }
+
+    async fn swagger(file: &str) -> Response {
+        swagger_ui(Path(file.to_owned())).await
+    }
+
+    #[tokio::test]
+    async fn swagger_files_carry_cache_headers_and_unknown_files_404() {
+        let index = swagger("index.html").await;
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(index.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(index.headers()[header::ACCEPT_RANGES], "bytes");
+        let css = swagger("swagger-ui.css").await;
+        assert_eq!(css.headers()[header::LAST_MODIFIED], ASSETS_MODIFIED);
+        assert!(css.headers().get(header::CACHE_CONTROL).is_none());
+        let missing = swagger("missing.exe").await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            missing.headers()[header::CONTENT_DISPOSITION],
+            "inline;filename=f.txt"
+        );
+        for safe in ["missing.JSON", "missing.png", "missing"] {
+            let response = swagger(safe).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert!(
+                response
+                    .headers()
+                    .get(header::CONTENT_DISPOSITION)
+                    .is_none(),
+                "{safe}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ui_redirect_points_at_the_index() {
+        let response = swagger_ui_redirect().await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/swagger-ui/index.html"
+        );
+        let config = swagger_config().await;
+        assert_eq!(config.headers()[header::CONTENT_TYPE], "application/json");
+    }
 }
