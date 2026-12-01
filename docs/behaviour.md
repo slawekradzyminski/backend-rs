@@ -1,7 +1,7 @@
 # Behaviour clients rely on
 
 The backend serves the Awesome Testing frontend, the AI Testers API course, the e2e reference
-suite and the warehouse, payment and notification services. This page lists the behaviour
+suite and the warehouse, payment, notification, delivery and llm services. This page lists the behaviour
 those consumers depend on and the decisions behind it. The code and its tests are the detailed
 reference; the e2e suite and the course gate check it from the outside before every release.
 
@@ -23,7 +23,8 @@ use them. Do not rename them:
   never edit a script, add a new version.
 - **Actuator**: `/actuator/health`, `/actuator/prometheus` and the
   `application/vnd.spring-boot.actuator.v3+json` media type. Metric names, labels and help
-  texts are what the Grafana dashboards query.
+  texts stay stable for any scraper, although production runs no metrics stack (a heartbeat
+  and a watchdog watch it instead).
 - **Wire formats**: JSON field names and order, error bodies, status codes, date formats
   (local date-times without offset, trailing zero fractions dropped), decimals with their
   scale (`40.00`), the GraphQL error texts and classifications, the gRPC status descriptions.
@@ -92,15 +93,42 @@ a product a cart references is `409 Product is referenced by existing data`.
   the client received; the live feed offers the SockJS WebSocket transport (and the raw
   WebSocket), which every supported browser uses.
 - **Swagger UI** lists the backend, payment, warehouse, notification and delivery
-  service documents.
+  service documents, with this deployment's `oauth2RedirectUrl` from
+  `SWAGGER_UI_OAUTH2_REDIRECT_URL` (one per site). `/v3/api-docs.yaml` is still served but
+  not listed.
 - **delivery-service** (`DELIVERY_SERVICE_TOKEN`; blank turns it off) reads the JWK set, the
-  event feed and `GET /internal/v1/orders/{id}`; it cannot call the other internal endpoints.
+  event feed and `GET /internal/v1/orders/{id}`; it cannot call the other internal endpoints
+  and never writes to this backend.
 - **llm-service** (`LLM_SERVICE_TOKEN`; blank turns it off) serves `/api/v1/ollama/*` behind
   the gateway and reads through `/internal/v1/llm/*`: token introspection (this backend's
   `JwtTokenFilter` decision, so revocation and the deleted-user 500 stay exact), the effective
   system prompts, and the products its tool functions show. It sends the traffic record of each
   exchange to `POST /internal/v1/traffic/records`, which stores it as if captured here. The
   backend's own Ollama endpoints stay mapped for stacks without llm-service.
+
+## Internal API
+
+`/internal/v1/*` is for the stack's services only; the gateway answers 404 for `/internal/`.
+Each caller sends its own token in `X-Service-Token`. A path accepts only the callers listed
+for it: 404 `Not found` when none of them has a token configured, 401 `Invalid service token`
+for a missing or wrong one.
+
+| Path | Callers |
+| --- | --- |
+| `/internal/v1/jwks.json` | warehouse, payment, notification, delivery |
+| `/internal/v1/events` (the commerce event feed) | warehouse, payment, notification, delivery |
+| `/internal/v1/orders/{id}` (GET) | warehouse, payment, delivery |
+| `/internal/v1/orders/{id}/payment` | payment |
+| `/internal/v1/webhooks/export` | notification |
+| `/internal/v1/inventory/levels`, `/inventory/export`, `/orders/by-reservation/{id}` | warehouse |
+| `POST /internal/v1/llm/introspect`, `GET /internal/v1/llm/prompts`, `/llm/products`, `/llm/products/{id}`, `/llm/product-summaries` | llm |
+| `POST /internal/v1/traffic/records` | llm |
+| any other `/internal/v1/*` path | warehouse |
+
+The tokens are `WAREHOUSE_SERVICE_TOKEN`, `PAYMENT_SERVICE_TOKEN`,
+`NOTIFICATION_SERVICE_TOKEN`, `DELIVERY_SERVICE_TOKEN` and `LLM_SERVICE_TOKEN`. In the other
+direction the backend calls warehouse-service for every stock command with
+`BACKEND_SERVICE_TOKEN`.
 - **Unordered lists**: `GET /api/v1/users`, a cart's items and the items inside a page of
   orders have no `ORDER BY`; clients must not depend on their order.
 - **Connection pool**: at most 10 connections, opened on demand; a request waits at most 5 s

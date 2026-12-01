@@ -40,7 +40,7 @@ cargo test --locked
 ## Environments: hard rules
 
 - Never send requests to, or `docker exec` into, the user's running stacks: containers named
-  `awesome-light-*`, `awesome-*` not created by you, host ports 8081, 4001-4005, 11434, 5432,
+  `awesome-light-*`, `awesome-*` not created by you, host ports 8081, 4001-4007, 11434, 14001-14002, 5432,
   19001-19005. Never contact production (`awesome.byst.re`, `aitesters.byst.re`).
 - Everything you start uses its own Compose project name or container name prefix `backend-rs-`
   and host ports in 20000-20999. Stop and remove what you start when you are done.
