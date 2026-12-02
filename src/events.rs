@@ -334,8 +334,8 @@ pub(crate) async fn exists(conn: &mut PgConnection, event_id: Uuid) -> DomainRes
 
 #[must_use]
 pub(crate) fn truncate_millis(instant: DateTime<Utc>) -> DateTime<Utc> {
-    let micros = instant.timestamp_subsec_micros() % 1000;
-    instant - chrono::Duration::microseconds(i64::from(micros))
+    let below_millis = instant.timestamp_subsec_nanos() % 1_000_000;
+    instant - chrono::Duration::nanoseconds(i64::from(below_millis))
 }
 
 /// `UtcMillis.format`: `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'`.
@@ -758,8 +758,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: truncate_millis drops only whole microseconds, so a clock with \
-                nanoseconds (Linux) keeps them and webhook createdAt prints 9 fraction digits"]
     fn nanoseconds_are_cut_too() {
         let instant: DateTime<Utc> = "2026-11-14T10:30:00.123456789Z".parse().unwrap();
         assert_eq!(
