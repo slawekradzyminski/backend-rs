@@ -198,20 +198,24 @@ fn parse_long_id(text: &str) -> Option<i64> {
     if text.is_empty() {
         return Some(0);
     }
-    let (negative, digits) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix('+').unwrap_or(&text)),
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.strip_prefix('+').unwrap_or(&text)),
     };
-    let value = if let Some(hex) = digits
+    let (radix, digits) = match digits
         .strip_prefix("0x")
         .or_else(|| digits.strip_prefix("0X"))
         .or_else(|| digits.strip_prefix('#'))
     {
-        i64::from_str_radix(hex, 16).ok()?
-    } else {
-        digits.parse::<i64>().ok()?
+        Some(hex) => (16, hex),
+        None => (10, digits),
     };
-    Some(if negative { -value } else { value })
+    // One sign only, and in front: the parsers below would take a second one.
+    if digits.is_empty() || digits.starts_with(['+', '-']) {
+        return None;
+    }
+    // The sign goes back on the digits so that i64::MIN parses.
+    i64::from_str_radix(&format!("{sign}{digits}"), radix).ok()
 }
 
 /// An `Int` argument; a variable without a value leaves the argument's default
@@ -984,8 +988,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: parse_long_id accepts a second sign (`--5` is 5, `0x+1` is 1) and \
-                refuses Long.MIN_VALUE, unlike NumberUtils.parseNumber"]
     fn ids_refuse_misplaced_signs_and_take_the_minimum() {
         assert_eq!(parse_long_id("--5"), None);
         assert_eq!(parse_long_id("0x+1"), None);

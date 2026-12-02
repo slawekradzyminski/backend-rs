@@ -85,7 +85,7 @@ fn required(template: &str) -> Option<&'static [&'static str]> {
 
 /// `String.isBlank`.
 fn blank(value: Option<&str>) -> bool {
-    value.is_none_or(|text| text.chars().all(char::is_whitespace))
+    value.is_none_or(crate::validation::is_blank)
 }
 
 /// `CustomerEmailRenderer.validate`.
@@ -797,8 +797,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: blank() uses Unicode whitespace, so a no-break space counts as \
-                blank, while validation::is_blank keeps it"]
     fn a_no_break_space_is_not_blank() {
         assert!(validate("ORDER_DELIVERED", &props(&[("orderId", "\u{00A0}")])).is_ok());
     }

@@ -90,7 +90,10 @@ fn verify(secret: &str, header: Option<&str>, raw_body: &str, now: i64) -> bool 
             presented.as_slice(),
         ));
     }
-    matched && (now - timestamp).abs() <= TOLERANCE_SECONDS
+    matched
+        && now
+            .checked_sub(timestamp)
+            .is_some_and(|age| age.unsigned_abs() <= TOLERANCE_SECONDS.unsigned_abs())
 }
 
 /// `Long.parseLong`.
@@ -945,7 +948,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: (now - t).abs() overflows (a panic in debug builds) for a signed t near i64::MIN"]
     fn extreme_timestamps_are_rejected_without_overflow() {
         let header = sign("s", i64::MIN, "{}");
         assert!(!verify("s", Some(&header), "{}", 1000));

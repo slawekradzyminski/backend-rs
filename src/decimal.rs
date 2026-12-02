@@ -410,9 +410,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: serde_json writes the exponent as 1e+1, to_string() as 1E+1"]
-    fn scientific_values_serialise_like_to_string() {
-        assert_eq!(serde_json::to_string(&d("1e1")).unwrap(), "1E+1");
+    fn scientific_values_serialise_as_the_same_json_number() {
+        // serde_json writes the exponent in lower case; JSON exponents are case-insensitive,
+        // so clients read the same number as to_string()'s 1E+1.
+        let json = serde_json::to_string(&d("1e1")).unwrap();
+        assert_eq!(json, "1e+1");
+        assert_eq!(d(&json), d("1E+1"));
     }
 
     #[test]

@@ -174,14 +174,7 @@ pub(crate) struct UserResponse {
 pub(crate) fn mask_email(email: &str) -> String {
     match email.rfind('@') {
         Some(at) if at > 0 => {
-            let first = email.chars().next().map_or_default(String::from);
-            // The first UTF-16 unit is kept; a supplementary first character is split.
-            let first = if first.chars().next().is_some_and(|c| c.len_utf16() > 1) {
-                "\u{FFFD}".to_owned()
-            } else {
-                first
-            };
-            format!("{first}***{}", &email[at..])
+            format!("{}***{}", first_utf16_unit(email), &email[at..])
         }
         _ => "***".to_owned(),
     }
@@ -271,10 +264,19 @@ pub(crate) struct EmailEvent {
 pub(crate) fn mask_recipient(email: &str) -> String {
     match email.find('@') {
         Some(at) if at > 0 => {
-            let first = email.chars().next().map_or_default(String::from);
-            format!("{first}***{}", &email[at..])
+            format!("{}***{}", first_utf16_unit(email), &email[at..])
         }
         _ => "***".to_owned(),
+    }
+}
+
+/// The first character, or U+FFFD when it needs two UTF-16 units (only the first unit is kept,
+/// and half a surrogate pair is not text).
+fn first_utf16_unit(email: &str) -> String {
+    match email.chars().next() {
+        Some(c) if c.len_utf16() > 1 => "\u{FFFD}".to_owned(),
+        Some(c) => c.to_string(),
+        None => String::new(),
     }
 }
 
@@ -503,7 +505,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "possible bug: mask_recipient keeps a supplementary first character whole; mask_email does not"]
     fn recipients_mask_supplementary_characters_like_emails() {
         assert_eq!(mask_recipient("😀x@x.pl"), mask_email("😀x@x.pl"));
     }
