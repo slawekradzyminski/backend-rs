@@ -178,9 +178,14 @@ pub(crate) async fn summary(conn: &mut PgConnection, username: &str) -> DomainRe
             })
             .collect(),
         total_price: subtotal,
-        total_items: items
-            .iter()
-            .fold(0i32, |total, item| total.wrapping_add(item.quantity)),
+        // Bug mode B09.
+        total_items: if crate::bugs::on(crate::bugs::Bug::B09) {
+            i32::try_from(items.len()).unwrap_or(i32::MAX)
+        } else {
+            items
+                .iter()
+                .fold(0i32, |total, item| total.wrapping_add(item.quantity))
+        },
         coupon_code: None,
         coupon_valid: None,
         coupon_message: None,
@@ -354,6 +359,12 @@ pub(crate) async fn add_item(
     .await?;
     // The addition wraps, and the stock check then refuses the negative quantity.
     let new_quantity = line.map_or(quantity, |(_, current)| current.wrapping_add(quantity));
+    // Bug mode B08.
+    let new_quantity = if crate::bugs::on(crate::bugs::Bug::B08) {
+        quantity
+    } else {
+        new_quantity
+    };
     if new_quantity < 0 || new_quantity > stock {
         return Err(insufficient_stock(product_id));
     }

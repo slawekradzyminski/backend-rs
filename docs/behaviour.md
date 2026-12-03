@@ -96,6 +96,10 @@ a product a cart references is `409 Product is referenced by existing data`.
   service documents, with this deployment's `oauth2RedirectUrl` from
   `SWAGGER_UI_OAUTH2_REDIRECT_URL` (one per site). `/v3/api-docs.yaml` is still served but
   not listed.
+- **Bug mode** (`APP_BUG_MODE`, off by default) plants defects for manual-testing training
+  (`src/bugs.rs`; the trainer's answer key lists them). Start-up refuses it with
+  `APP_DEPLOYMENT=production` or the `server` or `aitesters` profile, and logs a warning when it
+  is on. Off, behaviour is unchanged.
 - **delivery-service** (`DELIVERY_SERVICE_TOKEN`; blank turns it off) reads the JWK set, the
   event feed and `GET /internal/v1/orders/{id}`; it cannot call the other internal endpoints
   and never writes to this backend.

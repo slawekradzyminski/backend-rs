@@ -3,6 +3,7 @@
 
 pub(crate) mod actuator;
 pub(crate) mod body;
+pub mod bugs;
 pub(crate) mod cart;
 pub(crate) mod catalog;
 pub mod config;

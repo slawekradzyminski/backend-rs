@@ -59,6 +59,10 @@ impl Reason {
 
 /// `OrderStatus.canMoveTo`: forward only, DELIVERED and CANCELLED are terminal.
 fn can_move(from: &str, to: &str) -> bool {
+    // Bug mode B07.
+    if crate::bugs::on(crate::bugs::Bug::B07) && from == "DELIVERED" && to == "SHIPPED" {
+        return true;
+    }
     match from {
         "PENDING" => to != "PENDING",
         "PAID" => matches!(to, "SHIPPED" | "DELIVERED" | "CANCELLED"),
@@ -575,6 +579,17 @@ pub(crate) fn start_expiry_job(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b07_allows_delivered_back_to_shipped() {
+        assert!(!can_move("DELIVERED", "SHIPPED"));
+        crate::bugs::with_mode(true, || {
+            assert!(can_move("DELIVERED", "SHIPPED"));
+            assert!(!can_move("DELIVERED", "PAID"));
+            assert!(!can_move("SHIPPED", "PAID"));
+            assert!(!can_move("CANCELLED", "SHIPPED"));
+        });
+    }
 
     #[test]
     fn statuses_only_move_forward() {

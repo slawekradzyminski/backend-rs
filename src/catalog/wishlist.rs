@@ -96,12 +96,16 @@ async fn list(
 ) -> ApiResult<Response> {
     let username = caller(&principal)?.username.clone();
     let mut conn = state.pool.acquire().await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{ITEM_SQL} WHERE w.username = $1 ORDER BY w.created_at DESC, w.id DESC"
-    )))
-    .bind(&username)
-    .fetch_all(&mut *conn)
-    .await?;
+    // Bug mode B14.
+    let sql = if crate::bugs::on(crate::bugs::Bug::B14) {
+        format!("{ITEM_SQL} WHERE w.username = $1 ORDER BY w.created_at ASC, w.id ASC")
+    } else {
+        format!("{ITEM_SQL} WHERE w.username = $1 ORDER BY w.created_at DESC, w.id DESC")
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(&username)
+        .fetch_all(&mut *conn)
+        .await?;
     let items = rows.iter().map(item_of).collect::<Result<Vec<_>, _>>()?;
     json(&headers, &items)
 }

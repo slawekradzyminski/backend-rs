@@ -101,6 +101,12 @@ pub(crate) fn discount(kind: &str, value: Decimal, subtotal: Decimal) -> Decimal
     if subtotal <= Decimal::ZERO {
         return money::zero_cents();
     }
+    // Bug mode B05.
+    if crate::bugs::on(crate::bugs::Bug::B05) && kind == "PERCENTAGE" {
+        let raw = (subtotal * value / Decimal::ONE_HUNDRED)
+            .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
+        return money::set_scale(raw.min(subtotal), 2);
+    }
     let raw = if kind == "PERCENTAGE" {
         money::divide(subtotal * value, Decimal::ONE_HUNDRED, 2)
     } else {
@@ -122,6 +128,14 @@ pub(crate) async fn evaluate(
     }
     if coupon.valid_from.is_some_and(|from| now < from) {
         return Ok(Some(DomainError::Invalid("Coupon is not valid yet".into())));
+    }
+    // Bug mode B06.
+    if crate::bugs::on(crate::bugs::Bug::B06)
+        && coupon
+            .valid_until
+            .is_some_and(|until| now + chrono::Duration::hours(1) > until)
+    {
+        return Ok(Some(DomainError::Invalid("Coupon has expired".into())));
     }
     if coupon.valid_until.is_some_and(|until| now > until) {
         return Ok(Some(DomainError::Invalid("Coupon has expired".into())));
@@ -735,6 +749,29 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b05_rounds_percentages_down() {
+        assert_eq!(
+            discount("PERCENTAGE", d("15"), d("33.33")).to_string(),
+            "5.00"
+        );
+        crate::bugs::with_mode(true, || {
+            assert_eq!(
+                discount("PERCENTAGE", d("15"), d("33.33")).to_string(),
+                "4.99"
+            );
+            assert_eq!(
+                discount("PERCENTAGE", d("10.00"), d("99.99")).to_string(),
+                "9.99"
+            );
+            assert_eq!(
+                discount("FIXED_AMOUNT", d("5"), d("20.00")).to_string(),
+                "5.00"
+            );
+            assert_eq!(discount("PERCENTAGE", d("10"), d("0")).to_string(), "0.00");
+        });
+    }
 
     fn d(text: &str) -> Decimal {
         text.parse().unwrap()
