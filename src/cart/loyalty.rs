@@ -57,6 +57,10 @@ pub(crate) fn points_for(amount: Decimal) -> i64 {
 /// `LoyaltyPoints.tierFor`.
 #[must_use]
 fn tier_for(lifetime_earned: i64) -> &'static str {
+    // Bug mode B01.
+    if crate::bugs::on(crate::bugs::Bug::B01) && lifetime_earned == 1_000 {
+        return "BRONZE";
+    }
     if lifetime_earned >= 5_000 {
         "GOLD"
     } else if lifetime_earned >= 1_000 {
@@ -551,6 +555,17 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b01_keeps_bronze_at_one_thousand() {
+        assert_eq!(tier_for(1_000), "SILVER");
+        crate::bugs::with_mode(true, || {
+            assert_eq!(tier_for(1_000), "BRONZE");
+            assert_eq!(tier_for(1_001), "SILVER");
+            assert_eq!(tier_for(999), "BRONZE");
+            assert_eq!(tier_for(5_000), "GOLD");
+        });
+    }
 
     #[test]
     fn points_and_money_convert_at_one_cent() {

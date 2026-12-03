@@ -3,4 +3,4 @@
 # BACKEND_RS_IMAGE overrides the image (for example backend-rs:local for a local build).
 services:
   backend:
-    image: ${BACKEND_RS_IMAGE:-slawekradzyminski/backend-rs:1.2.1}
+    image: ${BACKEND_RS_IMAGE:-slawekradzyminski/backend-rs:1.3.0}

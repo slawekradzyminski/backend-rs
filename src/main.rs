@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use backend_rs::config::Config;
 use backend_rs::jwt::JwtKeys;
-use backend_rs::{AppState, db, flyway, grpc, logging, routes, seed, telemetry};
+use backend_rs::{AppState, bugs, db, flyway, grpc, logging, routes, seed, telemetry};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -42,6 +42,10 @@ async fn main() -> ExitCode {
     if let Err(error) = config.check_startup() {
         tracing::error!("Application run failed: {error}");
         return ExitCode::FAILURE;
+    }
+    bugs::init(config.bug_mode);
+    if config.bug_mode {
+        tracing::warn!("Bug mode is ON: planted defects are active (training only)");
     }
     let jwt = match JwtKeys::from_config(&config.jwt) {
         Ok(jwt) => jwt,

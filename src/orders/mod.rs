@@ -583,6 +583,17 @@ async fn user_orders(
     let mut conn = state.pool.acquire().await?;
     let page = match status {
         None => page_of(&mut conn, "WHERE username = $1", &[&username], page, size).await?,
+        // Bug mode B11.
+        Some(status) if crate::bugs::on(crate::bugs::Bug::B11) => {
+            page_of(
+                &mut conn,
+                "WHERE username = $1 AND (status = $2 OR status = 'CANCELLED')",
+                &[&username, status],
+                page,
+                size,
+            )
+            .await?
+        }
         Some(status) => {
             page_of(
                 &mut conn,
@@ -630,6 +641,11 @@ async fn get_order(
         Items::FetchJoin
     };
     let order = find_with(&mut conn, id, false, how).await?;
+    // Bug mode B10.
+    if crate::bugs::on(crate::bugs::Bug::B10) {
+        let order = order.ok_or_else(not_found)?;
+        return json(&headers, &OrderDto::from(&order));
+    }
     let order = order
         .filter(|order| user.is_admin() || order.username == user.username)
         .ok_or_else(not_found)?;

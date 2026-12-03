@@ -443,10 +443,16 @@ pub struct Config {
     pub swagger_oauth2_redirect_url: String,
     pub password_reset: PasswordResetConfig,
     pub management: ManagementConfig,
+    /// `APP_BUG_MODE`: the planted training defects of [`crate::bugs`].
+    pub bug_mode: bool,
+    /// `APP_DEPLOYMENT=production` (trimmed, any case).
+    pub production_deployment: bool,
 }
 
 /// `PasswordResetTokenExposureGuard.SHARED_PROFILES`.
 const SHARED_PROFILES: [&str; 2] = ["aitesters", "server"];
+const BUG_MODE_REFUSED: &str =
+    "APP_BUG_MODE must be off in production: it plants defects for training";
 const DEVELOPMENT_MFA_PASSWORD: &str = "local-development-mfa-key-change-me";
 const DEVELOPMENT_MFA_SALT: &str = "8f9c82cf1d4a63b107a82fc60e0c27ab";
 
@@ -842,6 +848,10 @@ impl Config {
                 otlp_endpoint,
                 health_jms_enabled: p.boolean("MANAGEMENT_HEALTH_JMS_ENABLED", true)?,
             },
+            bug_mode: p.boolean("APP_BUG_MODE", false)?,
+            production_deployment: p
+                .optional("APP_DEPLOYMENT")?
+                .is_some_and(|deployment| deployment.trim().eq_ignore_ascii_case("production")),
         })
     }
 
@@ -905,6 +915,14 @@ impl Config {
             return Err(ConfigError(format!(
                 "Failed to instantiate [org.springframework.security.crypto.encrypt.TextEncryptor]: {error}"
             )));
+        }
+        if self.bug_mode {
+            let shared = SHARED_PROFILES
+                .into_iter()
+                .any(|profile| self.has_profile(profile));
+            if self.production_deployment || shared {
+                return Err(ConfigError(BUG_MODE_REFUSED.into()));
+            }
         }
         if self.password_reset.expose_token_in_response {
             let shared: Vec<&str> = SHARED_PROFILES
@@ -1153,6 +1171,78 @@ mod tests {
             "password-reset.expose-token-in-response must be false with the server profile: it returns reset tokens to any caller"
         );
         let config = config_with_reset_false();
+        assert!(config.check_startup().is_ok());
+    }
+
+    #[test]
+    fn bug_mode_is_refused_in_production_and_shared_profiles() {
+        let check = |pairs: &[(&str, &str)]| {
+            let mut all = vec![
+                (
+                    "SPRING_DATASOURCE_URL",
+                    "jdbc:postgresql://postgres:5432/testdb",
+                ),
+                ("ACTIVEMQ_DESTINATION", "email"),
+                ("PASSWORD_RESET_EXPOSE_TOKEN_IN_RESPONSE", "false"),
+                ("LOCAL_EMAIL_OUTBOX_ACCESS_KEY", "k"),
+                ("APP_BUG_MODE", "true"),
+            ];
+            all.extend_from_slice(pairs);
+            config(&all).check_startup().err().map(|e| e.0)
+        };
+        let refused = Some(
+            "APP_BUG_MODE must be off in production: it plants defects for training".to_owned(),
+        );
+        for profiles in ["server", "aitesters", "local,server", "docker,server"] {
+            assert_eq!(
+                check(&[("SPRING_PROFILES_ACTIVE", profiles)]),
+                refused,
+                "{profiles}"
+            );
+        }
+        for deployment in ["production", " Production "] {
+            assert_eq!(
+                check(&[
+                    ("SPRING_PROFILES_ACTIVE", "docker"),
+                    ("APP_DEPLOYMENT", deployment)
+                ]),
+                refused
+            );
+        }
+        for profiles in ["local", "docker", "docker,demo"] {
+            assert_eq!(check(&[("SPRING_PROFILES_ACTIVE", profiles)]), None);
+        }
+        assert_eq!(
+            check(&[
+                ("SPRING_PROFILES_ACTIVE", "docker"),
+                ("APP_DEPLOYMENT", "staging")
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn bug_mode_is_off_by_default_and_parsed_as_a_boolean() {
+        let local = |extra: &[(&str, &str)]| {
+            let mut all = vec![("SPRING_PROFILES_ACTIVE", "local")];
+            all.extend_from_slice(extra);
+            Config::from_vars(vars(&all))
+        };
+        let config = local(&[]).unwrap();
+        assert!(!config.bug_mode);
+        assert!(!config.production_deployment);
+        assert!(!local(&[("APP_BUG_MODE", "")]).unwrap().bug_mode);
+        for on in ["true", "ON", "yes", "1"] {
+            assert!(local(&[("APP_BUG_MODE", on)]).unwrap().bug_mode, "{on}");
+        }
+        for off in ["false", "off", "No", "0"] {
+            assert!(!local(&[("APP_BUG_MODE", off)]).unwrap().bug_mode, "{off}");
+        }
+        let error = local(&[("APP_BUG_MODE", "maybe")]).unwrap_err();
+        assert!(error.0.contains("APP_BUG_MODE"), "{}", error.0);
+        // Production without bug mode starts as before.
+        let config = local(&[("APP_DEPLOYMENT", "production")]).unwrap();
+        assert!(config.production_deployment);
         assert!(config.check_startup().is_ok());
     }
 

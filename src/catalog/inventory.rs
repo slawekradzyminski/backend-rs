@@ -312,6 +312,10 @@ pub(crate) struct InventoryItem {
 }
 
 fn classify(quantity: i32, threshold: i32) -> &'static str {
+    // Bug mode B02.
+    if crate::bugs::on(crate::bugs::Bug::B02) && quantity != 0 && quantity == threshold {
+        return "IN_STOCK";
+    }
     if quantity == 0 {
         "OUT_OF_STOCK"
     } else if quantity <= threshold {
@@ -583,6 +587,16 @@ pub(crate) async fn movement_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b02_moves_the_low_stock_boundary() {
+        assert_eq!(classify(5, 5), "LOW_STOCK");
+        crate::bugs::with_mode(true, || {
+            assert_eq!(classify(5, 5), "IN_STOCK");
+            assert_eq!(classify(4, 5), "LOW_STOCK");
+            assert_eq!(classify(0, 0), "OUT_OF_STOCK");
+        });
+    }
 
     #[test]
     fn stock_status_uses_the_threshold() {

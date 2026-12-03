@@ -6,6 +6,7 @@ pub type Layer = &'static [(&'static str, &'static str)];
 
 /// `application.yml`.
 pub const BASE: Layer = &[
+    ("APP_BUG_MODE", "false"),
     ("SPRING_GRPC_SERVER_ENABLED", "true"),
     ("GRPC_HOST", "127.0.0.1"),
     ("GRPC_PORT", "9091"),

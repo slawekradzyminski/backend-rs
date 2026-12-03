@@ -154,6 +154,12 @@ fn format_pattern() -> &'static Regex {
 /// `wellFormed`: the trimmed, upper-cased code, or 400 when it does not look like a code.
 fn well_formed(raw: &str) -> DomainResult<String> {
     let code = trim_controls(raw).to_uppercase();
+    // Bug mode B12.
+    let code = if crate::bugs::on(crate::bugs::Bug::B12) {
+        trim_controls(raw).to_owned()
+    } else {
+        code
+    };
     if format_pattern().is_match(&code) {
         Ok(code)
     } else {
@@ -834,6 +840,21 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b12_keeps_the_code_case() {
+        assert_eq!(
+            well_formed("gc-7kq2-m9xd-4hpa").unwrap(),
+            "GC-7KQ2-M9XD-4HPA"
+        );
+        crate::bugs::with_mode(true, || {
+            assert!(well_formed("gc-7kq2-m9xd-4hpa").is_err());
+            assert_eq!(
+                well_formed(" GC-7KQ2-M9XD-4HPA ").unwrap(),
+                "GC-7KQ2-M9XD-4HPA"
+            );
+        });
+    }
 
     #[test]
     fn generated_codes_are_well_formed() {

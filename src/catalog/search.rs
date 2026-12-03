@@ -272,7 +272,12 @@ fn filters(criteria: &Criteria, include_category: bool, binds: &mut Vec<Bind>) -
     }
     if let Some(max) = &criteria.max_price {
         let at = param(binds, Bind::Text(max.to_string()));
-        predicates.push(format!("p.price <= {at}::numeric"));
+        // Bug mode B03.
+        if crate::bugs::on(crate::bugs::Bug::B03) {
+            predicates.push(format!("p.price < {at}::numeric"));
+        } else {
+            predicates.push(format!("p.price <= {at}::numeric"));
+        }
     }
     if criteria.in_stock_only {
         predicates.push("p.stock_quantity > 0".to_owned());
@@ -414,6 +419,12 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
     let predicate = filters(criteria, true, &mut binds);
     let order = order_by(criteria, &binds);
     let offset = i64::from(criteria.page) * i64::from(criteria.size);
+    // Bug mode B04.
+    let offset = if crate::bugs::on(crate::bugs::Bug::B04) && offset > 0 {
+        offset + 1
+    } else {
+        offset
+    };
     // `predicate` and `order` hold fixed SQL with `$n` placeholders (the sort is one of a fixed
     // list; relevance reuses the pattern bound as `$1`) and `size` and `offset` are parsed
     // integers, so the text is safe; `QueryBuilder` cannot reuse `$1` across the clauses.
@@ -548,6 +559,15 @@ async fn run(state: &AppState, criteria: &Criteria) -> ApiResult<SearchResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b03_changes_the_maximum_price_predicate() {
+        let found = criteria("minPrice=1&maxPrice=9.50").unwrap();
+        let sql = crate::bugs::with_mode(true, || filters(&found, true, &mut Vec::new()));
+        assert_eq!(sql, "p.price >= $1::numeric AND p.price < $2::numeric");
+        let sql = filters(&found, true, &mut Vec::new());
+        assert_eq!(sql, "p.price >= $1::numeric AND p.price <= $2::numeric");
+    }
 
     #[test]
     fn criteria_trim_normalise_and_split() {

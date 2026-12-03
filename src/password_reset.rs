@@ -308,10 +308,13 @@ async fn reset(
     .execute(&mut *tx)
     .await?;
     tokens::delete_for_user(&mut tx, &user.username).await?;
-    sqlx::query("DELETE FROM password_reset_token WHERE user_id = $1")
-        .bind(user.id)
-        .execute(&mut *tx)
-        .await?;
+    // Bug mode B15.
+    if !crate::bugs::on(crate::bugs::Bug::B15) {
+        sqlx::query("DELETE FROM password_reset_token WHERE user_id = $1")
+            .bind(user.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let email = confirmation_email(&user);
     let queued = email::queue_for_user(&state, &mut tx, user.id, &email).await?;
     tx.commit().await?;

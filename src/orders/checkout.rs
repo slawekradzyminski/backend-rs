@@ -442,12 +442,24 @@ async fn contribute_vat(
     let country = address.country.clone().unwrap_or_default();
     pricing.tax = match tax::rate_for(conn, &country).await? {
         Some(rate) => {
-            let (rate_value, tax_amount, net) = tax::vat_breakdown(pricing.total, rate.rate);
+            let (rate_value, tax_amount, net) = vat_of(pricing.total, rate.rate);
             Some((rate.country_code, rate_value, tax_amount, net))
         }
         None => None,
     };
     Ok(())
+}
+
+/// The rate, tax and net amount of the order's VAT.
+fn vat_of(total: Decimal, rate: Decimal) -> (Decimal, Decimal, Decimal) {
+    // Bug mode B13.
+    if crate::bugs::on(crate::bugs::Bug::B13) {
+        let gross = crate::money::set_scale(total, 2);
+        let rate = crate::money::set_scale(rate, 2);
+        let tax = crate::money::divide(gross * rate, Decimal::ONE_HUNDRED, 2);
+        return (rate, tax, gross - tax);
+    }
+    tax::vat_breakdown(total, rate)
 }
 
 /// `TenderCheckoutContributor`: pays part of the order with the cart's gift card and points.
@@ -662,6 +674,26 @@ async fn release_quietly(state: &AppState, reservation_id: Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b13_adds_vat_on_top() {
+        let d = |text: &str| text.parse::<Decimal>().unwrap();
+        let text = |(rate, tax, net): (Decimal, Decimal, Decimal)| {
+            (rate.to_string(), tax.to_string(), net.to_string())
+        };
+        let expected =
+            |rate: &str, tax: &str, net: &str| (rate.to_owned(), tax.to_owned(), net.to_owned());
+        assert_eq!(
+            text(vat_of(d("100.00"), d("23"))),
+            expected("23.00", "18.70", "81.30")
+        );
+        crate::bugs::with_mode(true, || {
+            assert_eq!(
+                text(vat_of(d("100.00"), d("23"))),
+                expected("23.00", "23.00", "77.00")
+            );
+        });
+    }
 
     #[test]
     fn the_request_hash_is_stable() {

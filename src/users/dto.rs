@@ -87,11 +87,17 @@ impl Register {
             .visible_text(false, "Password is required")
             .min_length_unless_blank(8, "Minimum password length: 8 characters")
             .max_utf8_bytes(72, MAX_BYTES_MESSAGE);
+        // Bug mode B16.
+        let min_name = if crate::bugs::on(crate::bugs::Bug::B16) {
+            5
+        } else {
+            4
+        };
         for (name, value) in [("firstName", &first_name), ("lastName", &last_name)] {
             v.field(name, value.as_deref())
                 .not_null(&format!("{name} is required"))
                 .visible_text(false, &format!("{name} is required"))
-                .size_min(4, &format!("Minimum {name} length: 4 characters"))
+                .size_min(min_name, &format!("Minimum {name} length: 4 characters"))
                 .size_max(255, &format!("Maximum {name} length: 255 characters"));
         }
         v.finish()?;
@@ -292,6 +298,27 @@ pub(crate) struct IdentityIssue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_mode_b16_needs_five_letter_names_on_sign_up() {
+        let register = || {
+            Register::bind(&object(
+                r#"{"username":"anna","email":"a@x.com","password":"password1",
+                    "firstName":"Anna","lastName":"Nowak"}"#,
+            ))
+        };
+        assert!(register().is_ok());
+        crate::bugs::with_mode(true, || {
+            assert_eq!(
+                errors(register()),
+                [(
+                    "firstName".to_owned(),
+                    "Minimum firstName length: 4 characters".to_owned()
+                )]
+            );
+            assert!(Edit::bind(&object(r#"{"email":"e@x.com","firstName":"Anna"}"#)).is_ok());
+        });
+    }
 
     #[test]
     fn emails_are_masked() {
