@@ -167,11 +167,6 @@ pub const BASE: Layer = &[
     ("EVENTS_RETENTION", "P30D"),
     ("EVENTS_RETENTION_JOB_ENABLED", "true"),
     ("EVENTS_RETENTION_JOB_INTERVAL", "PT1H"),
-    ("EVENTS_TRANSPORT", "feed"),
-    ("EVENTS_BROKER_ADDRESS", "awesome.commerce.events"),
-    ("EVENTS_RELAY_INTERVAL", "PT1S"),
-    ("EVENTS_RELAY_MAX_AGE", "PT24H"),
-    ("EVENTS_BROKER_DUPLICATE_DETECTION", "true"),
     (
         "SWAGGER_UI_OAUTH2_REDIRECT_URL",
         "http://localhost:8081/swagger-ui/oauth2-redirect.html",
