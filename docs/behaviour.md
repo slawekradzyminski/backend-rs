@@ -85,8 +85,9 @@ a product a cart references is `409 Product is referenced by existing data`.
   `GET /actuator` but answer 404.
 - **Validation**: when two fields fail, the 400 map lists them in declaration order; clients
   compare it as a map.
-- **Brokers**: the `email` queue and the event topic are reached over AMQP 1.0. The event relay
-  sends each message settled before the next; the broker drops duplicates by `_AMQ_DUPL_ID`.
+- **Broker**: the `email` queue is reached over AMQP 1.0. Commerce events reach the other services
+  only through the feed (`GET /internal/v1/events`); `domain_events.published_at` (V27) is no
+  longer written.
 - **Webhooks** connect only to vetted addresses (no private or special ranges), without
   redirects; connection failures are reported as `Request failed: <cause>`.
 - **Traffic capture** stores header names in their conventional spelling and the compact JSON

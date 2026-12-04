@@ -344,24 +344,12 @@ pub struct ServiceTokens {
     pub delivery: Secret,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventTransport {
-    Feed,
-    Broker,
-}
-
 #[derive(Debug, Clone)]
 pub struct EventsConfig {
     pub retention: Duration,
     pub retention_job_enabled: bool,
     pub retention_job_interval: Duration,
     pub retention_job_initial_delay: Duration,
-    pub transport: EventTransport,
-    pub broker_address: String,
-    pub relay_interval: Duration,
-    pub relay_initial_delay: Duration,
-    pub max_age: Duration,
-    pub duplicate_detection: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -564,16 +552,6 @@ impl Config {
             _ => {
                 return Err(ConfigError(format!(
                     "Failed to bind properties under 'notifications.delivery' to com.awesome.testing.service.notification.NotificationProperties$Delivery: invalid value '{delivery_text}'"
-                )));
-            }
-        };
-        let events_text = p.string("EVENTS_TRANSPORT", "feed")?;
-        let events_transport = match events_text.trim().to_ascii_lowercase().as_str() {
-            "feed" => EventTransport::Feed,
-            "broker" => EventTransport::Broker,
-            _ => {
-                return Err(ConfigError(format!(
-                    "events.transport must be 'feed' or 'broker' but was '{events_text}'"
                 )));
             }
         };
@@ -811,12 +789,6 @@ impl Config {
                 retention_job_interval: p.duration("EVENTS_RETENTION_JOB_INTERVAL", "PT1H")?,
                 retention_job_initial_delay: p
                     .duration("EVENTS_RETENTION_JOB_INITIAL_DELAY", "PT5M")?,
-                transport: events_transport,
-                broker_address: p.string("EVENTS_BROKER_ADDRESS", "awesome.commerce.events")?,
-                relay_interval: p.duration("EVENTS_RELAY_INTERVAL", "PT1S")?,
-                relay_initial_delay: p.duration("EVENTS_BROKER_RELAY_INITIAL_DELAY", "PT5S")?,
-                max_age: p.duration("EVENTS_RELAY_MAX_AGE", "PT24H")?,
-                duplicate_detection: p.boolean("EVENTS_BROKER_DUPLICATE_DETECTION", true)?,
             },
             artemis: ArtemisConfig {
                 broker_url: p.string("SPRING_ARTEMIS_BROKER_URL", "tcp://localhost:61616")?,
@@ -1121,7 +1093,6 @@ mod tests {
             ("SECURITY_RATE_LIMIT_ENABLED", "true"),
             ("SECURITY_RATE_LIMIT_SIGNIN_IP_CAPACITY", "4000"),
             ("NOTIFICATIONS_DELIVERY", "feed"),
-            ("EVENTS_TRANSPORT", "broker"),
         ]);
         assert_eq!(config.profiles, ["graphql", "grpc", "docker", "server"]);
         assert!(config.traffic.legacy_public_access);
@@ -1142,7 +1113,6 @@ mod tests {
             Duration::from_mins(5)
         );
         assert_eq!(config.notification_delivery, NotificationDelivery::Feed);
-        assert_eq!(config.events.transport, EventTransport::Broker);
     }
 
     #[test]

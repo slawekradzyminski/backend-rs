@@ -34,7 +34,6 @@ pub(crate) mod params;
 pub(crate) mod password_reset;
 pub(crate) mod qr;
 pub(crate) mod ratelimit;
-pub(crate) mod relay;
 pub mod routes;
 pub(crate) mod routing;
 pub(crate) mod security;
@@ -57,7 +56,6 @@ use crate::internal::ServiceTokenGuard;
 use crate::jwt::JwtKeys;
 use crate::mfa::crypto::MfaEncryptor;
 use crate::ratelimit::RateLimiter;
-use crate::relay::Relay;
 use crate::routing::RouteTable;
 use crate::stock::Stock;
 use crate::traffic::Traffic;
@@ -73,7 +71,6 @@ pub struct Inner {
     pub(crate) mfa_encryptor: Arc<MfaEncryptor>,
     pub(crate) emails: Arc<Emails>,
     pub(crate) stock: Arc<Stock>,
-    pub(crate) relay: Arc<Relay>,
     pub(crate) traffic: Arc<Traffic>,
     pub(crate) metrics: Arc<crate::metrics::Metrics>,
 }
@@ -123,7 +120,6 @@ impl AppState {
                 .expect("a hexadecimal MFA salt (checked at start-up)"),
             ),
             stock: Arc::new(Stock::new(&config_for_emails, pool_for_emails.clone())),
-            relay: Arc::new(Relay::new(&config_for_emails, pool_for_emails.clone())),
             traffic: Arc::new(Traffic::new(
                 &config_for_emails.traffic,
                 pool_for_emails.clone(),
@@ -146,7 +142,6 @@ impl AppState {
             mfa_encryptor: Arc::clone(&self.mfa_encryptor),
             emails: Arc::clone(&self.emails),
             stock: Arc::clone(&self.stock),
-            relay: Arc::clone(&self.relay),
             traffic: Arc::clone(&self.traffic),
             metrics: Arc::clone(&self.metrics),
         }))
@@ -163,7 +158,6 @@ impl AppState {
         self.stock.start();
         crate::orders::lifecycle::start_expiry_job(self);
         crate::events::start_retention_job(self);
-        crate::relay::start(self);
         crate::webhooks::delivery::start_retry_job(self);
         self.traffic.start();
     }

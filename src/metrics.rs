@@ -1,6 +1,6 @@
 //! `/actuator/prometheus` in the Prometheus text format: the HTTP server timer, the process and
 //! system gauges, the connection pool, the log event counter and the backend's own meters
-//! (event relay, traffic buffers, rate limiting, password resets). Meter names, labels and
+//! (traffic buffers, rate limiting, password resets). Meter names, labels and
 //! help texts are the ones the existing Grafana dashboards query, so they stay as they are.
 
 use std::collections::BTreeMap;
@@ -258,39 +258,6 @@ impl Metrics {
         let plain = |value: f64| vec![(String::new(), value)];
 
         // Application meters.
-        let relay = &state.relay;
-        family(
-            "events_relay_duplicates_total",
-            "Domain events the broker rejected as already received, marked published without a copy",
-            "counter",
-            &plain(float(relay.duplicates.load(Ordering::Relaxed))),
-        );
-        family(
-            "events_relay_failures_total",
-            "Relay runs that could not reach the broker or the database",
-            "counter",
-            &plain(float(relay.failures.load(Ordering::Relaxed))),
-        );
-        #[expect(clippy::cast_precision_loss, reason = "a count of rows")]
-        let pending = relay.pending.load(Ordering::Relaxed) as f64;
-        family(
-            "events_relay_pending",
-            "Domain events not yet published to the broker (broker transport)",
-            "gauge",
-            &plain(pending),
-        );
-        family(
-            "events_relay_published_total",
-            "Domain events published to the broker",
-            "counter",
-            &plain(float(relay.published.load(Ordering::Relaxed))),
-        );
-        family(
-            "events_relay_skipped_total",
-            "Unpublished domain events older than events.broker.max-age, marked without sending",
-            "counter",
-            &plain(float(relay.skipped.load(Ordering::Relaxed))),
-        );
         let traffic = state.traffic.meters();
         family(
             "traffic_events_dropped_total",
