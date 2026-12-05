@@ -82,6 +82,54 @@ pub(crate) fn refund_reference(request_id: uuid::Uuid) -> String {
     format!("refund:{request_id}")
 }
 
+/// What a cancellation gave back, as its listener recorded it under `cancel:order:{id}`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CancellationReturns {
+    /// The card refund requested for a captured payment, with the payment's currency.
+    pub card: Option<(Decimal, String)>,
+    /// The amount put back on the order's gift card.
+    pub gift_card: Option<Decimal>,
+    /// The redeemed loyalty points put back.
+    pub points: Option<i64>,
+}
+
+/// Reads what the `order.cancelled` listener refunded and restored for `order`.
+pub(crate) async fn cancellation_returns(
+    conn: &mut PgConnection,
+    order: &Order,
+) -> DomainResult<CancellationReturns> {
+    let reference = format!("cancel:order:{}", order.id);
+    let card: Option<(Decimal, String)> = sqlx::query_as(
+        "SELECT r.amount, COALESCE((SELECT p.currency FROM order_payments p \
+         WHERE p.payment_id = r.payment_id ORDER BY p.id LIMIT 1), 'USD') \
+         FROM card_refund_requests r WHERE r.request_id = $1",
+    )
+    .bind(payments::cancellation_request_id(order.id))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let gift_card: Option<Decimal> = sqlx::query_scalar(
+        "SELECT amount FROM gift_card_transactions \
+         WHERE order_id = $1 AND type = 'RESTORED' AND reference = $2 LIMIT 1",
+    )
+    .bind(order.id)
+    .bind(&reference)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let points: Option<i64> = sqlx::query_scalar(
+        "SELECT points FROM loyalty_transactions \
+         WHERE username = $1 AND type = 'RESTORED' AND reference = $2 LIMIT 1",
+    )
+    .bind(&order.username)
+    .bind(&reference)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(CancellationReturns {
+        card: card.filter(|(amount, _)| *amount > Decimal::ZERO),
+        gift_card: gift_card.filter(|amount| *amount > Decimal::ZERO),
+        points: points.filter(|points| *points > 0),
+    })
+}
+
 /// `TenderRefundService.restoreForCancellation`: everything back, gift card first.
 async fn restore_for_cancellation(conn: &mut PgConnection, order: &Order) -> DomainResult<()> {
     let paid = order.gift_card_amount.unwrap_or(Decimal::ZERO)

@@ -59,15 +59,15 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
 }
 
 #[tokio::test]
-async fn a_fresh_database_gets_all_29_migrations_and_flyways_history() {
+async fn a_fresh_database_gets_all_30_migrations_and_flyways_history() {
     let Some((config, pool)) = setup().await else {
         return;
     };
     let outcome = migrate(&config).await.unwrap();
     assert!(outcome.created_history && !outcome.baselined);
-    assert_eq!(outcome.applied, (1..=29).collect::<Vec<_>>());
+    assert_eq!(outcome.applied, (1..=30).collect::<Vec<_>>());
     let rows = history(&pool).await;
-    assert_eq!(rows.len(), 29);
+    assert_eq!(rows.len(), 30);
     for (row, migration) in rows.iter().zip(MIGRATIONS) {
         assert_eq!(
             row.1.as_deref(),
@@ -81,7 +81,7 @@ async fn a_fresh_database_gets_all_29_migrations_and_flyways_history() {
         assert!(row.7);
     }
     assert_eq!(rows[0].0, 1);
-    assert_eq!(rows[28].0, 29);
+    assert_eq!(rows[29].0, 30);
     // 40 application tables plus the history table (data-config.md 1.6).
     let tables = count(
         &pool,
@@ -96,7 +96,7 @@ async fn a_fresh_database_gets_all_29_migrations_and_flyways_history() {
         "SELECT count(*) FROM flyway_schema_history WHERE installed_on > now() - interval '5 minutes'",
     )
     .await;
-    assert_eq!(defaulted, 29);
+    assert_eq!(defaulted, 30);
 
     // A second start validates, runs the callback and changes nothing.
     let again = migrate(&config).await.unwrap();
@@ -115,7 +115,7 @@ async fn a_legacy_schema_without_history_is_baselined_at_version_1() {
         .unwrap();
     let outcome = migrate(&config).await.unwrap();
     assert!(outcome.baselined);
-    assert_eq!(outcome.applied, (2..=29).collect::<Vec<_>>());
+    assert_eq!(outcome.applied, (2..=30).collect::<Vec<_>>());
     let rows = history(&pool).await;
     assert_eq!(
         rows[0],
@@ -130,7 +130,7 @@ async fn a_legacy_schema_without_history_is_baselined_at_version_1() {
             true
         )
     );
-    assert_eq!(rows.len(), 29);
+    assert_eq!(rows.len(), 30);
     assert_eq!(rows[1].1.as_deref(), Some("2"));
     assert_eq!(rows[1].0, 2);
     assert_eq!(migrate(&config).await.unwrap().applied, Vec::<i32>::new());
@@ -205,14 +205,14 @@ async fn versions_from_a_newer_backend_are_accepted() {
     migrate(&config).await.unwrap();
     sqlx::query(
         "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
-         VALUES (30, '30', 'from the future', 'SQL', 'V30__from_the_future.sql', 7, 'postgres', 1, true)",
+         VALUES (31, '31', 'from the future', 'SQL', 'V31__from_the_future.sql', 7, 'postgres', 1, true)",
     )
     .execute(&pool)
     .await
     .unwrap();
     let outcome = migrate(&config).await.unwrap();
     assert_eq!(outcome.applied, Vec::<i32>::new());
-    assert_eq!(history(&pool).await.len(), 30);
+    assert_eq!(history(&pool).await.len(), 31);
 }
 
 #[tokio::test]
@@ -252,8 +252,8 @@ async fn concurrent_starts_migrate_once() {
     let (first, second) = tokio::join!(migrate(&config), migrate(&config));
     let mut applied = [first.unwrap().applied.len(), second.unwrap().applied.len()];
     applied.sort_unstable();
-    assert_eq!(applied, [0, 29]);
-    assert_eq!(history(&pool).await.len(), 29);
+    assert_eq!(applied, [0, 30]);
+    assert_eq!(history(&pool).await.len(), 30);
 }
 
 #[tokio::test]
@@ -315,13 +315,13 @@ async fn description_type_and_dotted_versions_are_validated() {
     // A point release below the newest script has no local file; one above it is future.
     exec(
         "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
-         VALUES (30, '30.1', 'future point', 'SQL', 'V30_1__future_point.sql', 7, 'postgres', 1, true)",
+         VALUES (31, '30.1', 'future point', 'SQL', 'V30_1__future_point.sql', 7, 'postgres', 1, true)",
     )
     .await;
     assert!(migrate(&config).await.is_ok());
     exec(
         "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
-         VALUES (31, '7.1', 'hotfix', 'SQL', 'V7_1__hotfix.sql', 7, 'postgres', 1, true)",
+         VALUES (32, '7.1', 'hotfix', 'SQL', 'V7_1__hotfix.sql', 7, 'postgres', 1, true)",
     )
     .await;
     let error = migrate(&config).await.unwrap_err();
