@@ -20,6 +20,8 @@ use crate::catalog::local_now;
 use crate::domain::{DomainError, DomainResult};
 use crate::error::{ApiError, ApiResult};
 use crate::events::{self, Effects, Event, Kind};
+use crate::money;
+use crate::notifications::{self, Request};
 use crate::params;
 use crate::security::Principal;
 use crate::users::caller;
@@ -45,6 +47,12 @@ impl Reason {
             Reason::Warehouse => "WAREHOUSE",
             Reason::AccountErasure => "ACCOUNT_ERASURE",
         }
+    }
+
+    /// Whether the customer hears about the cancellation: not when their account is being
+    /// erased, which must leave no new personal data behind.
+    fn emailed(self) -> bool {
+        self != Reason::AccountErasure
     }
 
     /// `actorFor`: the customer, except for expiry, which the system performs.
@@ -192,8 +200,65 @@ pub(crate) async fn release_and_cancel(
     Ok(())
 }
 
+/// [`release_and_cancel`] followed by the customer's `ORDER_CANCELLED` email, in the same
+/// transaction (so in feed mode the request exists only if the cancellation committed).
+pub(crate) async fn cancel_and_notify(
+    state: &AppState,
+    conn: &mut PgConnection,
+    effects: &mut Effects,
+    order: &mut Order,
+    reason: Reason,
+) -> DomainResult<()> {
+    release_and_cancel(conn, effects, order, reason).await?;
+    if reason.emailed() {
+        notify_cancelled(state, conn, effects, order, reason).await?;
+    }
+    Ok(())
+}
+
+/// `ORDER_CANCELLED`: the order, the reason and what the cancellation listeners gave back (the
+/// card refund, the gift card amount and the loyalty points restored). One per order.
+async fn notify_cancelled(
+    state: &AppState,
+    conn: &mut PgConnection,
+    effects: &mut Effects,
+    order: &Order,
+    reason: Reason,
+) -> DomainResult<()> {
+    let returned = super::listeners::cancellation_returns(conn, order).await?;
+    let mut properties = vec![
+        ("orderId", order.id.to_string()),
+        ("reason", reason.name().to_owned()),
+    ];
+    if let Some((amount, currency)) = returned.card {
+        properties.push(("refundAmount", money::set_scale(amount, 2).to_string()));
+        properties.push(("currency", currency));
+    }
+    if let Some(amount) = returned.gift_card {
+        properties.push(("giftCardAmount", money::set_scale(amount, 2).to_string()));
+    }
+    if let Some(points) = returned.points {
+        properties.push(("pointsRestored", points.to_string()));
+    }
+    let request_id =
+        crate::json::name_uuid_from_bytes(format!("order-cancelled:{}", order.id).as_bytes());
+    notifications::request(
+        state,
+        conn,
+        effects,
+        Request::new(
+            Some(request_id),
+            &order.username,
+            "ORDER_CANCELLED",
+            &properties,
+        ),
+    )
+    .await
+}
+
 /// `cancelLocked`: PENDING or PAID, not yet being packed.
 async fn cancel_locked(
+    state: &AppState,
     conn: &mut PgConnection,
     effects: &mut Effects,
     order: &mut Order,
@@ -209,18 +274,19 @@ async fn cancel_locked(
             "Order is already being packed and cannot be cancelled".into(),
         ));
     }
-    release_and_cancel(conn, effects, order, reason).await
+    cancel_and_notify(state, conn, effects, order, reason).await
 }
 
 /// `updateOrderStatus` on a locked order.
 pub(crate) async fn change_status(
+    state: &AppState,
     conn: &mut PgConnection,
     effects: &mut Effects,
     order: &mut Order,
     status: &str,
 ) -> DomainResult<()> {
     if status == "CANCELLED" {
-        return cancel_locked(conn, effects, order, Reason::Admin).await;
+        return cancel_locked(state, conn, effects, order, Reason::Admin).await;
     }
     if blocks_manual_status_change(order.fulfilment()) {
         return Err(DomainError::Conflict(
@@ -301,6 +367,7 @@ pub(crate) async fn update_status(
 pub(crate) async fn set_status(state: &AppState, id: i64, status: &str) -> DomainResult<Order> {
     let mut locked = Locked::begin(state, id).await?;
     change_status(
+        state,
         &mut locked.tx,
         &mut locked.effects,
         &mut locked.order,
@@ -344,6 +411,7 @@ pub(crate) async fn cancel_by(
         Reason::Customer
     };
     cancel_locked(
+        state,
         &mut locked.tx,
         &mut locked.effects,
         &mut locked.order,
@@ -355,12 +423,13 @@ pub(crate) async fn cancel_by(
 
 /// `expire`: cancels with `RESERVATION_EXPIRED` and publishes `order.reservation-expired`.
 async fn expire(
+    state: &AppState,
     conn: &mut PgConnection,
     effects: &mut Effects,
     order: &mut Order,
 ) -> DomainResult<()> {
     let expired_at = order.reservation_expires_at;
-    release_and_cancel(conn, effects, order, Reason::ReservationExpired).await?;
+    cancel_and_notify(state, conn, effects, order, Reason::ReservationExpired).await?;
     let mut data = Map::new();
     data.insert("orderId".into(), Value::from(order.id));
     data.insert(
@@ -397,7 +466,13 @@ pub(crate) async fn expire_reservation(
         .into());
     }
     locked.order.reservation_expires_at = Some(events::truncate_millis(Utc::now()));
-    expire(&mut locked.tx, &mut locked.effects, &mut locked.order).await?;
+    expire(
+        &state,
+        &mut locked.tx,
+        &mut locked.effects,
+        &mut locked.order,
+    )
+    .await?;
     let order = locked.commit(&state).await?;
     super::respond(&headers, StatusCode::OK, &order)
 }
@@ -457,7 +532,8 @@ pub(crate) async fn cancel_for_warehouse(state: &AppState, id: i64) -> DomainRes
             order.fulfilment()
         )));
     }
-    release_and_cancel(
+    cancel_and_notify(
+        state,
         &mut locked.tx,
         &mut locked.effects,
         &mut locked.order,
@@ -500,7 +576,7 @@ pub(crate) async fn settle_if_fully_tendered(state: &AppState, id: i64) -> Domai
         return Ok(false);
     }
     let mut effects = Effects::default();
-    change_status(&mut tx, &mut effects, &mut order, "PAID").await?;
+    change_status(state, &mut tx, &mut effects, &mut order, "PAID").await?;
     tx.commit().await?;
     effects.run(state).await;
     Ok(true)
@@ -551,7 +627,7 @@ async fn expire_if_due(state: &AppState, id: i64) -> DomainResult<bool> {
     }
     let mut order = super::get_with(&mut tx, id, super::Items::Lazy).await?;
     let mut effects = Effects::default();
-    expire(&mut tx, &mut effects, &mut order).await?;
+    expire(state, &mut tx, &mut effects, &mut order).await?;
     tx.commit().await?;
     effects.run(state).await;
     Ok(true)

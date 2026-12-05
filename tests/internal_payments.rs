@@ -35,14 +35,19 @@ async fn ledger() -> String {
 
 /// A seeded application with known service tokens and webhook secret, and a pool on its database.
 async fn stack() -> Option<(axum::Router, sqlx::PgPool)> {
+    stack_with(&[]).await
+}
+
+async fn stack_with(extra: &[(&str, &str)]) -> Option<(axum::Router, sqlx::PgPool)> {
     let url = ledger().await;
-    let (state, pool) = seeded_state(&[
-        ("WAREHOUSE_URL", &url),
+    let mut env = vec![
+        ("WAREHOUSE_URL", url.as_str()),
         ("PAYMENT_SERVICE_TOKEN", PAYMENT_TOKEN),
         ("WAREHOUSE_SERVICE_TOKEN", WAREHOUSE_TOKEN),
         ("PAYMENT_WEBHOOK_SECRET", SECRET),
-    ])
-    .await?;
+    ];
+    env.extend_from_slice(extra);
+    let (state, pool) = seeded_state(&env).await?;
     Some((routes::router(&state), pool))
 }
 
@@ -583,4 +588,71 @@ async fn a_delivered_order_is_refunded_to_the_card_once() {
             .await
             .unwrap();
     assert_eq!(count, 1);
+}
+
+/// The `ORDER_CANCELLED` email requests of an order, as `notification.requested` payloads.
+async fn cancellation_emails(pool: &sqlx::PgPool, order_id: i64) -> Vec<Value> {
+    let payloads: Vec<String> = sqlx::query_scalar(
+        "SELECT payload FROM domain_events WHERE type = 'notification.requested' \
+         AND payload::jsonb->>'template' = 'ORDER_CANCELLED' \
+         AND payload::jsonb->'properties'->>'orderId' = $1 ORDER BY sequence",
+    )
+    .bind(order_id.to_string())
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    payloads
+        .iter()
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn cancelling_a_paid_order_emails_the_card_refund_once() {
+    // Feed delivery, as deployed: the request is a `notification.requested` event.
+    let Some((app, pool)) = stack_with(&[("NOTIFICATIONS_DELIVERY", "feed")]).await else {
+        return;
+    };
+    let (id, due) = pending_order(&app, &pool).await;
+    let captured = result(
+        "6f1c7a1e-0000-4000-8000-000000000211",
+        "6f1c7a1e-0000-4000-8000-000000000212",
+        "CAPTURED",
+        &due,
+    );
+    assert_eq!(signed_payment(&app, id, &captured).await.status, 200);
+    let signin = send_json(
+        &app,
+        "POST",
+        "/api/v1/users/signin",
+        None,
+        r#"{"username":"client","password":"client"}"#,
+    )
+    .await;
+    let token = json_field(&signin, "token");
+    let cancel = format!("/api/v1/orders/{id}/cancel");
+    let auth = format!("Bearer {token}");
+    let cancelled = request(&app, "POST", &cancel, &[("authorization", &auth)]).await;
+    assert_eq!(cancelled.status, 200, "{}", cancelled.text());
+
+    let emails = cancellation_emails(&pool, id).await;
+    let [email] = emails.as_slice() else {
+        panic!("one ORDER_CANCELLED request: {emails:?}");
+    };
+    let due = format!("{:.2}", due.parse::<f64>().unwrap());
+    assert_eq!(
+        email["properties"],
+        json!({"orderId": id.to_string(), "reason": "CUSTOMER", "refundAmount": due, "currency": "USD"})
+    );
+    assert_eq!(email["template"], "ORDER_CANCELLED");
+    assert!(
+        event_types(&pool, id)
+            .await
+            .contains(&"card-refund.requested".to_owned())
+    );
+
+    // A second cancel is refused and asks for nothing more.
+    let again = request(&app, "POST", &cancel, &[("authorization", &auth)]).await;
+    assert_eq!(again.status, 400, "{}", again.text());
+    assert_eq!(cancellation_emails(&pool, id).await.len(), 1);
 }

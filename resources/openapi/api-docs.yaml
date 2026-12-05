@@ -8484,6 +8484,7 @@ components:
           - SHIPMENT_DELIVERY_FAILED
           - LOYALTY_POINTS_EARNED
           - GIFT_CARD_ISSUED
+          - ORDER_CANCELLED
           - null
         properties:
           type: object
@@ -8835,6 +8836,7 @@ components:
           - SHIPMENT_DELIVERY_FAILED
           - LOYALTY_POINTS_EARNED
           - GIFT_CARD_ISSUED
+          - ORDER_CANCELLED
         status:
           type: string
           description: Delivery status recorded by the application for the Mailhog-backed

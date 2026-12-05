@@ -50,7 +50,7 @@ const MAX_DELAY_MILLIS: u64 = 600_000;
 const JMS_FAILURE: &str = "Uncategorized exception occurred during JMS processing";
 
 /// `EmailTemplate`, in declaration order.
-pub(crate) const TEMPLATES: [&str; 13] = [
+pub(crate) const TEMPLATES: [&str; 14] = [
     "GENERIC",
     "PASSWORD_RESET_REQUESTED",
     "PASSWORD_RESET_CONFIRMED",
@@ -64,6 +64,7 @@ pub(crate) const TEMPLATES: [&str; 13] = [
     "SHIPMENT_DELIVERY_FAILED",
     "LOYALTY_POINTS_EARNED",
     "GIFT_CARD_ISSUED",
+    "ORDER_CANCELLED",
 ];
 
 /// `EmailDto`; `properties` keeps its order (a `LinkedHashMap` when read from JSON) and prints

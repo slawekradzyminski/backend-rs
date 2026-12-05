@@ -579,6 +579,11 @@ async fn request_card_refund(
     .await
 }
 
+/// The id of the card refund a cancellation requests, at most one per order.
+pub(crate) fn cancellation_request_id(order_id: i64) -> Uuid {
+    crate::json::name_uuid_from_bytes(format!("cancel:{order_id}").as_bytes())
+}
+
 /// `OrderCancelledListener`: refunds what is left of a captured card payment, once per order.
 pub(crate) async fn refund_cancelled(
     conn: &mut PgConnection,
@@ -591,7 +596,7 @@ pub(crate) async fn refund_cancelled(
     let Some((payment_id, amount)) = captured_payment(conn, order_id).await? else {
         return Ok(());
     };
-    let request_id = crate::json::name_uuid_from_bytes(format!("cancel:{order_id}").as_bytes());
+    let request_id = cancellation_request_id(order_id);
     let requested: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM card_refund_requests WHERE request_id = $1)",
     )
