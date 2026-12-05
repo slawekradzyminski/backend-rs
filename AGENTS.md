@@ -54,7 +54,7 @@ cargo test --locked
 - Course bugs: the only one kept on purpose is the 500 `{"message":"Internal server error"}`
   for a valid JWT whose user no longer exists.
 - Public anonymous traffic endpoints stay open.
-- `migrations/` holds the Flyway scripts (V1..V29 and `beforeMigrate.sql`). Never edit an
+- `migrations/` holds the Flyway scripts (V1..V30 and `beforeMigrate.sql`). Never edit an
   applied one; checksums are validated against `flyway_schema_history`.
 - Clients send unset fields as explicit `null`; accept that wherever a field is optional.
 - Keep `docs/behaviour.md` in step with the code.

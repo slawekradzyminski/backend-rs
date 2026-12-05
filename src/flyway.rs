@@ -75,6 +75,7 @@ pub const MIGRATIONS: &[Migration] = &[
     migration!(27, "V27__domain_event_published_at.sql"),
     migration!(28, "V28__drop_frozen_inventory_movements.sql"),
     migration!(29, "V29__domain_event_feed_position.sql"),
+    migration!(30, "V30__order_cancelled_email.sql"),
 ];
 
 /// The SQL callback Flyway runs before every migrate (`beforeMigrate.sql`).

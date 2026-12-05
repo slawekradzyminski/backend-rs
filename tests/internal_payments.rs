@@ -656,3 +656,45 @@ async fn cancelling_a_paid_order_emails_the_card_refund_once() {
     assert_eq!(again.status, 400, "{}", again.text());
     assert_eq!(cancellation_emails(&pool, id).await.len(), 1);
 }
+
+#[tokio::test]
+async fn with_email_delivery_a_cancellation_is_recorded_as_an_order_cancelled_email() {
+    let Some((app, pool)) = stack().await else {
+        return;
+    };
+    let (id, _) = pending_order(&app, &pool).await;
+    let signin = send_json(
+        &app,
+        "POST",
+        "/api/v1/users/signin",
+        None,
+        r#"{"username":"client","password":"client"}"#,
+    )
+    .await;
+    let auth = format!("Bearer {}", json_field(&signin, "token"));
+    let cancel = format!("/api/v1/orders/{id}/cancel");
+    let cancelled = request(&app, "POST", &cancel, &[("authorization", &auth)]).await;
+    assert_eq!(cancelled.status, 200, "{}", cancelled.text());
+
+    // The email is rendered and recorded after the commit; the V30 constraint accepts it.
+    let subject = format!("Order #{id} was cancelled");
+    let mut recorded = Vec::new();
+    for _ in 0..50 {
+        recorded = sqlx::query_scalar::<_, String>(
+            "SELECT type FROM email_event WHERE type = 'ORDER_CANCELLED' AND payload LIKE '%' || $1 || '%'",
+        )
+        .bind(&subject)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        if !recorded.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(recorded, vec!["ORDER_CANCELLED".to_owned()]);
+    assert!(
+        cancellation_emails(&pool, id).await.is_empty(),
+        "no feed event in email mode"
+    );
+}
