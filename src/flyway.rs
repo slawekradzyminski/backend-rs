@@ -697,11 +697,12 @@ mod tests {
             -1_648_814_475,
             -851_459_528,
             -26_654_959,
+            824_654_311,
         ];
         let actual: Vec<i32> = MIGRATIONS.iter().map(Migration::checksum).collect();
         assert_eq!(actual, expected);
         let versions: Vec<i32> = MIGRATIONS.iter().map(|m| m.version).collect();
-        assert_eq!(versions, (1..=29).collect::<Vec<_>>());
+        assert_eq!(versions, (1..=30).collect::<Vec<_>>());
     }
 
     #[test]
@@ -773,10 +774,10 @@ mod tests {
 
     #[test]
     fn future_versions_and_baselines_are_accepted() {
-        let mut future: Vec<Applied> = (1..=29).map(|v| row(v, v, true)).collect();
+        let mut future: Vec<Applied> = (1..=30).map(|v| row(v, v, true)).collect();
         future.push(Applied {
-            rank: 30,
-            version: Some("30".into()),
+            rank: 31,
+            version: Some("31".into()),
             description: "from a newer backend".into(),
             kind: "SQL".into(),
             checksum: Some(42),
@@ -822,23 +823,23 @@ mod tests {
 
     #[test]
     fn dotted_versions_are_unresolved_below_the_newest_script_and_future_above() {
-        let all: Vec<Applied> = (1..=29).map(|v| row(v, v, true)).collect();
+        let all: Vec<Applied> = (1..=30).map(|v| row(v, v, true)).collect();
         let mut below = all.clone();
-        below.push(dotted(30, "7.1", true));
+        below.push(dotted(31, "7.1", true));
         assert!(
             validate(&below)
                 .unwrap_err()
                 .contains("Detected applied migration not resolved locally: 7.1")
         );
         let mut above = all.clone();
-        above.push(dotted(30, "29.1", true));
+        above.push(dotted(31, "30.1", true));
         assert!(validate(&above).is_ok());
         let mut failed = all;
-        failed.push(dotted(30, "29.1", false));
+        failed.push(dotted(31, "30.1", false));
         assert!(
             validate(&failed)
                 .unwrap_err()
-                .contains("Detected failed migration to version 29.1 (branch)")
+                .contains("Detected failed migration to version 30.1 (branch)")
         );
     }
 
