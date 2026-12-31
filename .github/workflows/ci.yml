@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Install the pinned toolchain
         run: rustup toolchain install  # reads rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           # Pull requests read the cache master writes; only master saves it.
           save-if: ${{ github.ref == 'refs/heads/master' }}

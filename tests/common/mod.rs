@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 const CONTAINER: &str = "backend-rs-tests-postgres";
 /// The image of the production Compose files, pinned by digest.
-pub const IMAGE: &str = "postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55";
+pub const IMAGE: &str = "postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa";
 
 /// The loopback port Docker published for the container.
 fn published_port() -> Option<String> {

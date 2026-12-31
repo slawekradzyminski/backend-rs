@@ -195,7 +195,6 @@ struct GraphQlRequest {
 /// The request body: anything but one JSON object is malformed, the members are bound in
 /// document order
 /// (the last of a repeated one wins), `query` must be present and not null.
-#[expect(clippy::result_large_err, reason = "the error is the response itself")]
 fn bind(bytes: &[u8]) -> Result<GraphQlRequest, Response> {
     let malformed = || {
         crate::error::ApiError::Unreadable("error".into(), crate::body::MALFORMED.into())
@@ -268,7 +267,6 @@ fn unsupported() -> Response {
 /// The route's content-type predicate: `application/json` (any parameters); an empty header is
 /// no content type, one that is not a media type the 415 error page. `application/graphql`
 /// has its own deprecation answer.
-#[expect(clippy::result_large_err, reason = "the error is the response itself")]
 fn check_content_type(headers: &HeaderMap) -> Result<(), Response> {
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
         return Err(unsupported());
@@ -306,7 +304,6 @@ fn check_content_type(headers: &HeaderMap) -> Result<(), Response> {
 /// The response media type: the most preferred `Accept` entry the handler produces
 /// (`application/graphql-response+json` or `application/json`, wildcards meaning JSON); no
 /// header is JSON; nothing acceptable is 415; an unparseable header 406.
-#[expect(clippy::result_large_err, reason = "the error is the response itself")]
 fn negotiate(headers: &HeaderMap) -> Result<bool, Response> {
     let Some(accept) = headers.get(header::ACCEPT) else {
         return Ok(false);

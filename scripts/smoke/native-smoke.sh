@@ -12,7 +12,7 @@ set -euo pipefail
 IMAGE="${1:?usage: native-smoke.sh <image>}"
 RUN_ID="backend-rs-smoke-$$"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STUB_IMAGE="python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90"
+STUB_IMAGE="python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
 NETWORK="$RUN_ID"
 ADMIN_PASSWORD="SmokeAdminPassword-$(openssl rand -hex 8)"
 
@@ -41,7 +41,7 @@ wait_for_health() {
 
 # Runs curl inside the network against the backend and prints "<status> <body>".
 call() {
-  docker run --rm --network "$NETWORK" curlimages/curl:8.17.0 -s -w '\n%{http_code}' "$@" \
+  docker run --rm --network "$NETWORK" curlimages/curl:8.24.0 -s -w '\n%{http_code}' "$@" \
     | awk 'BEGIN{body=""} {lines[NR]=$0} END{for(i=1;i<NR;i++) body=body lines[i]; print lines[NR] " " body}'
 }
 
@@ -102,10 +102,10 @@ start_backend() {
 docker network create "$NETWORK" >/dev/null
 docker run -d --name "$RUN_ID-postgres" --network "$NETWORK" --network-alias postgres \
   -e POSTGRES_DB=testdb -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
-  postgres:16.14-bookworm@sha256:92620daddcd947f8d5ab5ba66e848702fe443d87fed30c4cea8e389fd78dfc55 >/dev/null
+  postgres:16.16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa >/dev/null
 docker run -d --name "$RUN_ID-artemis" --network "$NETWORK" --network-alias artemis \
   -e ARTEMIS_USER=admin -e ARTEMIS_PASSWORD=admin -e EXTRA_ARGS='--http-host 0.0.0.0 --relax-jolokia --no-autotune' \
-  apache/artemis:2.55.0@sha256:a192eee9c46e6352625ca9dbf0beebe4a34c363111c628bbb10c4aff1227341d >/dev/null
+  apache/artemis:2.58.0@sha256:6ab6342e05768a6b174b5c55fd0bf89276e69709f217f52cb5b5344e25d1aa6f >/dev/null
 docker run -d --name "$RUN_ID-warehouse" --network "$NETWORK" --network-alias warehouse-service \
   -e STUB_TOKEN=local-backend-token -v "$SCRIPT_DIR/warehouse-stub.py:/stub.py:ro" \
   "$STUB_IMAGE" python3 -u /stub.py >/dev/null
@@ -142,7 +142,7 @@ done
 chat_body='{"model":"qwen3.5:2b","messages":[{"role":"user","content":"Give me a quick status update on the Ollama mock"}]}'
 pids=()
 for i in 1 2 3 4; do
-  docker run --rm --network "$NETWORK" curlimages/curl:8.17.0 -s -o /dev/null -w '%{http_code}' --max-time 60 \
+  docker run --rm --network "$NETWORK" curlimages/curl:8.24.0 -s -o /dev/null -w '%{http_code}' --max-time 60 \
     -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$chat_body" \
     http://backend:4001/api/v1/ollama/chat > "/tmp/$RUN_ID-chat-$i" &
   pids+=($!)
@@ -163,7 +163,7 @@ graphql=$(call -H "Authorization: Bearer $token" -H 'Content-Type: application/j
 [[ "$graphql" == 200* && "$graphql" == *'"total"'* && "$graphql" != *'"errors"'* ]] || fail "graphql: $graphql"
 echo "graphql: ok"
 
-qr=$(docker run --rm --network "$NETWORK" curlimages/curl:8.17.0 -s -o /dev/null -w '%{http_code} %{content_type}' \
+qr=$(docker run --rm --network "$NETWORK" curlimages/curl:8.24.0 -s -o /dev/null -w '%{http_code} %{content_type}' \
   -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{"text":"native smoke"}' http://backend:4001/api/v1/qr/create)
 [[ "$qr" == "200 image/png" ]] || fail "qr: $qr"
 echo "qr: ok"
@@ -348,7 +348,7 @@ docker logs "$RUN_ID-backend" 2>&1 | grep -q 'Could not expire the reservation' 
 echo "reservations (admin time control, expiry job, feed): ok"
 echo "== local profile with tracing on (OTLP/HTTP to Jaeger)"
 docker run -d --name "$RUN_ID-jaeger" --network "$NETWORK" --network-alias jaeger \
-  jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17 >/dev/null
+  jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e >/dev/null
 start_backend \
   -e SPRING_PROFILES_ACTIVE=local -e SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/testdb \
   -e SPRING_DATASOURCE_USERNAME=postgres -e SPRING_DATASOURCE_PASSWORD=postgres \
