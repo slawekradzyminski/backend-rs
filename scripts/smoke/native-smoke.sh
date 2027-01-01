@@ -112,7 +112,7 @@ docker run -d --name "$RUN_ID-warehouse" --network "$NETWORK" --network-alias wa
 docker run -d --name "$RUN_ID-ollama" --network "$NETWORK" --network-alias ollama-mock \
   slawekradzyminski/ollama-mock:1.0.11@sha256:2dc7b225ed7351e4dc60cbdd9cb7a817bcfb4d671ccb7551a0fe1969ff065a29 >/dev/null
 for _ in $(seq 1 30); do
-  docker exec "$RUN_ID-postgres" pg_isready -U postgres -d testdb >/dev/null 2>&1 && break
+  docker exec "$RUN_ID-postgres" pg_isready -h 127.0.0.1 -U postgres -d testdb >/dev/null 2>&1 && break
   sleep 1
 done
 
